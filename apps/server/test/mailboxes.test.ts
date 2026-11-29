@@ -382,3 +382,52 @@ test("reconcile results from before a UIDVALIDITY change are thrown away", async
   await worker.reconcileMessages(account);
   assert.equal((await accounts.listInbox("demo-user")).length, 1);
 });
+
+test("mail moved into INBOX is stored right away under its new UID", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(mailAccount());
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    fetchMessageSummary: async (_account: MailAccount, id: string, mailbox: string) =>
+      mailbox === "Work" && id === "5" ? message("5", "Work")
+        : mailbox === "INBOX" && id === "42" ? message("42", "INBOX") : null,
+    listMailboxes: async () => naverMailboxes,
+    moveMessage: async () => "42"
+  } as never);
+  const response = await app.inject({
+    method: "POST",
+    url: "/accounts/account-1/messages/5/move?mailbox=Work",
+    payload: { action: "move", destination: "INBOX" }
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(
+    (await accounts.listInbox("demo-user")).map((item) => item.providerMessageId),
+    ["42"]
+  );
+});
+
+test("opening a message does not restore it after it was dropped meanwhile", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(mailAccount());
+  await accounts.saveIncomingMessage(message("7"));
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    fetchMessageContent: async () => {
+      // Reconciled away while the body was loading.
+      await accounts.deleteMessage("account-1", "7");
+      return {
+        text: "body",
+        attachments: [],
+        links: [],
+        unsubscribe: null
+      };
+    }
+  } as never);
+  const detail = await app.inject({ url: "/accounts/account-1/messages/7" });
+  assert.equal(detail.statusCode, 200);
+  assert.equal((await accounts.listInbox("demo-user")).length, 0);
+});

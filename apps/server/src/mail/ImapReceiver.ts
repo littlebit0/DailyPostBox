@@ -414,11 +414,14 @@ export class ImapReceiver implements MailReceiver {
     mailbox: string,
     providerMessageId: string,
     destination: string
-  ): Promise<void> {
-    await this.withConnectedClient(account, async (client) => {
+  ): Promise<string | undefined> {
+    return this.withConnectedClient(account, async (client) => {
       await client.mailboxOpen(mailbox);
       const moved = await client.messageMove(providerMessageId, destination, { uid: true });
       if (!moved) throw new Error("The mail server did not move the message.");
+      // The UID in the destination, when the server reports it (UIDPLUS COPYUID).
+      const uid = moved.uidMap?.get(Number(providerMessageId));
+      return uid === undefined ? undefined : String(uid);
     });
   }
 

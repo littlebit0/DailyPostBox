@@ -214,6 +214,11 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     if (!mounted || _refreshing) return;
     _refreshing = true;
     try {
+      // A failed folder list (e.g. a brief IMAP outage) is retried here;
+      // a loaded one is not, so polling never re-runs LIST.
+      if (ref.read(mailboxesProvider(widget.account.id)).hasError) {
+        ref.invalidate(mailboxesProvider(widget.account.id));
+      }
       await Future.wait([
         ref.refresh(accountsProvider.future),
         ref.refresh(accountMessagesProvider(widget.account.id).future),

@@ -198,11 +198,12 @@ export async function registerRoutes(
       account: MailAccount,
       mailbox: string
     ) => Promise<IncomingMessageSummary[]>;
+    /** Resolves to the message's UID in the destination, if the server says. */
     moveMessage: (
       account: MailAccount,
       message: IncomingMessageSummary,
       destination: string
-    ) => Promise<void>;
+    ) => Promise<string | undefined>;
     deleteMessage: (account: MailAccount, message: IncomingMessageSummary) => Promise<void>;
     startAccountSync: (account: MailAccount) => Promise<void>;
     resumeAccountSync: (account: MailAccount) => Promise<void>;
@@ -220,7 +221,12 @@ export async function registerRoutes(
       return message;
     }
     const updated = { ...message, unsubscribe: content.unsubscribe };
-    await deps.accounts.saveIncomingMessage(updated);
+    // A move or reconcile may have dropped it while the body loaded; saving would restore it.
+    const stillStored = (await deps.accounts.listInbox(demoUserId)).some(
+      (item) => item.accountId === message.accountId &&
+        item.providerMessageId === message.providerMessageId
+    );
+    if (stillStored) await deps.accounts.saveIncomingMessage(updated);
     return updated;
   }
   // Hides pending snoozes and floats woken messages to the top.
@@ -748,7 +754,18 @@ export async function registerRoutes(
       if (destination.path === message.mailbox) {
         return reply.code(400).send({ error: "The message is already there.", code: "same_mailbox" });
       }
-      await deps.moveMessage(account, message, destination.path);
+      const newUid = await deps.moveMessage(account, message, destination.path);
+      // Mail the user moved back to INBOX is stored now: the sync's
+      // "skip older mail" rule would otherwise drop it for good.
+      if (destination.path.toUpperCase() === inboxMailbox && newUid) {
+        try {
+          const summary = await deps.fetchMessageSummary(account, newUid, destination.path);
+          if (summary) await deps.accounts.saveIncomingMessage(summary);
+        } catch (error) {
+          // The move itself succeeded; the next sync may still pick it up.
+          request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "moved mail not stored");
+        }
+      }
     }
 
     if (found.stored) {
