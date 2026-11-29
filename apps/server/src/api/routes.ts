@@ -1,3 +1,4 @@
+import type { ServerMetrics } from "../metrics/ServerMetrics.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -185,6 +186,9 @@ export async function registerRoutes(
     resumeAccountSync: (account: MailAccount) => Promise<void>;
     stopAccountSync: (accountId: string) => Promise<void>;
     summarizer?: AiSummarizer;
+    metrics?: ServerMetrics;
+    /** Live IMAP watchers and polled accounts, from the sync worker. */
+    syncActivity?: () => { watching: number; polling: number };
   }
 ): Promise<void> {
   // Messages synced before unsubscribe parsing have no value yet; the UID
@@ -212,6 +216,29 @@ export async function registerRoutes(
     new SendQueue(deps.sender, (error) => app.log.error({ err: error }, "mail send failed"));
 
   app.get("/health", async () => ({ ok: true }));
+
+  // Cost estimate inputs (issue #49): counts and memory only, this device only.
+  app.get("/metrics", async (request, reply) => {
+    if (!isLocalMailRequest(request, "ALLOW_REMOTE_MAIL_ACCESS")) {
+      return reply.code(403).send({ error: "Metrics are only available locally." });
+    }
+    const accounts = (await deps.accounts.listActiveAccounts()).length;
+    const memory = process.memoryUsage();
+    const metrics = deps.metrics;
+    return {
+      uptimeSeconds: Math.round(process.uptime()),
+      memory: { rssBytes: memory.rss, heapUsedBytes: memory.heapUsed },
+      accounts,
+      imap: {
+        ...(deps.syncActivity?.() ?? { watching: 0, polling: 0 }),
+        connects: metrics?.imapConnects ?? 0,
+        reconnects: metrics?.imapReconnects ?? 0
+      },
+      pushNotifications: metrics?.pushNotifications ?? 0,
+      aiCalls: metrics?.aiCalls ?? 0,
+      sends: metrics?.sends ?? 0
+    };
+  });
 
   app.get("/features", async () => ({ aiSummary: deps.summarizer?.enabled ?? false }));
 
@@ -614,6 +641,7 @@ export async function registerRoutes(
     }
     const content = await deps.fetchMessageContent(account, message);
     try {
+      if (deps.metrics) deps.metrics.aiCalls += 1;
       const summary = await summarizer.summarize({
         subject: message.subject,
         from: message.from,
@@ -775,6 +803,7 @@ export async function registerRoutes(
 
     let queued: { id: string; sendAt: Date };
     try {
+      if (deps.metrics) deps.metrics.sends += 1;
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
         try {
           await deps.accounts.recordSentRecipients(account.id, result.accepted, new Date());

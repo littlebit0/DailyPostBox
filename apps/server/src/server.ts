@@ -1,3 +1,4 @@
+import { ServerMetrics } from "./metrics/ServerMetrics.js";
 import Fastify from "fastify";
 import { fileURLToPath } from "node:url";
 import { ZodError } from "zod";
@@ -46,7 +47,9 @@ const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
 const push = createPushNotifier();
 
+const metrics = new ServerMetrics();
 const worker = new MailSyncWorker(accounts, imap, pop3, push, {
+  metrics,
   mailbox: "INBOX",
   pop3PollIntervalMs: 60_000,
   imapReconnectBaseDelayMs: 1_000,
@@ -76,6 +79,8 @@ const sendQueue = new SendQueue(sender, (error) =>
 app.addHook("onClose", async () => sendQueue.flush());
 
 await registerRoutes(app, {
+  metrics,
+  syncActivity: () => worker.activity(),
   summarizer: createAiSummarizer({
     enabled: env.AI_SUMMARY_ENABLED === "true",
     apiKey: env.ANTHROPIC_API_KEY,

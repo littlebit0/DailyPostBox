@@ -1,3 +1,4 @@
+import type { ServerMetrics } from "../metrics/ServerMetrics.js";
 import type { MailAccount, IncomingMessageSummary } from "../domain/types.js";
 import type {
   ImapReceiver,
@@ -20,6 +21,7 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  metrics?: ServerMetrics;
 }
 
 export class MailSyncWorker {
@@ -43,6 +45,11 @@ export class MailSyncWorker {
     private readonly push: PushNotifier,
     private readonly options: MailSyncWorkerOptions
   ) {}
+
+  /** Accounts with a live IMAP watcher and accounts polled on a timer. */
+  activity(): { watching: number; polling: number } {
+    return { watching: this.stopHandlers.size, polling: this.pollingTimers.size };
+  }
 
   async start(): Promise<void> {
     const activeAccounts = await this.accounts.listActiveAccounts();
@@ -266,6 +273,7 @@ export class MailSyncWorker {
         this.options.imapReconnectMaxDelayMs
       );
 
+      if (this.options.metrics) this.options.metrics.imapReconnects += 1;
       console.warn("imap:watch-reconnect", {
         accountId: account.id,
         delayMs,
@@ -296,6 +304,7 @@ export class MailSyncWorker {
           scheduleReconnect
         );
         reconnectDelay = this.options.imapReconnectBaseDelayMs;
+        if (this.options.metrics) this.options.metrics.imapConnects += 1;
         if (account.incomingCapabilities) {
           await this.accounts.updateAccount(account).catch(() => undefined);
         }
@@ -351,6 +360,7 @@ export class MailSyncWorker {
     const isNew = await this.accounts.saveIncomingMessage(message);
     if (!notify || !isNew || account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
+    if (this.options.metrics && targets.length > 0) this.options.metrics.pushNotifications += 1;
     // Push delivery must never block or tear down the IMAP watcher.
     void this.push.notifyNewMessage(targets, message).catch((error: unknown) => {
       console.warn("push:notify-failed", {
