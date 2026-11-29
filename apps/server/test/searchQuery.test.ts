@@ -65,6 +65,10 @@ test("keeps unknown operators as text and mixes them with operators", () => {
 
 test("rejects empty queries and invalid dates", () => {
   assert.throws(() => parseSearchQuery("   "), SearchQueryError);
+  assert.throws(() => parseSearchQuery('subject:""'), SearchQueryError);
+  assert.throws(() => parseSearchQuery('from:"" to:""'), SearchQueryError);
+  // is:read is a real condition even though its value is false.
+  assert.deepEqual(parseSearchQuery("is:read"), { unread: false });
   assert.throws(() => parseSearchQuery("before:2026-02-31"), SearchQueryError);
   assert.throws(() => parseSearchQuery("after:yesterday"), SearchQueryError);
 });

@@ -39,16 +39,20 @@ export function parseSearchQuery(query: string): ParsedSearchQuery {
     const value = match[2] ?? match[3] ?? "";
     switch (key) {
       case "from":
-        parsed.from = value;
+        // An empty value (e.g. from:"") is no condition at all.
+        if (value) parsed.from = value;
         break;
       case "to":
-        parsed.to = value;
+        // An empty value (e.g. to:"") is no condition at all.
+        if (value) parsed.to = value;
         break;
       case "subject":
-        parsed.subject = value;
+        // An empty value (e.g. subject:"") is no condition at all.
+        if (value) parsed.subject = value;
         break;
       case "body":
-        parsed.body = value;
+        // An empty value (e.g. body:"") is no condition at all.
+        if (value) parsed.body = value;
         break;
       case "has":
         if (value.toLowerCase() !== "attachment") {
