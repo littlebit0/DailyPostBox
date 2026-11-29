@@ -272,7 +272,11 @@ class AppStrings {
       : 'The new password is checked before saving. Stored mail and settings are kept.';
   String get reconnectSucceeded =>
       _ko ? '다시 연결했습니다. 메일을 가져오는 중입니다.' : 'Reconnected. Fetching mail now.';
-  String signatureStatus(String? status, String? signer) => switch (status) {
+  String signatureStatus(String? status, String? signer, [String? keySource]) =>
+      switch (status) {
+        'verified' when keySource == 'autocrypt' => _ko
+            ? '서명 확인됨 · 메일에 함께 온 키로 확인해 내용이 바뀌지 않았다는 뜻이며, 키 주인은 확인하지 않았습니다'
+            : 'Signature verified with the key sent in the message: unchanged, but the key owner is not confirmed',
         'verified' => _ko
             ? '서명 확인됨${signer == null ? '' : ' · $signer'}'
             : 'Signature verified${signer == null ? '' : ' · $signer'}',

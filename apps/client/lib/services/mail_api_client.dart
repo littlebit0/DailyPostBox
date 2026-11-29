@@ -659,6 +659,7 @@ class MessageDetail {
     this.signed = false,
     this.signatureStatus,
     this.signatureSigner,
+    this.signatureKeySource,
     this.encrypted = false,
     this.invite,
     this.authenticationFailures = const [],
@@ -710,6 +711,9 @@ class MessageDetail {
   /// unknown_signer, unsupported); null when it could not check.
   final String? signatureStatus;
   final String? signatureSigner;
+
+  /// certificate (S/MIME) or autocrypt (the key came with the mail itself).
+  final String? signatureKeySource;
   final bool encrypted;
   final String? unsubscribeUrl;
   final String? unsubscribeMailto;
@@ -742,6 +746,8 @@ class MessageDetail {
           ((json['security'] as Map?)?['signature'] as Map?)?['status'] as String?,
       signatureSigner:
           ((json['security'] as Map?)?['signature'] as Map?)?['signer'] as String?,
+      signatureKeySource: ((json['security'] as Map?)?['signature']
+          as Map?)?['keySource'] as String?,
       encrypted: (json['security'] as Map?)?['encrypted'] != null,
       invite: json['invite'] is Map<String, dynamic>
           ? CalendarInvite.fromJson(json['invite'] as Map<String, dynamic>)

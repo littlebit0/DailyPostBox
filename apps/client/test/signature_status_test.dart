@@ -8,6 +8,7 @@ import 'package:daily_postbox/services/mail_api_client.dart';
 void main() {
   for (final (status, text) in [
     ('verified', '서명 확인됨 · alice@example.test'),
+    ('autocrypt', '키 주인은 확인하지 않았습니다'),
     ('invalid', '서명이 맞지 않습니다'),
     ('mismatch', '서명한 사람이 보낸 사람과 다릅니다'),
     ('untrusted', '신뢰할 수 있는 인증서가 아닙니다'),
@@ -28,8 +29,12 @@ void main() {
         'security': {
           'signed': 'smime',
           'encrypted': null,
-          'verified': status == 'verified',
-          'signature': {'status': status, 'signer': 'alice@example.test'},
+          'verified': status == 'verified' || status == 'autocrypt',
+          'signature': {
+            'status': status == 'autocrypt' ? 'verified' : status,
+            'signer': 'alice@example.test',
+            'keySource': status == 'autocrypt' ? 'autocrypt' : 'certificate',
+          },
         },
       });
       await tester.pumpWidget(ProviderScope(

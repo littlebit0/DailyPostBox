@@ -275,8 +275,8 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                       'invalid' || 'mismatch' => Icons.gpp_bad_outlined,
                       _ => Icons.verified_outlined,
                     },
-                    strings.signatureStatus(
-                        item.signatureStatus, item.signatureSigner),
+                    strings.signatureStatus(item.signatureStatus,
+                        item.signatureSigner, item.signatureKeySource),
                   ),
                 if (item.encrypted)
                   _SecurityStatus(
