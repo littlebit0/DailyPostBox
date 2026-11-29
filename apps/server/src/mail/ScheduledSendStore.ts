@@ -43,6 +43,11 @@ export class ScheduledSendStore {
   private readonly timers = new Map<string, unknown>();
   private writeChain: Promise<void> = Promise.resolve();
   private readonly inFlight = new Set<Promise<void>>();
+  // Like SendQueue: a backlog after a restart must not open 100 SMTP
+  // connections or load every forwarded attachment at once.
+  private activeSends = 0;
+  private readonly waiters: Array<() => void> = [];
+  maxConcurrentSends = 4;
   /** Sends one due entry; set by the routes, which own the send pipeline. */
   onDue: (entry: ScheduledSend) => Promise<void> = async () => {
     throw new Error("Scheduled sending is not ready.");
@@ -121,13 +126,21 @@ export class ScheduledSendStore {
   ): Promise<ScheduledSend | undefined> {
     const entry = this.entries.get(id);
     if (!entry || entry.status === "sending") return undefined;
+    const before = { ...entry };
     if (change.sendAt) entry.sendAt = change.sendAt.toISOString();
     if (change.draft) entry.draft = change.draft;
     if (change.sendAt) {
       entry.status = "scheduled";
       entry.error = undefined;
     }
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      // A change reported as failed must not reach the mail that is sent.
+      Object.assign(entry, before);
+      if (before.error === undefined) delete entry.error;
+      throw error;
+    }
     if (entry.status === "scheduled") this.arm(entry);
     return entry;
   }
@@ -185,7 +198,12 @@ export class ScheduledSendStore {
     entry.status = "sending";
     try {
       await this.persist();
-      await this.onDue(entry);
+      await this.acquire();
+      try {
+        await this.onDue(entry);
+      } finally {
+        this.release();
+      }
       this.entries.delete(id);
     } catch (error) {
       entry.status = "failed";
@@ -196,6 +214,20 @@ export class ScheduledSendStore {
         error: error instanceof Error ? error.message : String(error)
       });
     });
+  }
+
+  private async acquire(): Promise<void> {
+    if (this.activeSends < this.maxConcurrentSends) {
+      this.activeSends += 1;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waiters.push(resolve));
+  }
+
+  private release(): void {
+    const next = this.waiters.shift();
+    if (next) next(); // the slot passes straight to the next send
+    else this.activeSends -= 1;
   }
 
   private persist(): Promise<void> {

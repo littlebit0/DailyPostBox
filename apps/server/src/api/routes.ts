@@ -917,6 +917,11 @@ export async function registerRoutes(
     if (!entry || !account || account.userId !== demoUserId) {
       return reply.code(404).send({ error: "Scheduled message not found" });
     }
+    // A forward sends the original's attachments: changing it (e.g. its
+    // recipients) needs the same local-only gate as scheduling it did.
+    if (entry.draft.forwardOf && !canReadAttachments(request)) {
+      return reply.code(403).send({ error: "Attachments are only available locally." });
+    }
     let sendAt: Date | undefined;
     if (body.sendAt) {
       const checked = checkSendAt(body.sendAt);

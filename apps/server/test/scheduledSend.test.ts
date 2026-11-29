@@ -242,3 +242,61 @@ test("stopping waits for a mail being sent right now", async () => {
   await stopping;
   assert.equal(done, true);
 });
+
+test("a failed save of an edit keeps the scheduled mail as it was", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scheduled-"));
+  const filePath = join(dir, "data", "scheduled-sends.json");
+  const store = new ScheduledSendStore(filePath, fakeClock(Date.UTC(2026, 0, 1)).clock);
+  const entry = await store.add("a1", draft("original"), new Date(Date.UTC(2026, 0, 2)));
+  // Replace the data folder with a file: the next write fails.
+  const { rm } = await import("node:fs/promises");
+  await rm(join(dir, "data"), { recursive: true });
+  await writeFile(join(dir, "data"), "x");
+  await assert.rejects(store.update(entry.id, { draft: draft("rejected"), sendAt: new Date(Date.UTC(2026, 0, 3)) }));
+  assert.equal(store.get(entry.id)?.draft.subject, "original");
+  assert.equal(store.get(entry.id)?.sendAt, new Date(Date.UTC(2026, 0, 2)).toISOString());
+  await store.stop();
+});
+
+test("due mail is sent at most four at a time", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(undefined, clock);
+  let running = 0;
+  let peak = 0;
+  const releases: Array<() => void> = [];
+  store.onDue = () => new Promise<void>((resolve) => {
+    running += 1;
+    peak = Math.max(peak, running);
+    releases.push(() => {
+      running -= 1;
+      resolve();
+    });
+  });
+  for (let i = 0; i < 10; i += 1) await store.add("a1", draft(`m${i}`), new Date(start + 60_000));
+  await advance(60_000);
+  assert.equal(peak, 4);
+  while (releases.length > 0) {
+    releases.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(peak, 4);
+  assert.equal(store.list(new Set(["a1"])).length, 0);
+});
+
+test("a remote caller cannot redirect a scheduled forward", async () => {
+  const { server, scheduled } = await app();
+  const entry = await scheduled.add("a1", {
+    ...draft(),
+    forwardOf: { messageId: "7", parts: ["2"] }
+  }, new Date(Date.now() + 60 * 60_000));
+  const remote = await server.inject({
+    method: "PATCH",
+    url: `/mail/scheduled/${entry.id}`,
+    payload: { to: ["attacker@example.com"] },
+    remoteAddress: "203.0.113.5"
+  });
+  assert.equal(remote.statusCode, 403);
+  assert.deepEqual(scheduled.get(entry.id)?.draft.to, ["x@example.com"]);
+  await scheduled.stop();
+});
