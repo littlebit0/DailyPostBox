@@ -165,6 +165,12 @@ export class LocalFileAccountRepository implements AccountRepository {
     await this.persist();
   }
 
+  async deleteMessage(accountId: string, providerMessageId: string): Promise<void> {
+    await this.ensureLoaded();
+    if (!this.messages.delete(`${accountId}:${providerMessageId}`)) return;
+    await this.persist();
+  }
+
   private async ensureLoaded(): Promise<void> {
     this.loadPromise ??= this.load();
     await this.loadPromise;

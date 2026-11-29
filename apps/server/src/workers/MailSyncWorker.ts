@@ -20,12 +20,15 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  /** Wait after an IDLE flag/expunge event before reconciling (default 2000). */
+  reconcileDelayMs?: number;
 }
 
 export class MailSyncWorker {
   private static readonly backfillBatch = 50;
   private readonly stopHandlers = new Map<string, () => Promise<void>>();
   private readonly pollingTimers = new Map<string, NodeJS.Timeout>();
+  private readonly reconcileTimers = new Map<string, NodeJS.Timeout>();
   // accountId -> running backfill; stopAccount/stop drop the token to cancel it.
   private readonly backfills = new Map<string, { token: object; done: Promise<void>; saving?: Promise<unknown> }>();
   private readonly syncPromises = new Map<string, Promise<void>>();
@@ -178,6 +181,8 @@ export class MailSyncWorker {
 
       if (account.incomingProtocol === "imap" && isCurrent()) {
         this.startBackfill(account);
+        // Polled accounts learn about changes made elsewhere only here.
+        await this.reconcileMessages(account, result?.uidValidity);
       }
 
       if (!isCurrent()) return;
@@ -204,6 +209,8 @@ export class MailSyncWorker {
     await Promise.all(saving);
     for (const timer of this.pollingTimers.values()) clearInterval(timer);
     this.pollingTimers.clear();
+    for (const timer of this.reconcileTimers.values()) clearTimeout(timer);
+    this.reconcileTimers.clear();
 
     await Promise.all(
       [...this.stopHandlers.values()].map((stop) => stop().catch(() => undefined))
@@ -225,6 +232,8 @@ export class MailSyncWorker {
       clearInterval(timer);
       this.pollingTimers.delete(accountId);
     }
+    clearTimeout(this.reconcileTimers.get(accountId));
+    this.reconcileTimers.delete(accountId);
 
     const stop = this.stopHandlers.get(accountId);
     if (stop) {
@@ -293,7 +302,8 @@ export class MailSyncWorker {
           account,
           this.options.mailbox,
           async (message) => this.handleIncoming(account, message),
-          scheduleReconnect
+          scheduleReconnect,
+          () => this.scheduleReconcile(account)
         );
         reconnectDelay = this.options.imapReconnectBaseDelayMs;
         if (account.incomingCapabilities) {
@@ -323,6 +333,57 @@ export class MailSyncWorker {
     this.stopHandlers.set(account.id, stopWatching);
 
     await connect();
+  }
+
+  // IDLE reports changes one by one; a burst (e.g. "mark all read") becomes one reconcile.
+  private scheduleReconcile(account: MailAccount): void {
+    if (this.reconcileTimers.has(account.id)) return;
+    this.reconcileTimers.set(account.id, setTimeout(() => {
+      this.reconcileTimers.delete(account.id);
+      void this.reconcileMessages(account);
+    }, this.options.reconcileDelayMs ?? 2_000));
+  }
+
+  /**
+   * Applies read/star changes made in other apps to stored INBOX mail and
+   * drops mail that was moved or deleted there. Never fails the caller.
+   */
+  async reconcileMessages(account: MailAccount, uidValidity?: string): Promise<void> {
+    if (account.incomingProtocol !== "imap" || typeof this.imap.fetchFlagStates !== "function") return;
+    const mailbox = this.options.mailbox;
+    try {
+      const stored = (await this.accounts.listInbox(account.userId)).filter(
+        (message) => message.accountId === account.id && message.mailbox === mailbox
+      );
+      const uids = stored
+        .map((message) => Number(message.providerMessageId))
+        .filter((uid) => Number.isInteger(uid) && uid > 0);
+      if (uids.length === 0) return;
+      const states = await this.imap.fetchFlagStates(
+        account,
+        mailbox,
+        uids,
+        uidValidity ?? account.syncedUidValidity ?? account.uidValidity
+      );
+      // The account may have been deleted while the server answered.
+      if (!(await this.accounts.getAccount(account.id))) return;
+      for (const message of stored) {
+        const state = states.get(Number(message.providerMessageId));
+        if (!state) {
+          await this.accounts.deleteMessage(account.id, message.providerMessageId);
+        } else if (
+          state.seen !== (message.seen ?? false) ||
+          state.flagged !== (message.flagged ?? false)
+        ) {
+          await this.accounts.updateMessageFlags(account.id, message.providerMessageId, state);
+        }
+      }
+    } catch (error) {
+      console.warn("imap:reconcile-failed", {
+        accountId: account.id,
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
   }
 
   // Servers without IDLE get new mail by periodic sync instead of a watcher

@@ -48,6 +48,8 @@ export interface AccountRepository {
     change: MessageFlagChange
   ): Promise<void>;
   deleteMessages(accountId: string): Promise<void>;
+  /** Drops one stored message, e.g. after it was moved or deleted on the server. */
+  deleteMessage(accountId: string, providerMessageId: string): Promise<void>;
 }
 
 export class InMemoryAccountRepository implements AccountRepository {
@@ -130,6 +132,10 @@ export class InMemoryAccountRepository implements AccountRepository {
     for (const [key, message] of this.messages) {
       if (message.accountId === accountId) this.messages.delete(key);
     }
+  }
+
+  async deleteMessage(accountId: string, providerMessageId: string): Promise<void> {
+    this.messages.delete(`${accountId}:${providerMessageId}`);
   }
 
   async saveIncomingMessage(message: IncomingMessageSummary): Promise<boolean> {
