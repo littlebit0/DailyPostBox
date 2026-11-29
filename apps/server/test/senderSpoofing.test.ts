@@ -35,3 +35,25 @@ test("a backdated Date header does not make a later mail count as earlier", () =
   assert.equal(hasEarlierMail(first, [first, later]), false);
   assert.equal(hasEarlierMail(later, [first, later]), true);
 });
+
+test("arrival times survive a reload from the data file", async () => {
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { LocalFileAccountRepository } = await import("../src/workers/LocalFileAccountRepository.js");
+  const file = join(await mkdtemp(join(tmpdir(), "dpb-arrived-")), "state.json");
+  const now = new Date();
+  const first = new LocalFileAccountRepository(file);
+  await first.addAccount({
+    id: "a1", userId: "demo-user", providerId: "naver", emailAddress: "u@example.test",
+    authMode: "app-password", incomingProtocol: "imap", encryptedSecretRef: "x", createdAt: now, updatedAt: now
+  } as never);
+  await first.saveIncomingMessage({
+    accountId: "a1", providerMessageId: "1", mailbox: "INBOX", from: "s@example.test", subject: "s",
+    receivedAt: new Date(1000), arrivedAt: new Date(2000), hasAttachments: false
+  });
+  const reloaded = await new LocalFileAccountRepository(file).listInbox("demo-user");
+  assert.ok(reloaded[0].arrivedAt instanceof Date);
+  assert.equal(reloaded[0].arrivedAt?.getTime(), 2000);
+  assert.equal(hasEarlierMail(reloaded[0], reloaded), false);
+});
