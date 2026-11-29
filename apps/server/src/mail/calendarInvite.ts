@@ -225,13 +225,18 @@ export function buildInviteReply(
   if (!organizerAddress || !uid?.value.trim()) return null;
 
   const keep = new Set(["UID", "RECURRENCE-ID", "SEQUENCE", "ORGANIZER", "SUMMARY"]);
-  const copied = event.eventLines.filter((_, index) => keep.has(event.eventProps[index].name));
+  const copiedIndexes = event.eventProps.flatMap((prop, index) => (keep.has(prop.name) ? [index] : []));
+  const copied = copiedIndexes.map((index) => event.eventLines[index]);
+  // RFC 5546 §3.2.3: a TZID the reply refers to needs its VTIMEZONE.
+  const zones = new Set(copiedIndexes.flatMap((index) => event.eventProps[index].params.TZID ?? []));
+  const timezones = [...zones].flatMap((tzid) => timezoneBlock(ics, tzid));
   const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
   const lines = [
     "BEGIN:VCALENDAR",
     "PRODID:-//DailyPostBox//Invite reply//EN",
     "VERSION:2.0",
     "METHOD:REPLY",
+    ...timezones,
     "BEGIN:VEVENT",
     ...copied,
     `ATTENDEE;PARTSTAT=${response.toUpperCase()}:mailto:${attendee}`,
@@ -248,9 +253,34 @@ export function buildInviteReply(
 
 /** The invite as a plain event (METHOD:PUBLISH), for adding to a calendar app without replying. */
 export function inviteAsPublish(ics: string): string {
+  // The property may be folded over several lines; replace all of them.
   return /^METHOD:/im.test(ics)
-    ? ics.replace(/^METHOD:[^\r\n]*/im, "METHOD:PUBLISH")
+    ? ics.replace(/^METHOD:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/im, "METHOD:PUBLISH")
     : ics.replace(/^BEGIN:VCALENDAR(?=\r?\n)/im, "$&\r\nMETHOD:PUBLISH");
+}
+
+// The unfolded lines of the VTIMEZONE with [tzid], or none.
+function timezoneBlock(ics: string, tzid: string): string[] {
+  const lines = ics.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
+  let block: string[] | null = null;
+  let depth = 0;
+  for (const line of lines) {
+    const upper = line.trim().toUpperCase();
+    if (upper === "BEGIN:VTIMEZONE" && block === null) {
+      block = [line];
+      depth = 1;
+      continue;
+    }
+    if (block === null) continue;
+    block.push(line);
+    if (upper.startsWith("BEGIN:")) depth += 1;
+    if (upper.startsWith("END:")) depth -= 1;
+    if (depth === 0) {
+      if (block.some((item) => item.trim() === `TZID:${tzid}`)) return block;
+      block = null;
+    }
+  }
+  return [];
 }
 
 // RFC 5545 §3.1: lines longer than 75 octets are folded, never inside a UTF-8 character.

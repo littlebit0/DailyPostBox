@@ -553,6 +553,7 @@ export async function registerRoutes(
   // A stored message and its invite source, or the reply to send instead.
   async function storedInvite(
     params: { accountId: string; messageId: string },
+    request: FastifyRequest,
     reply: FastifyReply
   ) {
     const account = await deps.accounts.getAccount(params.accountId);
@@ -560,9 +561,13 @@ export async function registerRoutes(
       reply.code(404).send({ error: "Account not found" });
       return null;
     }
+    // Like the detail route: a search result never imported is read from
+    // IMAP (behind the same local gate) and not saved.
     const message = (await deps.accounts.listInbox(demoUserId)).find(
       (item) => item.accountId === params.accountId && item.providerMessageId === params.messageId
-    );
+    ) ?? (account.incomingProtocol === "imap" && canReadUnstoredMail(request)
+      ? await deps.fetchMessageSummary(account, params.messageId)
+      : null);
     if (!message) {
       reply.code(404).send({ error: "Message not found" });
       return null;
@@ -581,7 +586,7 @@ export async function registerRoutes(
     const parsed = z.object({ response: z.enum(["accepted", "tentative", "declined"]) }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "response must be accepted, tentative or declined" });
     const body = parsed.data;
-    const found = await storedInvite(params, reply);
+    const found = await storedInvite(params, request, reply);
     if (!found) return reply;
     const { account, message, source } = found;
     const answer = buildInviteReply(source, account.emailAddress, body.response);
@@ -611,7 +616,7 @@ export async function registerRoutes(
       return reply.code(403).send({ error: "Invites are only available locally." });
     }
     const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
-    const found = await storedInvite(params, reply);
+    const found = await storedInvite(params, request, reply);
     if (!found) return reply;
     return reply
       .header("content-type", "text/calendar; charset=utf-8")

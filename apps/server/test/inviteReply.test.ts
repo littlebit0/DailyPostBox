@@ -118,6 +118,8 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     } as never,
     validateAccount: async () => undefined,
     fetchMessageContent: async () => ({ inviteSource: request }) as never,
+    fetchMessageSummary: async (_account: MailAccount, id: string) =>
+      id === "8" ? { ...message, providerMessageId: "8" } : null,
     startAccountSync: async () => undefined,
     resumeAccountSync: async () => undefined,
     stopAccountSync: async () => undefined
@@ -140,9 +142,17 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     payload: { response: "maybe" }
   });
   assert.equal(bad.statusCode, 400);
-  const missing = await app.inject({
+  // Message 8 is a search result never imported: read from IMAP locally.
+  const searched = await app.inject({
     method: "POST",
     url: "/accounts/a1/messages/8/invite-reply",
+    payload: { response: "declined" }
+  });
+  assert.equal(searched.statusCode, 200);
+  assert.match(sent[1].calendarReply ?? "", /PARTSTAT=DECLINED/);
+  const missing = await app.inject({
+    method: "POST",
+    url: "/accounts/a1/messages/9/invite-reply",
     payload: { response: "accepted" }
   });
   assert.equal(missing.statusCode, 404);
@@ -157,4 +167,46 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     remoteAddress: "203.0.113.5"
   });
   assert.equal(remote.statusCode, 403);
+});
+
+test("a reply to one occurrence carries the VTIMEZONE its RECURRENCE-ID uses", () => {
+  const occurrence = [
+    "BEGIN:VCALENDAR",
+    "METHOD:REQUEST",
+    "BEGIN:VTIMEZONE",
+    "TZID:Custom/Zone",
+    "BEGIN:STANDARD",
+    "DTSTART:19700101T000000",
+    "TZOFFSETFROM:+0900",
+    "TZOFFSETTO:+0900",
+    "END:STANDARD",
+    "END:VTIMEZONE",
+    "BEGIN:VTIMEZONE",
+    "TZID:Unused/Zone",
+    "END:VTIMEZONE",
+    "BEGIN:VEVENT",
+    "UID:evt-2@example.test",
+    "RECURRENCE-ID;TZID=Custom/Zone:20261208T090000",
+    "DTSTART;TZID=Custom/Zone:20261208T090000",
+    "ORGANIZER:mailto:boss@example.test",
+    "END:VEVENT",
+    "END:VCALENDAR",
+    ""
+  ].join("\r\n");
+  const answer = buildInviteReply(occurrence, "me@example.test", "accepted")!;
+  const lines = answer.ics.split("\r\n");
+  assert.ok(lines.includes("TZID:Custom/Zone"));
+  assert.ok(lines.includes("TZOFFSETTO:+0900"));
+  assert.ok(!lines.includes("TZID:Unused/Zone"));
+  assert.ok(lines.indexOf("END:VTIMEZONE") < lines.indexOf("BEGIN:VEVENT"));
+  assert.ok(lines.includes("RECURRENCE-ID;TZID=Custom/Zone:20261208T090000"));
+  // No TZID referenced: no VTIMEZONE.
+  assert.ok(!buildInviteReply(request, "me@example.test", "accepted")!.ics.includes("VTIMEZONE"));
+});
+
+test("a folded METHOD line becomes exactly METHOD:PUBLISH", () => {
+  const folded = request.replace("METHOD:REQUEST", "METHOD:RE\r\n QUEST");
+  const unfolded = inviteAsPublish(folded).replace(/\r?\n[ \t]/g, "");
+  assert.match(unfolded, /^METHOD:PUBLISH\r$/m);
+  assert.doesNotMatch(unfolded, /PUBLISHQUEST/);
 });
