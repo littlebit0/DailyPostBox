@@ -23,6 +23,19 @@ const _account = MailAccountSummary(
   lastSyncedAtLabel: '',
 );
 
+const _other = MailAccountSummary(
+  id: 'b1',
+  providerId: 'naver',
+  emailAddress: 'other@example.test',
+  incomingProtocol: 'imap',
+  authMode: 'app-password',
+  syncStatus: 'idle',
+  syncError: null,
+  initialSync: null,
+  lastSyncedAtLabel: '',
+  aiDisabled: true,
+);
+
 class _Api extends MailApiClient {
   _Api() : super(baseUrl: 'http://127.0.0.1:1');
 
@@ -56,9 +69,9 @@ Future<(ProviderContainer, _Api)> _app(WidgetTester tester,
   await tester.pumpWidget(ProviderScope(
     overrides: [
       mailApiClientProvider.overrideWithValue(api),
-      accountsProvider.overrideWith((ref) async => const [_account]),
+      accountsProvider.overrideWith((ref) async => const [_account, _other]),
       providersProvider.overrideWith((ref) async => const []),
-      composeAccountsProvider.overrideWith((ref) async => const [_account]),
+      composeAccountsProvider.overrideWith((ref) async => const [_account, _other]),
       accountMessagesProvider.overrideWith((ref, id) async => const []),
       initialAiConsentProvider.overrideWithValue(consent),
     ],
@@ -111,6 +124,13 @@ void main() {
         ));
     await tester.pumpAndSettle();
     expect(find.byType(ComposePage), findsOneWidget);
+
+    // Sending from another account (AI off there) still drafts from the
+    // account the replied-to message is in.
+    await tester.tap(find.text('me@example.test').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('other@example.test').last);
+    await tester.pumpAndSettle();
 
     await tester.tap(find.byTooltip('AI 답장 초안'));
     await tester.pumpAndSettle();

@@ -113,9 +113,11 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           ),
           title: Text(strings.compose),
           actions: [
+            // The replied-to message belongs to the account the reply started
+            // from, whatever account is picked to send from.
             if (widget.reply?.sourceMessageId case final source?
-                when _accountId != null &&
-                    ref.watch(aiAvailableProvider(_accountId!)))
+                when widget.initialAccountId != null &&
+                    ref.watch(aiAvailableProvider(widget.initialAccountId!)))
               IconButton(
                 tooltip: strings.aiReplyDraft,
                 onPressed: _drafting ? null : () => _aiDraft(source),
@@ -313,7 +315,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
 
   /// Asks what to say, then puts the AI's reply above the quoted original.
   Future<void> _aiDraft(String sourceMessageId) async {
-    final accountId = _accountId;
+    final accountId = widget.initialAccountId;
     if (accountId == null) return;
     final strings = ref.read(appStringsProvider);
     final messenger = ScaffoldMessenger.of(context);
