@@ -354,6 +354,9 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get outboxRemoveFailed => _ko
+      ? '보낼 편지함을 저장하지 못해 메일을 그대로 두었습니다.'
+      : 'Could not save the outbox, so the mail is still queued.';
   String get outboxSaveFailed => _ko
       ? '연결이 없고 보낼 편지함에도 저장하지 못했습니다. 작성 화면을 닫지 마세요.'
       : 'Offline, and the mail could not be saved to the outbox. Keep this draft open.';

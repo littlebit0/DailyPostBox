@@ -27,6 +27,7 @@ class _Api extends MailApiClient {
   String outcome = 'sent';
   int flagStatus = 200;
   Completer<void>? holdSend;
+  Completer<void>? failAfter;
   final sent = <String>[];
   final keys = <String?>[];
   final flags = <bool?>[];
@@ -44,6 +45,10 @@ class _Api extends MailApiClient {
     ForwardOf? forwardOf,
     String? idempotencyKey,
   }) async {
+    if (failAfter != null) {
+      await failAfter!.future;
+      throw _offline();
+    }
     if (!online) throw _offline();
     if (refuse) {
       throw DioException(
@@ -196,6 +201,61 @@ void main() {
     expect(find.text('보낼 편지함 1통'), findsOneWidget);
   });
 
+  testWidgets('edits made while a send is in flight do not reach the outbox copy',
+      (tester) async {
+    final api = _Api()..failAfter = Completer<void>();
+    final file = File('${dir.path}/w2.json');
+    const account = MailAccountSummary(
+      id: 'a1',
+      providerId: 'naver',
+      emailAddress: 'me@example.com',
+      incomingProtocol: 'imap',
+      authMode: 'app-password',
+      syncStatus: 'idle',
+      syncError: null,
+      initialSync: InitialSyncOption.recommended,
+      lastSyncedAtLabel: 'now',
+    );
+    await tester.binding.setSurfaceSize(const Size(1400, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          mailApiClientProvider.overrideWithValue(api),
+          offlineQueueProvider
+              .overrideWith(() => OfflineQueue(() async => file)),
+          accountsProvider.overrideWith((ref) async => const [account]),
+          providersProvider.overrideWith((ref) async => const []),
+          composeAccountsProvider.overrideWith((ref) async => const [account]),
+          accountMessagesProvider.overrideWith((ref, id) async => const []),
+        ],
+        child: const DailyPostBoxApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
+    container.read(appRouterProvider).go('/accounts/a1/compose');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'x@example.com');
+    await tester.enterText(find.byType(TextField).at(1), 'Original');
+    await tester.tap(find.byTooltip('보내기'));
+    await tester.pump();
+    // Changed while the first attempt is still waiting.
+    await tester.enterText(find.byType(TextField).at(1), 'Edited later');
+    api.failAfter!.complete();
+    for (var i = 0;
+        i < 20 && find.byType(ComposePage).evaluate().isNotEmpty;
+        i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
+    await tester.pump(const Duration(seconds: 5));
+    expect(container.read(offlineQueueProvider).outbox.single.draft.subject,
+        'Original');
+  });
+
   test('SMTP refusing an accepted send keeps the draft with the reason', () async {
     final container = containerWith(File('${dir.path}/smtp.json'));
     addTearDown(container.dispose);
@@ -322,5 +382,20 @@ void main() {
     final queue = container.read(offlineQueueProvider.notifier);
     await expectLater(queue.queueMail(_draft), throwsA(isA<OutboxSaveError>()));
     expect(container.read(offlineQueueProvider).outbox, isEmpty);
+  });
+
+  test('a removal that cannot be saved keeps the mail and says so', () async {
+    final dirPath = '${dir.path}/ro';
+    Directory(dirPath).createSync();
+    final file = File('$dirPath/q.json');
+    final container = containerWith(file);
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    final item = await queue.queueMail(_draft);
+    // The folder becomes read-only: the next write fails.
+    await Process.run('chmod', ['555', dirPath]);
+    addTearDown(() => Process.runSync('chmod', ['755', dirPath]));
+    await expectLater(queue.removeMail(item.id), throwsA(isA<OutboxSaveError>()));
+    expect(container.read(offlineQueueProvider).outbox.single.id, item.id);
   });
 }

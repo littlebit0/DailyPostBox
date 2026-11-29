@@ -324,15 +324,26 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     setState(() => _sending = true);
     final idempotencyKey =
         '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}';
+    // Captured once: what is sent and what goes to the outbox under the same
+    // key must be the same mail, even if the fields change while waiting.
+    final sentDraft = ComposeDraft(
+      accountId: accountId,
+      to: to.join(', '),
+      cc: _ccController.text,
+      subject: _subjectController.text,
+      body: _bodyController.text,
+      inReplyTo: inReplyTo,
+      references: references,
+    );
     final SendReceipt receipt;
     try {
       receipt = await client.sendMail(
         idempotencyKey: idempotencyKey,
         accountId: accountId,
         to: to,
-        cc: _addresses(_ccController.text),
-        subject: _subjectController.text,
-        body: _bodyController.text,
+        cc: _addresses(sentDraft.cc),
+        subject: sentDraft.subject,
+        body: sentDraft.body,
         delaySeconds: delay,
         inReplyTo: inReplyTo,
         references: references,
@@ -350,17 +361,9 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         try {
           // Same key as the attempt above: if the server did accept it and
           // only the response was lost, the retry returns that send.
-          await container.read(offlineQueueProvider.notifier).queueMail(
-              ComposeDraft(
-                accountId: accountId,
-                to: to.join(', '),
-                cc: _ccController.text,
-                subject: _subjectController.text,
-                body: _bodyController.text,
-                inReplyTo: inReplyTo,
-                references: references,
-              ),
-              idempotencyKey: idempotencyKey);
+          await container
+              .read(offlineQueueProvider.notifier)
+              .queueMail(sentDraft, idempotencyKey: idempotencyKey);
         } on OutboxSaveError {
           // Not on disk: keep the composer so the mail is not lost.
           if (mounted) setState(() => _sending = false);

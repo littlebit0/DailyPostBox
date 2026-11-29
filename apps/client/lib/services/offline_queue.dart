@@ -246,16 +246,23 @@ class OfflineQueue extends Notifier<OfflineState> {
   }
 
   /// false while that mail is being sent or once the server accepted it
-  /// (also after a restart): it can no longer be held back.
+  /// (also after a restart): it can no longer be held back. Throws
+  /// [OutboxSaveError] (and keeps the mail) when the removal cannot be saved.
   Future<bool> removeMail(String id) async {
     if (id == _sendingId) return false;
     final item = state.outbox.where((entry) => entry.id == id).firstOrNull;
     if (item != null && item.receiptId != null && item.error == null) return false;
-    await _drop(id);
+    final before = state.outbox;
+    if (!await _drop(id)) {
+      // Still on disk: it would come back and be sent after a restart.
+      state = (outbox: before, flags: state.flags);
+      throw const OutboxSaveError();
+    }
     return true;
   }
 
-  Future<void> _drop(String id) async {
+  /// False when the removal could not be written.
+  Future<bool> _drop(String id) async {
     state = (
       outbox: [
         for (final item in state.outbox)
@@ -263,7 +270,7 @@ class OfflineQueue extends Notifier<OfflineState> {
       ],
       flags: state.flags,
     );
-    await _save();
+    return _save();
   }
 
   /// A newer change sent directly wins over older queued ones for the same

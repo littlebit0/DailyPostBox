@@ -89,10 +89,7 @@ class _OutboxDialog extends ConsumerWidget {
                         final router = GoRouter.of(context);
                         final messenger = ScaffoldMessenger.of(context);
                         final navigator = Navigator.of(context);
-                        if (!await queue.removeMail(item.id)) {
-                          messenger.showSnackBar(
-                            SnackBar(content: Text(strings.outboxSendingNow)),
-                          );
+                        if (!await _remove(queue, item.id, messenger, strings)) {
                           return;
                         }
                         navigator.pop();
@@ -104,11 +101,7 @@ class _OutboxDialog extends ConsumerWidget {
                       tooltip: strings.outboxDelete,
                       onPressed: () async {
                         final messenger = ScaffoldMessenger.of(context);
-                        if (!await queue.removeMail(item.id)) {
-                          messenger.showSnackBar(
-                            SnackBar(content: Text(strings.outboxSendingNow)),
-                          );
-                        }
+                        await _remove(queue, item.id, messenger, strings);
                       },
                       icon: const Icon(Icons.delete_outline),
                     ),
@@ -130,4 +123,17 @@ class _OutboxDialog extends ConsumerWidget {
       ],
     );
   }
+}
+
+/// Removes a queued mail; tells the user when it cannot be held back or the
+/// removal could not be saved (then it stays queued).
+Future<bool> _remove(OfflineQueue queue, String id,
+    ScaffoldMessengerState messenger, AppStrings strings) async {
+  try {
+    if (await queue.removeMail(id)) return true;
+    messenger.showSnackBar(SnackBar(content: Text(strings.outboxSendingNow)));
+  } on OutboxSaveError {
+    messenger.showSnackBar(SnackBar(content: Text(strings.outboxRemoveFailed)));
+  }
+  return false;
 }
