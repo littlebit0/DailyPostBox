@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { spoofWarnings } from "../src/mail/senderSpoofing.js";
+import { hasEarlierMail, spoofWarnings } from "../src/mail/senderSpoofing.js";
 
 test("a display name showing another address is flagged", () => {
   assert.deepEqual(spoofWarnings("support@bank.example", "x9@random.example", true), ["display_name_address"]);
@@ -15,4 +15,15 @@ test("a first-time sender naming a brand from another domain is flagged", () => 
   // Seen before: likely a newsletter that mentions the brand.
   assert.deepEqual(spoofWarnings("네이버 소식 모음", "news@blog.example", true), []);
   assert.deepEqual(spoofWarnings(undefined, "a@b.example", false), []);
+});
+
+test("only earlier mail from the address makes a sender known", () => {
+  const mail = (from: string, at: number) => ({ accountId: "a1", from, receivedAt: new Date(at) });
+  const first = mail("help@naver-security.example", 1000);
+  const second = mail("help@naver-security.example", 2000);
+  // Two new look-alikes do not vouch for each other; a later one does not clear the first.
+  assert.equal(hasEarlierMail(first, [first, second]), false);
+  assert.equal(hasEarlierMail(second, [first, second]), true);
+  assert.equal(hasEarlierMail(second, [mail("other@example.com", 1000), second]), false);
+  assert.equal(hasEarlierMail(second, [{ ...first, accountId: "a2" }, second]), false);
 });

@@ -25,6 +25,11 @@ void main() {
         isFalse);
     expect(linkTextMismatch('naver.com', Uri.parse('https://mail.naver.com/a')),
         isFalse);
+    // An invisible character inside the shown domain still counts.
+    expect(
+        linkTextMismatch(
+            'paypal.\u200Bcom', Uri.parse('https://evil.example/login')),
+        isTrue);
     // Plain words are not addresses.
     expect(linkTextMismatch('여기를 누르세요', Uri.parse('https://evil.example')),
         isFalse);

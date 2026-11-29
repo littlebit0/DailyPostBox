@@ -13,7 +13,11 @@ String _bare(String host) =>
 /// True when a link's visible text names a domain other than where the
 /// link really goes (`paypal.com` text pointing at `evil.example`).
 bool linkTextMismatch(String label, Uri uri) {
-  final match = _domainLike.firstMatch(label.trim());
+  // Invisible characters (zero-width, soft hyphen) would split the shown
+  // domain and hide the mismatch.
+  final shownText =
+      label.replaceAll(RegExp('[\u00AD\u200B-\u200D\u2060\uFEFF]'), '');
+  final match = _domainLike.firstMatch(shownText.trim());
   if (match == null || uri.host.isEmpty) return false;
   final shown = _bare(match.group(1)!);
   final real = _bare(uri.host);

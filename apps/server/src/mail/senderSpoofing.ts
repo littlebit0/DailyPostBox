@@ -57,3 +57,22 @@ export function spoofWarnings(
   if (pretends && !knownSender) warnings.push("brand_impersonation");
   return warnings;
 }
+
+type StoredMail = { accountId: string; from: string; receivedAt: Date };
+
+/**
+ * Mail from the same address received before this one. Only earlier mail
+ * counts: two new look-alike messages must not vouch for each other, and a
+ * later one must not clear the first one's warning.
+ */
+export function hasEarlierMail(message: StoredMail, stored: StoredMail[]): boolean {
+  const addressOf = (from: string) => from.split(",")[0]?.trim().toLowerCase();
+  const address = addressOf(message.from);
+  if (!address) return false;
+  return stored.some(
+    (item) =>
+      item.accountId === message.accountId &&
+      item.receivedAt.getTime() < message.receivedAt.getTime() &&
+      addressOf(item.from) === address
+  );
+}
