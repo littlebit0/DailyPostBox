@@ -391,6 +391,13 @@ class MailApiClient {
         .toList();
   }
 
+  Future<void> unsnoozeMessage({
+    required String accountId,
+    required String messageId,
+  }) async {
+    await _dio.delete('/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/snooze');
+  }
+
   Future<void> addAccount({
     required String providerId,
     required String emailAddress,
