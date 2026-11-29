@@ -175,6 +175,8 @@ void main() {
     const mb = 1024 * 1024;
     expect(acceptWithinLimit([10 * mb, 20 * mb, 5 * mb], 0, 25 * mb), [true, false, true]);
     expect(acceptWithinLimit([1 * mb], 25 * mb, 25 * mb), [false]);
+    // The server takes at most 20 files.
+    expect(acceptWithinLimit([1, 1, 1], 0, 25 * mb, slotsLeft: 2), [true, true, false]);
   });
 
   test('content type falls back to the file extension', () {

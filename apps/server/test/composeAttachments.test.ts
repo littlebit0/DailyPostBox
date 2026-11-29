@@ -93,6 +93,21 @@ test("a failed send keeps the attachment names but not the bytes", async () => {
   ]);
 });
 
+test("a cancelled send releases its attachment bytes", async () => {
+  const sender = { send: async () => ({ accepted: [], rejected: [] }) };
+  const queue = new SendQueue(sender as never, () => undefined);
+  const draft: OutgoingMessageDraft = {
+    accountId: "account-1",
+    to: ["a@example.com"],
+    subject: "files",
+    attachments: [{ filename: "a.bin", contentType: "application/octet-stream", size: 3, content: Buffer.from("abc") }]
+  };
+  const { id } = queue.enqueue({ id: "account-1" } as MailAccount, draft, 30);
+  assert.equal(queue.cancel(id), "cancelled");
+  assert.equal(draft.attachments?.[0].content, undefined);
+  await queue.flush();
+});
+
 test("SMTP message carries composer attachments", async () => {
   const transport = nodemailer.createTransport({ streamTransport: true, buffer: true } as never);
   const info = await transport.sendMail(mailOptions(

@@ -87,6 +87,9 @@ class ComposeAttachment {
 /// Server-side cap for everything one mail carries (Gmail's 25 MB limit).
 const maxMailAttachmentBytes = 25 * 1024 * 1024;
 
+/// The server's limit on composer attachments per mail.
+const maxMailAttachments = 20;
+
 /// Attachment limits the providers document for normal (non-cloud) files.
 /// Gmail 25 MB: support.google.com/mail/answer/6584. Outlook 20 MB for
 /// internet accounts: support.microsoft.com/kb/2813269. Naver 10 MB and Daum

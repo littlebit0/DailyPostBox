@@ -158,6 +158,8 @@ export class SendQueue {
       clearTimeout(entry.timer);
       entry.status = "cancelled";
       entry.settled = true;
+      // Same objects as the run closure's draft, so this frees the buffers.
+      for (const item of entry.draft.attachments ?? []) delete item.content;
       this.expire(id);
     }
     return entry.status;

@@ -63,28 +63,39 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   bool _sending = false;
   ForwardOf? _forwardOf;
   final _files = <ComposeAttachment>[];
+  // Picked files still being read; sending now would leave them out.
+  bool _readingFiles = false;
   List<String> _missingFiles = const [];
 
   Future<void> _attachFiles() async {
     final picked = await openFiles();
-    if (picked.isEmpty) return;
+    if (picked.isEmpty || !mounted) return;
+    setState(() => _readingFiles = true);
     final added = <ComposeAttachment>[];
     final tooLarge = <String>[];
-    // Sizes first: a file that cannot be sent is never read into memory.
-    final sizes = [for (final file in picked) await file.length()];
-    final accepted =
-        acceptWithinLimit(sizes, _attachedBytes, maxMailAttachmentBytes);
-    for (var i = 0; i < picked.length; i++) {
-      final file = picked[i];
-      if (!accepted[i]) {
-        tooLarge.add(file.name);
-        continue;
+    try {
+      // Sizes first: a file that cannot be sent is never read into memory.
+      final sizes = [for (final file in picked) await file.length()];
+      final accepted = acceptWithinLimit(
+        sizes,
+        _attachedBytes,
+        maxMailAttachmentBytes,
+        slotsLeft: maxMailAttachments - _files.length,
+      );
+      for (var i = 0; i < picked.length; i++) {
+        final file = picked[i];
+        if (!accepted[i]) {
+          tooLarge.add(file.name);
+          continue;
+        }
+        added.add(ComposeAttachment(
+          filename: file.name,
+          contentType: file.mimeType ?? contentTypeForFilename(file.name),
+          bytes: await file.readAsBytes(),
+        ));
       }
-      added.add(ComposeAttachment(
-        filename: file.name,
-        contentType: file.mimeType ?? contentTypeForFilename(file.name),
-        bytes: await file.readAsBytes(),
-      ));
+    } finally {
+      if (mounted) setState(() => _readingFiles = false);
     }
     if (!mounted) return;
     setState(() => _files.addAll(added));
@@ -94,6 +105,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         content: Text(strings.filesNotAttached(
           tooLarge,
           formatAttachmentSize(maxMailAttachmentBytes),
+          maxMailAttachments,
         )),
       ));
     }
@@ -158,12 +170,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           actions: [
             IconButton(
               tooltip: strings.attachFiles,
-              onPressed: _sending ? null : _attachFiles,
+              onPressed: _sending || _readingFiles ? null : _attachFiles,
               icon: const Icon(Icons.attach_file),
             ),
             IconButton(
               tooltip: strings.send,
-              onPressed: _sending ? null : _send,
+              onPressed: _sending || _readingFiles ? null : _send,
               icon: _sending
                   ? const SizedBox.square(
                       dimension: 20,
@@ -347,7 +359,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
 
   Future<void> _send() async {
     final accountId = _accountId;
-    if (accountId == null || _sending) return;
+    if (accountId == null || _sending || _readingFiles) return;
     final strings = ref.read(appStringsProvider);
     final messenger = ScaffoldMessenger.of(context);
     void report(String message) =>
@@ -573,13 +585,23 @@ String contentTypeForFilename(String filename) {
 }
 
 /// Which of [sizes] fit, in order, while the running total stays within
-/// [limit] given [used] bytes already attached.
-List<bool> acceptWithinLimit(List<int> sizes, int used, int limit) {
+/// [limit] given [used] bytes already attached, and at most [slotsLeft] more
+/// files are taken.
+List<bool> acceptWithinLimit(
+  List<int> sizes,
+  int used,
+  int limit, {
+  int slotsLeft = maxMailAttachments,
+}) {
   var total = used;
+  var slots = slotsLeft;
   final accepted = <bool>[];
   for (final size in sizes) {
-    final fits = total + size <= limit;
-    if (fits) total += size;
+    final fits = slots > 0 && total + size <= limit;
+    if (fits) {
+      total += size;
+      slots -= 1;
+    }
     accepted.add(fits);
   }
   return accepted;

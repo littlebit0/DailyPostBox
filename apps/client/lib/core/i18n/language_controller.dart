@@ -263,9 +263,9 @@ class AppStrings {
   String attachmentsOverProviderLimit(String limit) => _ko
       ? '이 메일 서비스의 일반 첨부 한도($limit)를 넘어 거절될 수 있습니다.'
       : 'This exceeds the provider\'s attachment limit ($limit) and may be rejected.';
-  String filesNotAttached(List<String> names, String limit) => _ko
-      ? '첨부 합계 $limit를 넘어 붙이지 않았습니다: ${names.join(', ')}'
-      : 'Not attached, over $limit in total: ${names.join(', ')}';
+  String filesNotAttached(List<String> names, String limit, int maxCount) => _ko
+      ? '합계 $limit 또는 $maxCount개를 넘어 붙이지 않았습니다: ${names.join(', ')}'
+      : 'Not attached, over $limit in total or $maxCount files: ${names.join(', ')}';
   String reattachFiles(List<String> names) => _ko
       ? '보내지 못한 메일의 첨부는 다시 추가해야 합니다: ${names.join(', ')}'
       : 'Attach these files again: ${names.join(', ')}';
