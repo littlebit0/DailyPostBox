@@ -22,6 +22,7 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
+import { ScheduledSendStore } from "./mail/ScheduledSendStore.js";
 
 const app = Fastify({
   logger: true
@@ -70,6 +71,11 @@ const snoozes = new SnoozeStore(
 );
 await snoozes.load();
 
+const scheduled = new ScheduledSendStore(
+  localDataPath ? join(dirname(localDataPath), "scheduled-sends.json") : undefined
+);
+app.addHook("onClose", async () => scheduled.stop());
+
 const sendQueue = new SendQueue(sender, (error) =>
   app.log.error({ err: error }, "mail send failed")
 );
@@ -85,6 +91,7 @@ await registerRoutes(app, {
   sendQueue,
   accounts,
   snoozes,
+  scheduled,
   revokeOAuthTokens: (account) => tokenRevoker.revoke(account),
   validateAccount: async (account) => {
     if (account.incomingProtocol === "imap") {
@@ -174,6 +181,9 @@ app.addHook("onClose", async () => {
   await worker.stop();
   snoozes.stop();
 });
+
+// After the routes set the send handler: overdue mail goes out right away.
+await scheduled.load();
 
 await app.listen({
   port: env.PORT,

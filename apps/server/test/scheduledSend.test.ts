@@ -1,0 +1,186 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify from "fastify";
+import type { MailAccount, OutgoingMessageDraft } from "../src/domain/types.js";
+import { registerRoutes } from "../src/api/routes.js";
+import { ScheduledSendStore, type ScheduleClock } from "../src/mail/ScheduledSendStore.js";
+import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
+import { SnoozeStore } from "../src/workers/SnoozeStore.js";
+
+function fakeClock(start: number) {
+  let now = start;
+  const timers: Array<{ at: number; callback: () => void; handle: object }> = [];
+  const clock: ScheduleClock = {
+    now: () => now,
+    setTimeout: (callback, ms) => {
+      const handle = {};
+      timers.push({ at: now + ms, callback, handle });
+      return handle;
+    },
+    clearTimeout: (handle) => {
+      const index = timers.findIndex((item) => item.handle === handle);
+      if (index >= 0) timers.splice(index, 1);
+    }
+  };
+  const advance = async (ms: number) => {
+    now += ms;
+    for (const timer of timers.filter((item) => item.at <= now)) {
+      timers.splice(timers.indexOf(timer), 1);
+      timer.callback();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  return { clock, advance };
+}
+
+const draft = (subject = "later"): OutgoingMessageDraft => ({
+  accountId: "a1",
+  to: ["x@example.com"],
+  subject,
+  text: "hello"
+});
+
+test("a scheduled mail is sent at its time and then removed", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(undefined, clock);
+  const sent: string[] = [];
+  store.onDue = async (entry) => {
+    sent.push(entry.draft.subject);
+  };
+  await store.add("a1", draft(), new Date(start + 60 * 60_000));
+  await advance(59 * 60_000);
+  assert.deepEqual(sent, []);
+  await advance(60_000);
+  assert.deepEqual(sent, ["later"]);
+  assert.equal(store.list(new Set(["a1"])).length, 0);
+});
+
+test("waits longer than setTimeout's limit are re-armed, not fired early", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(undefined, clock);
+  let sent = 0;
+  store.onDue = async () => {
+    sent += 1;
+  };
+  const day = 24 * 60 * 60_000;
+  await store.add("a1", draft(), new Date(start + 40 * day));
+  await advance(2 ** 31 - 1); // ~24.8 days: the first timer fires
+  assert.equal(sent, 0);
+  await advance(40 * day);
+  assert.equal(sent, 1);
+});
+
+test("a failed send stays with its reason and can be rescheduled", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(undefined, clock);
+  let fail = true;
+  store.onDue = async () => {
+    if (fail) throw new Error("SMTP down");
+  };
+  const entry = await store.add("a1", draft(), new Date(start + 60_000));
+  await advance(60_000);
+  assert.equal(store.get(entry.id)?.status, "failed");
+  assert.equal(store.get(entry.id)?.error, "SMTP down");
+  fail = false;
+  await store.update(entry.id, { sendAt: new Date(start + 5 * 60_000) });
+  await advance(5 * 60_000);
+  assert.equal(store.get(entry.id), undefined);
+});
+
+test("scheduled mail survives a restart; one cut off mid-send is not sent twice", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scheduled-"));
+  const filePath = join(dir, "scheduled-sends.json");
+  const start = Date.UTC(2026, 0, 1);
+  const first = new ScheduledSendStore(filePath, fakeClock(start).clock);
+  await first.add("a1", draft("tomorrow"), new Date(start + 24 * 60 * 60_000));
+  first.stop();
+  const saved = JSON.parse(await readFile(filePath, "utf8"));
+  assert.equal(saved[0].draft.subject, "tomorrow");
+  assert.equal((await stat(filePath)).mode & 0o777, 0o600);
+
+  saved.push({ ...saved[0], id: "cut", status: "sending" });
+  await writeFile(filePath, JSON.stringify(saved));
+  const { clock, advance } = fakeClock(start + 25 * 60 * 60_000);
+  const second = new ScheduledSendStore(filePath, clock);
+  const sent: string[] = [];
+  second.onDue = async (entry) => {
+    sent.push(entry.id);
+  };
+  await second.load();
+  await advance(0);
+  assert.deepEqual(sent, [saved[0].id]);
+  assert.equal(second.get("cut")?.status, "failed");
+});
+
+async function app() {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount({
+    id: "a1",
+    userId: "demo-user",
+    providerId: "naver",
+    emailAddress: "me@example.com",
+    authMode: "app-password",
+    incomingProtocol: "imap",
+    encryptedSecretRef: "secret",
+    createdAt: new Date(),
+    updatedAt: new Date()
+  } as MailAccount);
+  const scheduled = new ScheduledSendStore(undefined);
+  const sent: OutgoingMessageDraft[] = [];
+  const server = Fastify();
+  await registerRoutes(server, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    scheduled,
+    sender: {
+      send: async (_account: MailAccount, item: OutgoingMessageDraft) => {
+        sent.push(item);
+        return { accepted: item.to, rejected: [] };
+      }
+    }
+  } as never);
+  return { server, scheduled, sent, accounts };
+}
+
+test("schedule, list, edit and cancel through the API", async () => {
+  const { server, scheduled, sent, accounts } = await app();
+  const inAnHour = new Date(Date.now() + 60 * 60_000).toISOString();
+  const tooSoon = await server.inject({
+    method: "POST",
+    url: "/mail/schedule",
+    payload: { ...draft(), sendAt: new Date(Date.now() + 5_000).toISOString() }
+  });
+  assert.equal(tooSoon.statusCode, 400);
+
+  const created = await server.inject({
+    method: "POST",
+    url: "/mail/schedule",
+    payload: { ...draft(), sendAt: inAnHour }
+  });
+  assert.equal(created.statusCode, 201);
+  const { id } = created.json();
+
+  const edited = await server.inject({
+    method: "PATCH",
+    url: `/mail/scheduled/${id}`,
+    payload: { subject: "edited" }
+  });
+  assert.equal(edited.json().subject, "edited");
+  assert.deepEqual((await server.inject({ url: "/mail/scheduled" })).json().map((item: { id: string }) => item.id), [id]);
+
+  // When due, it goes through the sender and records the recipients.
+  await scheduled.onDue(scheduled.get(id)!);
+  assert.equal(sent[0].subject, "edited");
+  assert.equal((await accounts.listSentRecipients("demo-user"))[0].address, "x@example.com");
+
+  const cancelled = await server.inject({ method: "DELETE", url: `/mail/scheduled/${id}` });
+  assert.equal(cancelled.statusCode, 204);
+  assert.deepEqual((await server.inject({ url: "/mail/scheduled" })).json(), []);
+  scheduled.stop();
+});

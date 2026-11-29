@@ -26,6 +26,12 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
+import {
+  maxScheduleAheadMs,
+  maxScheduledPerAccount,
+  type ScheduledSend,
+  type ScheduledSendStore
+} from "../mail/ScheduledSendStore.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
 import {
@@ -153,6 +159,8 @@ export async function registerRoutes(
     sendQueue?: SendQueue;
     accounts: AccountRepository;
     snoozes: SnoozeStore;
+    /** Mail to send at a chosen time; missing in tests that do not schedule. */
+    scheduled?: ScheduledSendStore;
     validateAccount: (account: MailAccount) => Promise<void>;
     fetchMessageContent: (
       account: MailAccount,
@@ -296,6 +304,7 @@ export async function registerRoutes(
       : "skipped";
     await deps.accounts.deleteAccount(params.id);
     await deps.snoozes.removeAccount(params.id);
+    await deps.scheduled?.removeAccount(params.id);
     return { revoke };
   });
 
@@ -729,6 +738,63 @@ export async function registerRoutes(
     return reply.code(204).send();
   });
 
+  async function findForwardOriginal(
+    account: MailAccount,
+    messageId: string,
+    allowUnstored: boolean
+  ): Promise<IncomingMessageSummary | null> {
+    return (await deps.accounts.listInbox(demoUserId)).find(
+      (item) => item.accountId === account.id && item.providerMessageId === messageId
+    ) ?? (account.incomingProtocol === "imap" && allowUnstored
+      ? await deps.fetchMessageSummary(account, messageId)
+      : null);
+  }
+
+  const forwardPreparer = (account: MailAccount, original: IncomingMessageSummary) =>
+    (queued: OutgoingMessageDraft) => resolveForwardedAttachments(
+      queued,
+      (part) => deps.downloadAttachment(account, original, part),
+      undefined,
+      () => deps.downloadMessageSource(account, original)
+    );
+
+  /**
+   * Validates a forward against the original and fills forwardOf for the
+   * failed-send draft. Returns an HTTP error, or the original message.
+   */
+  async function checkForward(
+    request: FastifyRequest,
+    account: MailAccount,
+    draft: OutgoingMessageDraft
+  ): Promise<{ status: number; error: string } | { original: IncomingMessageSummary }> {
+    const forwardOf = draft.forwardOf!;
+    // Reads original mail from IMAP, so it shares the attachment gate and account scoping.
+    if (!canReadAttachments(request)) {
+      return { status: 403, error: "Attachments are only available locally." };
+    }
+    if (account.userId !== demoUserId) return { status: 404, error: "Account not found" };
+    const { messageId, includeOriginal } = forwardOf;
+    // original.eml already carries every attachment; separate parts would duplicate them.
+    const parts = includeOriginal ? [] : forwardOf.parts;
+    const original = await findForwardOriginal(account, messageId, canReadUnstoredMail(request));
+    if (!original) return { status: 404, error: "Message not found" };
+    const content = await deps.fetchMessageContent(account, original);
+    const selected = selectForwardedAttachments(content.attachments, parts);
+    if ("error" in selected) return { status: selected.status, error: selected.error };
+    draft.forwardOf = { messageId, parts, includeOriginal, attachments: selected.attachments };
+    return { original };
+  }
+
+  const recordRecipients = async (account: MailAccount, accepted: string[], log: FastifyRequest["log"] | undefined) => {
+    try {
+      await deps.accounts.recordSentRecipients(account.id, accepted, new Date());
+    } catch (error) {
+      // The mail already went out; a failed contact save must not invite a resend.
+      // Log only the error code, never addresses or message content.
+      log?.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
+    }
+  };
+
   // 10 MiB: explicit cap on the send body (Fastify default is 1 MiB).
   app.post("/mail/send", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
     const { delaySeconds, ...parsed } = sendSchema.parse(request.body);
@@ -741,49 +807,16 @@ export async function registerRoutes(
 
     let prepare: ((queued: OutgoingMessageDraft) => Promise<OutgoingMessageDraft>) | undefined;
     if (draft.forwardOf) {
-      // Reads original mail from IMAP, so it shares the attachment gate and account scoping.
-      if (!canReadAttachments(request)) {
-        return reply.code(403).send({ error: "Attachments are only available locally." });
-      }
-      if (account.userId !== demoUserId) {
-        return reply.code(404).send({ error: "Account not found" });
-      }
-      const { messageId, includeOriginal } = draft.forwardOf;
-      // original.eml already carries every attachment; separate parts would duplicate them.
-      const parts = includeOriginal ? [] : draft.forwardOf.parts;
-      const original = (await deps.accounts.listInbox(demoUserId)).find(
-        (item) => item.accountId === account.id && item.providerMessageId === messageId
-      ) ?? (account.incomingProtocol === "imap" && canReadUnstoredMail(request)
-        ? await deps.fetchMessageSummary(account, messageId)
-        : null);
-      if (!original) {
-        return reply.code(404).send({ error: "Message not found" });
-      }
-      const content = await deps.fetchMessageContent(account, original);
-      const selected = selectForwardedAttachments(content.attachments, parts);
-      if ("error" in selected) {
-        return reply.code(selected.status).send({ error: selected.error });
-      }
-      draft.forwardOf = { messageId, parts, includeOriginal, attachments: selected.attachments };
-      prepare = (queued) => resolveForwardedAttachments(
-        queued,
-        (part) => deps.downloadAttachment(account, original, part),
-        undefined,
-        () => deps.downloadMessageSource(account, original)
-      );
+      const checked = await checkForward(request, account, draft);
+      if ("error" in checked) return reply.code(checked.status).send({ error: checked.error });
+      prepare = forwardPreparer(account, checked.original);
     }
 
     let queued: { id: string; sendAt: Date };
     try {
-      queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
-        try {
-          await deps.accounts.recordSentRecipients(account.id, result.accepted, new Date());
-        } catch (error) {
-          // The mail already went out; a failed contact save must not invite a resend.
-          // Log only the error code, never addresses or message content.
-          request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
-        }
-      }, prepare);
+      const log = request.log;
+      queued = sendQueue.enqueue(account, draft, delaySeconds, (result) =>
+        recordRecipients(account, result.accepted, log), prepare);
     } catch (error) {
       if (error instanceof SendQueueFullError) {
         return reply.code(429).send({ error: "Too many pending sends" });
@@ -793,6 +826,124 @@ export async function registerRoutes(
     return reply
       .code(202)
       .send({ id: queued.id, delaySeconds, sendAt: queued.sendAt.toISOString(), now: new Date().toISOString() });
+  });
+
+  const scheduled = deps.scheduled;
+  if (scheduled) {
+    // Sends a due entry through the same path as /mail/send, without the
+    // undo delay (the user chose the time). Throws to mark it failed.
+    scheduled.onDue = async (entry) => {
+      const account = await deps.accounts.getAccount(entry.accountId);
+      if (!account) throw new Error("The account was removed.");
+      let draft = entry.draft;
+      if (draft.forwardOf) {
+        // The forward passed the local-only gate when it was scheduled.
+        const original = await findForwardOriginal(account, draft.forwardOf.messageId, true);
+        if (!original) throw new Error("The forwarded message is gone.");
+        draft = await forwardPreparer(account, original)(draft);
+      }
+      const result = await deps.sender.send(account, draft);
+      await recordRecipients(account, result.accepted, app.log);
+    };
+  }
+
+  const scheduleSchema = sendSchema.omit({ delaySeconds: true }).extend({
+    sendAt: z.string().datetime({ offset: true })
+  });
+  const publicScheduled = (entry: ScheduledSend) => ({
+    id: entry.id,
+    accountId: entry.accountId,
+    to: entry.draft.to,
+    cc: entry.draft.cc ?? [],
+    subject: entry.draft.subject,
+    text: entry.draft.text ?? "",
+    inReplyTo: entry.draft.inReplyTo,
+    references: entry.draft.references ?? [],
+    forwardOf: entry.draft.forwardOf,
+    sendAt: entry.sendAt,
+    status: entry.status,
+    error: entry.error
+  });
+  const checkSendAt = (value: string): Date | string => {
+    const sendAt = new Date(value);
+    const now = Date.now();
+    if (sendAt.getTime() <= now + 30_000) return "예약 시각은 지금부터 1분 이후여야 합니다.";
+    if (sendAt.getTime() > now + maxScheduleAheadMs) return "예약은 1년 안으로만 할 수 있습니다.";
+    return sendAt;
+  };
+
+  app.post("/mail/schedule", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
+    if (!scheduled) return reply.code(404).send({ error: "Not available" });
+    const { sendAt: rawSendAt, ...parsed } = scheduleSchema.parse(request.body);
+    const draft = parsed as OutgoingMessageDraft;
+    const account = await deps.accounts.getAccount(draft.accountId);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    const sendAt = checkSendAt(rawSendAt);
+    if (typeof sendAt === "string") return reply.code(400).send({ error: sendAt });
+    if (scheduled.countFor(account.id) >= maxScheduledPerAccount) {
+      return reply.code(429).send({ error: "Too many scheduled messages" });
+    }
+    if (draft.forwardOf) {
+      const checked = await checkForward(request, account, draft);
+      if ("error" in checked) return reply.code(checked.status).send({ error: checked.error });
+    }
+    const entry = await scheduled.add(account.id, draft, sendAt);
+    return reply.code(201).send(publicScheduled(entry));
+  });
+
+  app.get("/mail/scheduled", async (_request, reply) => {
+    if (!scheduled) return reply.code(404).send({ error: "Not available" });
+    const accounts = await deps.accounts.listActiveAccounts();
+    const ids = new Set(accounts.filter((item) => item.userId === demoUserId).map((item) => item.id));
+    return scheduled.list(ids).map(publicScheduled);
+  });
+
+  // New time (also reschedules a failed one) and/or new text; the forward
+  // and account stay as scheduled.
+  app.patch("/mail/scheduled/:id", async (request, reply) => {
+    if (!scheduled) return reply.code(404).send({ error: "Not available" });
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = z.object({
+      sendAt: z.string().datetime({ offset: true }).optional(),
+      to: z.array(z.string().email()).min(1).optional(),
+      cc: z.array(z.string().email()).optional(),
+      subject: z.string().optional(),
+      text: z.string().optional()
+    }).parse(request.body);
+    const entry = scheduled.get(id);
+    const account = entry && await deps.accounts.getAccount(entry.accountId);
+    if (!entry || !account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Scheduled message not found" });
+    }
+    let sendAt: Date | undefined;
+    if (body.sendAt) {
+      const checked = checkSendAt(body.sendAt);
+      if (typeof checked === "string") return reply.code(400).send({ error: checked });
+      sendAt = checked;
+    }
+    const { sendAt: _time, ...fields } = body;
+    const updated = await scheduled.update(id, {
+      sendAt,
+      draft: Object.keys(fields).length > 0 ? { ...entry.draft, ...fields } : undefined
+    });
+    if (!updated) return reply.code(409).send({ error: "It is being sent now." });
+    return publicScheduled(updated);
+  });
+
+  app.delete("/mail/scheduled/:id", async (request, reply) => {
+    if (!scheduled) return reply.code(404).send({ error: "Not available" });
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const entry = scheduled.get(id);
+    const account = entry && await deps.accounts.getAccount(entry.accountId);
+    if (!entry || !account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Scheduled message not found" });
+    }
+    if (!(await scheduled.cancel(id))) {
+      return reply.code(409).send({ error: "It is being sent now." });
+    }
+    return reply.code(204).send();
   });
 
   app.get("/mail/send/:id", async (request, reply) => {
