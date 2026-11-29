@@ -476,6 +476,7 @@ class MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
   }) async {
     final elapsed = Stopwatch()..start();
     final response = await _dio.post(
@@ -487,6 +488,7 @@ class MailApiClient {
         'subject': subject,
         'text': body,
         'delaySeconds': delaySeconds,
+        if (idempotencyKey != null) 'idempotencyKey': idempotencyKey,
         if (inReplyTo != null) 'inReplyTo': inReplyTo,
         if (inReplyTo != null && references.isNotEmpty)
           'references': references,

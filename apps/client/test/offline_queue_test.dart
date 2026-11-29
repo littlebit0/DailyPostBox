@@ -28,6 +28,7 @@ class _Api extends MailApiClient {
   int flagStatus = 200;
   Completer<void>? holdSend;
   final sent = <String>[];
+  final keys = <String?>[];
   final flags = <bool?>[];
 
   @override
@@ -41,6 +42,7 @@ class _Api extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
   }) async {
     if (!online) throw _offline();
     if (refuse) {
@@ -52,6 +54,7 @@ class _Api extends MailApiClient {
     }
     await holdSend?.future;
     sent.add(subject);
+    keys.add(idempotencyKey);
     return const SendReceipt('s1', Duration.zero);
   }
 
@@ -285,5 +288,39 @@ void main() {
     expect(shown.unread, isFalse);
     expect(shown.flagged, isTrue);
     expect(withPendingFlags(const [message], flags, 'a3').single, same(message));
+  });
+
+  test('a queued mail keeps its idempotency key; an accepted one cannot be removed after a restart',
+      () async {
+    final file = File('${dir.path}/key.json');
+    final first = containerWith(file);
+    final queue = first.read(offlineQueueProvider.notifier);
+    final item = await queue.queueMail(_draft, idempotencyKey: 'compose-key-1');
+    final api = _Api()
+      ..online = true
+      ..holdOutcome = Completer<void>();
+    unawaited(queue.flush(api));
+    while (first.read(offlineQueueProvider).outbox.single.receiptId == null) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(api.keys, ['compose-key-1']);
+    first.dispose();
+
+    final second = containerWith(file);
+    addTearDown(second.dispose);
+    final restored = second.read(offlineQueueProvider.notifier);
+    await restored.ensureLoaded();
+    expect(await restored.removeMail(item.id), isFalse);
+    expect(second.read(offlineQueueProvider).outbox.single.idempotencyKey,
+        'compose-key-1');
+  });
+
+  test('queueMail fails loudly when the outbox cannot be written', () async {
+    final container = containerWith(File('/dev/null/offline-queue.json'));
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    await expectLater(queue.queueMail(_draft), throwsA(isA<OutboxSaveError>()));
+    expect(container.read(offlineQueueProvider).outbox, isEmpty);
   });
 }

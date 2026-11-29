@@ -322,9 +322,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         widget.initialDraft?.references ?? widget.reply?.references ?? const <String>[];
 
     setState(() => _sending = true);
+    final idempotencyKey =
+        '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}';
     final SendReceipt receipt;
     try {
       receipt = await client.sendMail(
+        idempotencyKey: idempotencyKey,
         accountId: accountId,
         to: to,
         cc: _addresses(_ccController.text),
@@ -344,15 +347,26 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       // Offline: keep it in the outbox and send it once the server is back
       // (forwards need the server to fetch the original, so they wait here).
       if (isMailApiConnectionError(error) && (_forwardOf?.isEmpty ?? true)) {
-        await container.read(offlineQueueProvider.notifier).queueMail(ComposeDraft(
-              accountId: accountId,
-              to: to.join(', '),
-              cc: _ccController.text,
-              subject: _subjectController.text,
-              body: _bodyController.text,
-              inReplyTo: inReplyTo,
-              references: references,
-            ));
+        try {
+          // Same key as the attempt above: if the server did accept it and
+          // only the response was lost, the retry returns that send.
+          await container.read(offlineQueueProvider.notifier).queueMail(
+              ComposeDraft(
+                accountId: accountId,
+                to: to.join(', '),
+                cc: _ccController.text,
+                subject: _subjectController.text,
+                body: _bodyController.text,
+                inReplyTo: inReplyTo,
+                references: references,
+              ),
+              idempotencyKey: idempotencyKey);
+        } on OutboxSaveError {
+          // Not on disk: keep the composer so the mail is not lost.
+          if (mounted) setState(() => _sending = false);
+          report(strings.outboxSaveFailed);
+          return;
+        }
         report(strings.outboxQueued);
         if (!mounted) return;
         if (context.canPop()) {

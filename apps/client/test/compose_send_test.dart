@@ -43,6 +43,7 @@ class _SendingApi extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
   }) {
     sent.add(to);
     forwarded.add(forwardOf);

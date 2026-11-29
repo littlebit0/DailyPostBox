@@ -59,6 +59,8 @@ const sendSchema = z.object({
     .default(defaultUndoDelaySeconds),
   inReplyTo: z.string().regex(/^<[^<>\s]+>$/).optional(),
   references: z.array(z.string().regex(/^<[^<>\s]+>$/)).optional(),
+  // Same key = same mail: a retry after a lost response must not send twice.
+  idempotencyKey: z.string().min(8).max(100).optional(),
   forwardOf: z.object({
     messageId: z.string().min(1),
     parts: z.array(z.string().regex(/^\d+(\.\d+)*$/)).max(50),
@@ -731,7 +733,7 @@ export async function registerRoutes(
 
   // 10 MiB: explicit cap on the send body (Fastify default is 1 MiB).
   app.post("/mail/send", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
-    const { delaySeconds, ...parsed } = sendSchema.parse(request.body);
+    const { delaySeconds, idempotencyKey, ...parsed } = sendSchema.parse(request.body);
     const draft = parsed as OutgoingMessageDraft;
     const account = await deps.accounts.getAccount(draft.accountId);
 
@@ -773,6 +775,12 @@ export async function registerRoutes(
       );
     }
 
+    const earlier = idempotencyKey ? sendQueue.byKey(account.id, idempotencyKey) : undefined;
+    if (earlier) {
+      return reply
+        .code(202)
+        .send({ id: earlier.id, delaySeconds, sendAt: earlier.sendAt.toISOString(), now: new Date().toISOString() });
+    }
     let queued: { id: string; sendAt: Date };
     try {
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
@@ -783,7 +791,7 @@ export async function registerRoutes(
           // Log only the error code, never addresses or message content.
           request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
         }
-      }, prepare);
+      }, prepare, idempotencyKey);
     } catch (error) {
       if (error instanceof SendQueueFullError) {
         return reply.code(429).send({ error: "Too many pending sends" });

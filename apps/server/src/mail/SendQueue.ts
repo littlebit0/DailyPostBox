@@ -42,12 +42,14 @@ interface Entry {
   error?: string;
   timer?: NodeJS.Timeout;
   sending?: Promise<void>;
+  key?: string;
   run: () => Promise<void>;
 }
 
 // shortcut: queue lives in memory; pending mail is flushed on shutdown, but a crash loses it. Persist with scheduled send (issue #34 stage 2).
 export class SendQueue {
   private readonly entries = new Map<string, Entry>();
+  private readonly keys = new Map<string, string>();
   private readonly limits: SendQueueLimits;
   private activeSends = 0;
   private readonly waiters: Array<() => void> = [];
@@ -83,7 +85,9 @@ export class SendQueue {
     /** Runs after a successful send; must not throw (the mail is already out). */
     onSent?: (result: SendResult) => Promise<void>,
     /** Builds the mail actually sent (e.g. fetches forwarded attachments); a throw fails the send. */
-    prepare?: (draft: OutgoingMessageDraft) => Promise<OutgoingMessageDraft>
+    prepare?: (draft: OutgoingMessageDraft) => Promise<OutgoingMessageDraft>,
+    /** A client retry with the same key gets this entry back (see [byKey]). */
+    idempotencyKey?: string
   ): { id: string; sendAt: Date } {
     if (this.entries.size >= this.limits.maxEntries) throw new SendQueueFullError();
     let pendingForAccount = 0;
@@ -127,6 +131,10 @@ export class SendQueue {
     };
     entry.timer = setTimeout(() => void entry.run(), delaySeconds * 1000);
     this.entries.set(id, entry);
+    if (idempotencyKey) {
+      entry.key = `${account.id}\u0000${idempotencyKey}`;
+      this.keys.set(entry.key, id);
+    }
     return { id, sendAt: entry.sendAt };
   }
 
@@ -143,7 +151,18 @@ export class SendQueue {
   }
 
   private expire(id: string): void {
-    setTimeout(() => this.entries.delete(id), this.retainMs).unref();
+    setTimeout(() => {
+      const key = this.entries.get(id)?.key;
+      if (key && this.keys.get(key) === id) this.keys.delete(key);
+      this.entries.delete(id);
+    }, this.retainMs).unref();
+  }
+
+  /** The send queued earlier for this account with [idempotencyKey], while it is kept. */
+  byKey(accountId: string, idempotencyKey: string): { id: string; sendAt: Date } | undefined {
+    const id = this.keys.get(`${accountId}\u0000${idempotencyKey}`);
+    const entry = id ? this.entries.get(id) : undefined;
+    return id && entry ? { id, sendAt: entry.sendAt } : undefined;
   }
 
   /** Returns undefined for unknown id, otherwise the status after the attempt. */

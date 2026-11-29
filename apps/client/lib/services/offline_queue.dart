@@ -16,7 +16,8 @@ class OutboxItem {
     required this.queuedAt,
     this.error,
     this.receiptId,
-  });
+    String? idempotencyKey,
+  }) : idempotencyKey = idempotencyKey ?? id;
 
   final String id;
   final ComposeDraft draft;
@@ -29,17 +30,31 @@ class OutboxItem {
   /// outcome is checked, so a restart never submits the mail again.
   final String? receiptId;
 
-  OutboxItem failed(String reason) =>
-      OutboxItem(id: id, draft: draft, queuedAt: queuedAt, error: reason);
+  /// Sent with every attempt: the server answers a repeat with the first
+  /// send, so an attempt whose response was lost never sends twice.
+  final String idempotencyKey;
 
-  OutboxItem accepted(String receipt) =>
-      OutboxItem(id: id, draft: draft, queuedAt: queuedAt, receiptId: receipt);
+  // A failed send may be retried as a new mail, so it gets a new key.
+  OutboxItem failed(String reason) => OutboxItem(
+      id: id,
+      draft: draft,
+      queuedAt: queuedAt,
+      error: reason,
+      idempotencyKey: '$idempotencyKey-retry-${DateTime.now().microsecondsSinceEpoch}');
+
+  OutboxItem accepted(String receipt) => OutboxItem(
+      id: id,
+      draft: draft,
+      queuedAt: queuedAt,
+      receiptId: receipt,
+      idempotencyKey: idempotencyKey);
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'queuedAt': queuedAt.toIso8601String(),
         if (error != null) 'error': error,
         if (receiptId != null) 'receiptId': receiptId,
+        'idempotencyKey': idempotencyKey,
         'draft': {
           'accountId': draft.accountId,
           'to': draft.to,
@@ -61,6 +76,7 @@ class OutboxItem {
           DateTime.now(),
       error: json['error'] as String?,
       receiptId: json['receiptId'] as String?,
+      idempotencyKey: json['idempotencyKey'] as String?,
       draft: ComposeDraft(
         accountId: draft['accountId'] as String,
         to: draft['to'] as String? ?? '',
@@ -111,6 +127,10 @@ class PendingFlagChange {
       flagged: json['flagged'] as bool?,
     );
   }
+}
+
+class OutboxSaveError implements Exception {
+  const OutboxSaveError();
 }
 
 typedef OfflineState = ({
@@ -169,9 +189,14 @@ class OfflineQueue extends Notifier<OfflineState> {
   // Writes run one after another: two at once would share the temp file.
   Future<void> _saving = Future.value();
 
-  Future<void> _save() => _saving = _saving.then((_) => _write());
+  /// False when the file could not be written.
+  Future<bool> _save() {
+    final next = _saving.then((_) => _write());
+    _saving = next.then((_) {});
+    return next;
+  }
 
-  Future<void> _write() async {
+  Future<bool> _write() async {
     try {
       final file = await _storage();
       await file.parent.create(recursive: true);
@@ -186,20 +211,31 @@ class OfflineQueue extends Notifier<OfflineState> {
         flush: true,
       );
       await temp.rename(file.path);
+      return true;
     } catch (_) {
       // Still queued for this run.
+      return false;
     }
   }
 
-  Future<OutboxItem> queueMail(ComposeDraft draft) async {
+  /// Throws [OutboxSaveError] when the mail could not be written to disk:
+  /// it would be lost if the app closed, so the composer must stay open.
+  Future<OutboxItem> queueMail(ComposeDraft draft, {String? idempotencyKey}) async {
     await ensureLoaded();
     final item = OutboxItem(
       id: '${DateTime.now().microsecondsSinceEpoch}-${_seq++}',
       draft: draft,
       queuedAt: DateTime.now(),
+      idempotencyKey: idempotencyKey,
     );
     state = (outbox: [...state.outbox, item], flags: state.flags);
-    await _save();
+    if (!await _save()) {
+      state = (
+        outbox: [for (final entry in state.outbox) if (entry.id != item.id) entry],
+        flags: state.flags,
+      );
+      throw const OutboxSaveError();
+    }
     return item;
   }
 
@@ -209,9 +245,17 @@ class OfflineQueue extends Notifier<OfflineState> {
     await _save();
   }
 
-  /// false while that mail is being sent: it can no longer be held back.
+  /// false while that mail is being sent or once the server accepted it
+  /// (also after a restart): it can no longer be held back.
   Future<bool> removeMail(String id) async {
     if (id == _sendingId) return false;
+    final item = state.outbox.where((entry) => entry.id == id).firstOrNull;
+    if (item != null && item.receiptId != null && item.error == null) return false;
+    await _drop(id);
+    return true;
+  }
+
+  Future<void> _drop(String id) async {
     state = (
       outbox: [
         for (final item in state.outbox)
@@ -220,7 +264,6 @@ class OfflineQueue extends Notifier<OfflineState> {
       flags: state.flags,
     );
     await _save();
-    return true;
   }
 
   /// A newer change sent directly wins over older queued ones for the same
@@ -312,6 +355,7 @@ class OfflineQueue extends Notifier<OfflineState> {
           delaySeconds: 0,
           inReplyTo: item.draft.inReplyTo,
           references: item.draft.references,
+            idempotencyKey: item.idempotencyKey,
           );
           receiptId = receipt.id;
           // Saved before waiting: closing the app now must not resend it.
@@ -332,7 +376,7 @@ class OfflineQueue extends Notifier<OfflineState> {
           _markFailed(item.id, outcome.error ?? 'failed');
           await _save();
         } else {
-          await removeMail(item.id);
+          await _drop(item.id);
         }
       } catch (error) {
         _sendingId = null;
