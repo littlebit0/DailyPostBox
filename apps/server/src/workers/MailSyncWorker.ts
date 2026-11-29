@@ -74,9 +74,14 @@ export class MailSyncWorker {
     if (!stillWanted || this.pollingTimers.has(account.id)) {
       return;
     }
-    // The first sync's login may have shown IDLE support: watch right away.
+    // The first sync's login may have shown IDLE support: watch right away,
+    // then catch up on mail that arrived between that sync and the watcher
+    // (IDLE only reports mail after it opens the mailbox).
     if (supportsImapIdle(account)) {
-      if (!this.stopHandlers.has(account.id)) await this.startImapAccount(account);
+      if (!this.stopHandlers.has(account.id)) {
+        await this.startImapAccount(account);
+        await this.syncAccount(account).catch(() => undefined);
+      }
       return;
     }
 

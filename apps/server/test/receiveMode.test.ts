@@ -151,6 +151,8 @@ test("IDLE found by the first sync starts a watcher, not a polling timer", async
   try {
     await syncWorker.startAccount(account);
     assert.equal(watches, 1);
+    // One catch-up sync after the watcher, for mail that came in between.
+    assert.equal(syncs, 2);
     const before = syncs;
     await new Promise((resolve) => setTimeout(resolve, 40));
     // No 10 ms polling timer was installed.
