@@ -27,7 +27,9 @@ export class ApnsPushNotifier implements PushNotifier {
     private readonly config: ApnsConfig,
     private readonly removeTarget: (target: PushTarget) => Promise<void>,
     private readonly openSession: (origin: string) => ClientHttp2Session = connect,
-    private readonly wait: (ms: number) => Promise<void> = delay
+    private readonly wait: (ms: number) => Promise<void> = delay,
+    /** Unread mail for the app icon badge; omitted, the badge is left as it is. */
+    private readonly unreadCount?: (userId: string) => Promise<number>
   ) {
     this.key = createPrivateKey(config.privateKeyPem);
   }
@@ -41,8 +43,20 @@ export class ApnsPushNotifier implements PushNotifier {
     );
     if (appleTargets.length === 0) return;
 
-    const body = JSON.stringify(apnsPayload(message));
-    await Promise.all(appleTargets.map((target) => this.deliver(target, body)));
+    // One body per user: the badge is that user's unread count.
+    const bodies = new Map<string, Promise<string>>();
+    const bodyFor = (userId: string) => {
+      let body = bodies.get(userId);
+      if (!body) {
+        body = (this.unreadCount ? this.unreadCount(userId).catch(() => undefined) : Promise.resolve(undefined))
+          .then((badge) => JSON.stringify(apnsPayload(message, badge)));
+        bodies.set(userId, body);
+      }
+      return body;
+    };
+    await Promise.all(
+      appleTargets.map(async (target) => this.deliver(target, await bodyFor(target.userId)))
+    );
   }
 
   // Never rejects: transport errors, timeouts, throttling and APNs outages
@@ -169,9 +183,10 @@ export function apnsProviderToken(
   return `${header}.${claims}.${signature.toString("base64url")}`;
 }
 
-export function apnsPayload(message: IncomingMessageSummary) {
+export function apnsPayload(message: IncomingMessageSummary, badge?: number) {
   const payload = {
     aps: {
+      ...(badge === undefined ? {} : { badge }),
       alert: {
         title: message.from || "새 메일",
         body: message.subject || "(제목 없음)"

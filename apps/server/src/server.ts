@@ -198,6 +198,9 @@ function createPushNotifier(): PushNotifier {
       topic: env.APNS_TOPIC,
       production: env.APNS_PRODUCTION === "true"
     },
-    (target) => accounts.deletePushTarget(target)
+    (target) => accounts.deletePushTarget(target),
+    undefined,
+    undefined,
+    async (userId) => (await accounts.listInbox(userId)).filter((message) => message.seen !== true).length
   );
 }

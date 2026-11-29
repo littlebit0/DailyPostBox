@@ -165,3 +165,29 @@ test("keeps long alerts within the APNs payload limit", () => {
   assert.ok(payload.aps.alert.body.endsWith("…"));
   assert.equal(apnsPayload(message).aps.alert.body, "Hello");
 });
+
+test("the badge carries each user's unread count, and a failed count leaves it out", async () => {
+  const session = fakeSession({});
+  const counted: string[] = [];
+  const notifier = new ApnsPushNotifier(
+    { privateKeyPem: pem, keyId: "KEY123", teamId: "TEAM456", topic: "com.dailypostbox.app", production: false },
+    async () => undefined,
+    session.open,
+    async () => undefined,
+    async (userId) => {
+      counted.push(userId);
+      if (userId === "broken") throw new Error("store down");
+      return 7;
+    }
+  );
+  await notifier.notifyNewMessage([
+    { userId: "demo-user", platform: "ios", deviceToken: "phone" },
+    { userId: "demo-user", platform: "macos", deviceToken: "mac" },
+    { userId: "broken", platform: "ios", deviceToken: "other" }
+  ], message);
+  // Counted once per user.
+  assert.deepEqual(counted.sort(), ["broken", "demo-user"]);
+  const badges = session.requests.map((request) => JSON.parse(request.body).aps.badge);
+  assert.deepEqual(badges, [7, 7, undefined]);
+  assert.equal(apnsPayload(message).aps.badge, undefined);
+});
