@@ -40,6 +40,7 @@ class _Api extends MailApiClient {
   _Api() : super(baseUrl: 'http://127.0.0.1:1');
 
   final drafts = <String>[];
+  var answers = ['네, 목요일에 참석하겠습니다.', '아쉽지만 불참하겠습니다.'];
   final toggles = <bool>[];
 
   @override
@@ -52,7 +53,7 @@ class _Api extends MailApiClient {
     required String intent,
   }) async {
     drafts.add('$accountId/$messageId/$intent');
-    return '네, 목요일에 참석하겠습니다.';
+    return answers[(drafts.length - 1) % answers.length];
   }
 
   @override
@@ -147,6 +148,22 @@ void main() {
         .firstWhere((text) => text.contains('>'));
     expect(body, startsWith('네, 목요일에 참석하겠습니다.\n\n'));
     expect(body, contains('> 목요일 회의 참석 가능하세요?'));
+
+    // Asking again replaces that draft instead of gluing two together.
+    await tester.tap(find.byTooltip('AI 답장 초안'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)),
+        '불참한다고');
+    await tester.tap(find.text('초안 쓰기'));
+    await tester.pumpAndSettle();
+    final again = tester
+        .widgetList<TextField>(find.byType(TextField))
+        .map((field) => field.controller?.text ?? '')
+        .firstWhere((text) => text.contains('>'));
+    expect(again, startsWith('아쉽지만 불참하겠습니다.\n\n'));
+    expect(again, isNot(contains('참석하겠습니다')));
+    expect(again, contains('> 목요일 회의 참석 가능하세요?'));
   });
 
   testWidgets('no AI draft button without consent', (tester) async {

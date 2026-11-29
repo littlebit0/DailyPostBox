@@ -312,6 +312,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   }
 
   bool _drafting = false;
+  // The AI draft last put at the top of the body.
+  String? _lastAiDraft;
 
   /// Asks what to say, then puts the AI's reply above the quoted original.
   Future<void> _aiDraft(String sourceMessageId) async {
@@ -332,10 +334,22 @@ class _ComposePageState extends ConsumerState<ComposePage> {
             intent: intent.trim(),
           );
       if (!mounted) return;
-      // The body starts with blank lines before the signature and quote.
-      _bodyController.text = draft.trim() + _bodyController.text;
-      _bodyController.selection =
-          TextSelection.collapsed(offset: draft.trim().length);
+      final text = draft.trim();
+      final body = _bodyController.text;
+      // A new draft replaces the previous one still at the top; anything the
+      // user typed stays below it, separated by a blank line.
+      final previous = _lastAiDraft;
+      final rest = previous != null && body.startsWith(previous)
+          ? body.substring(previous.length)
+          : body;
+      final separator = rest.startsWith('\n\n')
+          ? ''
+          : rest.startsWith('\n')
+              ? '\n'
+              : '\n\n';
+      _bodyController.text = '$text$separator$rest';
+      _bodyController.selection = TextSelection.collapsed(offset: text.length);
+      _lastAiDraft = text;
     } catch (_) {
       messenger.showSnackBar(SnackBar(content: Text(strings.aiReplyFailed)));
     } finally {
