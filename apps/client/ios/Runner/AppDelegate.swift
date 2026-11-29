@@ -5,6 +5,9 @@ import UserNotifications
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var pendingTokenResult: FlutterResult?
+  private var pushChannel: FlutterMethodChannel?
+  // A tap that launched the app before Dart listened; Dart takes it once.
+  private var launchMessage: [String: String]?
 
   override func application(
     _ application: UIApplication,
@@ -21,12 +24,17 @@ import UserNotifications
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
     channel.setMethodCallHandler { [weak self] call, result in
-      guard call.method == "getDeviceToken" else {
+      switch call.method {
+      case "getDeviceToken":
+        self?.requestDeviceToken(result: result)
+      case "takeLaunchMessage":
+        result(self?.launchMessage)
+        self?.launchMessage = nil
+      default:
         result(FlutterMethodNotImplemented)
-        return
       }
-      self?.requestDeviceToken(result: result)
     }
+    pushChannel = channel
   }
 
   private func requestDeviceToken(result: @escaping FlutterResult) {
@@ -75,5 +83,24 @@ import UserNotifications
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
     completionHandler([.banner, .sound])
+  }
+
+  // Tapping a new-mail alert opens that message.
+  override func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let info = response.notification.request.content.userInfo
+    if let accountId = info["accountId"] as? String,
+      let messageId = info["providerMessageId"] as? String
+    {
+      let message = ["accountId": accountId, "providerMessageId": messageId]
+      // Kept for a cold start, where Dart asks once before it listens; a
+      // running app gets the call. Opening the same message twice is harmless.
+      launchMessage = message
+      pushChannel?.invokeMethod("openMessage", arguments: message)
+    }
+    completionHandler()
   }
 }

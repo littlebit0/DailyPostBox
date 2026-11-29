@@ -26,6 +26,7 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
+import type { EventStreamNotifier } from "../notifications/EventStreamNotifier.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
 import {
@@ -153,6 +154,8 @@ export async function registerRoutes(
     sendQueue?: SendQueue;
     accounts: AccountRepository;
     snoozes: SnoozeStore;
+    /** Live alerts for running apps without a push service (Windows). */
+    events?: EventStreamNotifier;
     validateAccount: (account: MailAccount) => Promise<void>;
     fetchMessageContent: (
       account: MailAccount,
@@ -850,6 +853,32 @@ export async function registerRoutes(
       return reply.code(202).send({ ok: true });
     }
   );
+
+  // Server-sent events: one "new-mail" event per alert while the app is open.
+  // Carries sender and subject, so it shares the local-only mail gate.
+  app.get("/events", async (request, reply) => {
+    const events = deps.events;
+    if (!events) return reply.code(404).send({ error: "Not available" });
+    if (!canReadAttachments(request)) {
+      return reply.code(403).send({ error: "Events are only available locally." });
+    }
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+      connection: "keep-alive"
+    });
+    reply.raw.write(": connected\n\n");
+    const unsubscribe = events.subscribe((event) => {
+      reply.raw.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    });
+    // Comments keep idle proxies and the client's receive timeout from closing it.
+    const keepAlive = setInterval(() => reply.raw.write(": ping\n\n"), 25_000);
+    request.raw.once("close", () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
+  });
 
   app.post("/devices/push-token", async (request, reply) => {
     const body = pushTokenSchema.parse(request.body);

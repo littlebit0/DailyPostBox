@@ -304,6 +304,20 @@ class MailApiClient {
     }
   }
 
+  /// The server's live new-mail stream (server-sent events), for apps
+  /// without a push service. The 2-minute receive timeout is safe: the server
+  /// sends a keep-alive comment every 25 seconds.
+  Future<Stream<List<int>>> openMailEvents() async {
+    final response = await _dio.get<ResponseBody>(
+      '/events',
+      options: Options(
+        responseType: ResponseType.stream,
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+    );
+    return response.data!.stream;
+  }
+
   Future<void> addAccount({
     required String providerId,
     required String emailAddress,
