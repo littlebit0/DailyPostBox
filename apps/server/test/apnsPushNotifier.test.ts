@@ -5,7 +5,7 @@ import test from "node:test";
 import type { ClientHttp2Session } from "node:http2";
 import {
   ApnsPushNotifier,
-  apnsPayload,
+  apnsPayload, unreadBadgeCount,
   apnsProviderToken
 } from "../src/notifications/ApnsPushNotifier.js";
 import type { PushTarget } from "../src/notifications/PushNotifier.js";
@@ -190,4 +190,12 @@ test("the badge carries each user's unread count, and a failed count leaves it o
   const badges = session.requests.map((request) => JSON.parse(request.body).aps.badge);
   assert.deepEqual(badges, [7, 7, undefined]);
   assert.equal(apnsPayload(message).aps.badge, undefined);
+});
+
+test("snoozed and read mail stay out of the badge count", () => {
+  const mail = (id: string, seen?: boolean) => ({ ...message, providerMessageId: id, seen });
+  assert.equal(
+    unreadBadgeCount([mail("1"), mail("2", true), mail("3"), mail("4", false)], (item) => item.providerMessageId === "3"),
+    2
+  );
 });

@@ -183,6 +183,14 @@ export function apnsProviderToken(
   return `${header}.${claims}.${signature.toString("base64url")}`;
 }
 
+/** Unread mail as the app lists it: snoozed (hidden) mail is not counted. */
+export function unreadBadgeCount(
+  messages: IncomingMessageSummary[],
+  isHidden: (message: IncomingMessageSummary) => boolean
+): number {
+  return messages.filter((message) => message.seen !== true && !isHidden(message)).length;
+}
+
 export function apnsPayload(message: IncomingMessageSummary, badge?: number) {
   const payload = {
     aps: {

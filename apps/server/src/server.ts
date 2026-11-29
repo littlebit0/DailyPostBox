@@ -8,7 +8,7 @@ import { Pop3Receiver } from "./mail/Pop3Receiver.js";
 import { SmtpSender } from "./mail/SmtpSender.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ApnsPushNotifier } from "./notifications/ApnsPushNotifier.js";
+import { ApnsPushNotifier, unreadBadgeCount } from "./notifications/ApnsPushNotifier.js";
 import { NoopPushNotifier } from "./notifications/PushNotifier.js";
 import type { PushNotifier } from "./notifications/PushNotifier.js";
 import { InMemoryAccountRepository } from "./workers/AccountRepository.js";
@@ -201,6 +201,8 @@ function createPushNotifier(): PushNotifier {
     (target) => accounts.deletePushTarget(target),
     undefined,
     undefined,
-    async (userId) => (await accounts.listInbox(userId)).filter((message) => message.seen !== true).length
+    // Called only after startup, when snoozes exists.
+    async (userId) => unreadBadgeCount(await accounts.listInbox(userId), (message) =>
+      snoozes.isHidden(message.accountId, message.providerMessageId))
   );
 }
