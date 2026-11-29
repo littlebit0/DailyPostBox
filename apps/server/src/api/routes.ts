@@ -28,6 +28,7 @@ import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
+import { spoofWarnings } from "../mail/senderSpoofing.js";
 import {
   resolveForwardedAttachments,
   selectForwardedAttachments
@@ -207,6 +208,17 @@ export async function registerRoutes(
       deps.snoozes.sortTime(b.accountId, b.providerMessageId, b.receivedAt) -
       deps.snoozes.sortTime(a.accountId, a.providerMessageId, a.receivedAt)
     );
+  // Mail from this address stored before (another message than this one).
+  async function knownSender(message: IncomingMessageSummary): Promise<boolean> {
+    const address = message.from.split(",")[0]?.trim().toLowerCase();
+    if (!address) return false;
+    return (await deps.accounts.listInbox(demoUserId)).some(
+      (item) => item.accountId === message.accountId &&
+        item.providerMessageId !== message.providerMessageId &&
+        item.from.split(",")[0]?.trim().toLowerCase() === address
+    );
+  }
+
   const sendQueue =
     deps.sendQueue ??
     new SendQueue(deps.sender, (error) => app.log.error({ err: error }, "mail send failed"));
@@ -540,6 +552,11 @@ export async function registerRoutes(
       invite: content.invite ?? null,
       security: content.security,
       authenticationFailures: content.authenticationFailures ?? [],
+      spoofWarnings: spoofWarnings(
+        content.thread?.fromName,
+        message.from.split(",")[0] ?? "",
+        await knownSender(message)
+      ),
       attachments: content.attachments,
       // Original recipients for the forward header summary.
       to: content.thread?.to ?? [],

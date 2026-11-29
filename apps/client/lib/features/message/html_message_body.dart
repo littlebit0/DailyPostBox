@@ -7,6 +7,7 @@ import 'package:html/parser.dart' as html_parser;
 
 import 'bounded_network_image.dart';
 import 'linked_message_body.dart';
+import 'link_guard.dart';
 
 /// Renders HTML that the server already sanitized with an allow-list.
 ///
@@ -14,10 +15,18 @@ import 'linked_message_body.dart';
 /// the HTML itself contains an http(s) `img`, which the server only returns
 /// after the user asked to load remote images.
 class HtmlMessageBody extends StatefulWidget {
-  const HtmlMessageBody({super.key, required this.html, this.linkLauncher});
+  const HtmlMessageBody({
+    super.key,
+    required this.html,
+    this.linkLauncher,
+    this.cautious = false,
+  });
 
   final String html;
   final MessageLinkLauncher? linkLauncher;
+
+  /// The message is under a phishing warning: every link shows its address first.
+  final bool cautious;
 
   @override
   State<HtmlMessageBody> createState() => _HtmlMessageBodyState();
@@ -37,7 +46,8 @@ class _HtmlMessageBodyState extends State<HtmlMessageBody> {
   void didUpdateWidget(covariant HtmlMessageBody oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.html != widget.html ||
-        oldWidget.linkLauncher != widget.linkLauncher) {
+        oldWidget.linkLauncher != widget.linkLauncher ||
+        oldWidget.cautious != widget.cautious) {
       _rebuild();
     }
   }
@@ -66,7 +76,14 @@ class _HtmlMessageBodyState extends State<HtmlMessageBody> {
     final linkColor = Theme.of(context).colorScheme.primary;
     final renderer = _Renderer(
       linkColor: linkColor,
-      onLink: (uri) => (widget.linkLauncher ?? launchMessageLink)(uri),
+      onLink: (uri, label) => openGuardedLink(
+        context,
+        stringsFor(context),
+        uri,
+        label,
+        widget.linkLauncher ?? launchMessageLink,
+        cautious: widget.cautious,
+      ),
       recognizers: _recognizers,
     );
     const base = _baseStyle;
@@ -169,7 +186,8 @@ class _Renderer {
   });
 
   final Color linkColor;
-  final void Function(Uri uri) onLink;
+  /// [label] is the link's visible text, checked against the real address.
+  final void Function(Uri uri, String label) onLink;
   final List<TapGestureRecognizer> recognizers;
 
   final _declCache = <dom.Element, List<(String, String)>>{};
@@ -321,7 +339,8 @@ class _Renderer {
           if (recognizers.length >= maxHtmlRecognizers) {
             throw const _WorkBudgetExceeded();
           }
-          final created = TapGestureRecognizer()..onTap = () => onLink(url.uri);
+          final created = TapGestureRecognizer()
+            ..onTap = () => onLink(url.uri, url.uri.toString());
           recognizers.add(created);
           return created;
         }();
@@ -344,7 +363,7 @@ class _Renderer {
     if (anchorBg != null) style = style.copyWith(backgroundColor: anchorBg);
     final uri = _safeLink(a.attributes['href']);
     if (uri == null) return (style, null);
-    final recognizer = TapGestureRecognizer()..onTap = () => onLink(uri);
+    final recognizer = TapGestureRecognizer()..onTap = () => onLink(uri, a.text);
     recognizers.add(recognizer);
     return (
       style.copyWith(

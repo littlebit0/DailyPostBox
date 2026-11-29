@@ -179,7 +179,8 @@ class _MessagePageState extends ConsumerState<MessagePage> {
           ),
           title: Text(strings.message),
           actions: [
-            if (detail?.canUnsubscribe ?? false)
+            // A suspicious sender must not learn the address is read.
+            if ((detail?.canUnsubscribe ?? false) && !(detail?.suspicious ?? false))
               TextButton(
                 onPressed: () => _unsubscribe(context, ref, strings, detail!),
                 child: Text(strings.unsubscribe),
@@ -278,6 +279,15 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                     Icons.lock_outline,
                     strings.encryptedMailStatus,
                   ),
+                for (final code in item.spoofWarnings) ...[
+                  const SizedBox(height: 12),
+                  MaterialBanner(
+                    backgroundColor: Theme.of(context).colorScheme.errorContainer,
+                    leading: const Icon(Icons.gpp_maybe_outlined),
+                    content: Text(strings.spoofWarning(code)),
+                    actions: const [SizedBox.shrink()],
+                  ),
+                ],
                 if (item.authenticationFailures.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   MaterialBanner(
@@ -298,15 +308,19 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                     messageId: messageId,
                     strings: strings,
                   ),
-                if (item.remoteImageCount > 0 && !_showRemoteImages)
+                if (item.remoteImageCount > 0 && !_showRemoteImages && !item.suspicious)
                   _RemoteImageBanner(
                     count: item.remoteImageCount,
                     onShow: () => setState(() => _showRemoteImages = true),
                   ),
                 if (item.html.isNotEmpty)
-                  HtmlMessageBody(html: item.html)
+                  HtmlMessageBody(html: item.html, cautious: item.suspicious)
                 else
-                  LinkedMessageBody(body: item.body, links: item.links),
+                  LinkedMessageBody(
+                    body: item.body,
+                    links: item.links,
+                    cautious: item.suspicious,
+                  ),
                 if (item.attachments.isNotEmpty)
                   AttachmentList(
                     accountId: accountId,

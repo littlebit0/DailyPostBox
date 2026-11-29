@@ -660,6 +660,7 @@ class MessageDetail {
     this.encrypted = false,
     this.invite,
     this.authenticationFailures = const [],
+    this.spoofWarnings = const [],
     this.unsubscribeUrl,
     this.unsubscribeMailto,
     this.html = '',
@@ -701,6 +702,13 @@ class MessageDetail {
   final int remoteImageCount;
   final List<MessageLink> links;
   final List<String> authenticationFailures;
+
+  /// display_name_address / brand_impersonation (server's sender check).
+  final List<String> spoofWarnings;
+
+  /// Under a warning: links show their address first, and remote images and
+  /// unsubscribe (both reach the sender) are not offered.
+  bool get suspicious => authenticationFailures.isNotEmpty || spoofWarnings.isNotEmpty;
   final String receivedAtLabel;
   final bool signed;
   final bool encrypted;
@@ -739,6 +747,9 @@ class MessageDetail {
           (json['authenticationFailures'] as List<dynamic>? ?? const [])
               .whereType<String>()
               .toList(growable: false),
+      spoofWarnings: (json['spoofWarnings'] as List<dynamic>? ?? const [])
+          .whereType<String>()
+          .toList(growable: false),
       seen: json['seen'] as bool? ?? false,
       flagged: json['flagged'] as bool? ?? false,
       attachments: (json['attachments'] as List<dynamic>? ?? const [])

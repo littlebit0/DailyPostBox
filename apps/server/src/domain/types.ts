@@ -162,6 +162,8 @@ export interface AttachmentDownload {
 }
 
 export interface MessageThreadHeaders {
+  /** Display name of the first sender, for spoofing warnings. */
+  fromName?: string;
   messageId?: string;
   references: string[];
   replyTo: string[];
