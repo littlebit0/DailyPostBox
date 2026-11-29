@@ -32,6 +32,8 @@ export const defaultNotificationSettings: NotificationSettings = {
 interface HeldMessage {
   accountId: string;
   providerMessageId: string;
+  /** Sender, so the rules in force when the quiet hours end decide. */
+  from?: string;
 }
 
 interface SavedState {
@@ -164,7 +166,11 @@ export class NotificationCenter {
     const decision = decide(account, message, this.settings, this.now());
     if (decision === "skip") return;
     if (decision === "hold") {
-      this.held.push({ accountId: account.id, providerMessageId: message.providerMessageId });
+      this.held.push({
+        accountId: account.id,
+        providerMessageId: message.providerMessageId,
+        from: message.from
+      });
       await this.persist();
       this.armQuietTimer();
       return;
@@ -221,7 +227,7 @@ export class NotificationCenter {
       const decision = decide(account, message, this.settings, now);
       if (decision === "deliver") deliver.push(message);
       if (decision === "hold") {
-        this.held.push({ accountId, providerMessageId: message.providerMessageId });
+        this.held.push({ accountId, providerMessageId: message.providerMessageId, from: message.from });
         held = true;
       }
     }
@@ -293,13 +299,22 @@ export class NotificationCenter {
     this.held = [];
     await this.persist();
     this.armQuietTimer();
-    const byAccount = new Map<string, number>();
-    for (const item of held) byAccount.set(item.accountId, (byAccount.get(item.accountId) ?? 0) + 1);
-    for (const [accountId, count] of byAccount) {
+    const byAccount = new Map<string, HeldMessage[]>();
+    for (const item of held) {
+      byAccount.set(item.accountId, [...(byAccount.get(item.accountId) ?? []), item]);
+    }
+    for (const [accountId, items] of byAccount) {
       const account = await this.accountOf(accountId);
-      // The level may have changed during the night; "off" stays silent.
-      if (!account || accountLevel(account) === "off") continue;
-      await this.deliver(account, count, true);
+      if (!account) continue;
+      // Rules may have changed during the night: "off" stays silent and
+      // "VIPs only" counts only senders that are VIPs now.
+      const level = accountLevel(account);
+      const count = items.filter((item) =>
+        level === "all" ||
+        (level === "vip" && item.from !== undefined &&
+          this.settings.vips.includes(senderAddress(item.from)))
+      ).length;
+      if (count > 0) await this.deliver(account, count, true);
     }
   }
 

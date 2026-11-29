@@ -268,3 +268,22 @@ test("saving settings keeps VIPs another device added", async () => {
   assert.equal(saved.json().showPreview, false);
   notifications.stop();
 });
+
+test("held mail is counted by the rules in force when the quiet hours end", async () => {
+  let current = account();
+  let now = seoul(23, 30);
+  const { push, summaries } = recorder();
+  const center = new NotificationCenter(push, async () => [], async () => current, {
+    quietCheckMs: 5,
+    now: () => now
+  });
+  await center.updateSettings({ ...defaultNotificationSettings, vips: ["boss@example.com"], quietHours: nightQuiet });
+  await center.incoming(current, message("1", "ads@example.com"));
+  await center.incoming(current, message("2", "Boss <boss@example.com>"));
+  // Switched to VIPs only during the night.
+  current = account({ notificationLevel: "vip" });
+  now = seoul(7, 1);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(summaries.map((item) => item.count), [1]);
+  center.stop();
+});
