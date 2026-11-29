@@ -129,6 +129,8 @@ await registerRoutes(app, {
     imap.fetchSummary(account, mailbox, providerMessageId),
   listMailboxes: async (account) => imap.listMailboxes(account),
   listMailboxMessages: async (account, mailbox) => imap.listMessages(account, mailbox),
+  findReplies: async (account, mailbox, messageIds) =>
+    imap.findReplies(account, mailbox, messageIds),
   moveMessage: async (account, message, destination) =>
     imap.moveMessage(account, message.mailbox, message.providerMessageId, destination),
   deleteMessage: async (account, message) =>

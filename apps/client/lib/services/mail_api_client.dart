@@ -713,7 +713,12 @@ class MailSummary {
     this.threadId,
     this.threadCount = 1,
     this.flagged = false,
+    this.mailbox,
   });
+
+  /// Folder of the message; null or INBOX for stored mail. Sent replies in a
+  /// conversation come from the Sent folder.
+  final String? mailbox;
 
   /// Null until the server has classified the message.
   final String? category;
@@ -739,6 +744,7 @@ class MailSummary {
       threadCount: json['threadCount'] as int? ?? 1,
       unread: !(json['seen'] as bool? ?? false),
       flagged: json['flagged'] as bool? ?? false,
+      mailbox: json['mailbox'] as String?,
     );
   }
 }

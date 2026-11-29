@@ -385,6 +385,8 @@ class AppStrings {
         'password' => _ko ? '비밀번호' : 'Password',
         _ => mode,
       };
+  String get myReply => _ko ? '내 답장' : 'My reply';
+  String get openMessage => _ko ? '메일 열기' : 'Open message';
   String get threadView => _ko ? '대화 보기' : 'Conversation view';
   String get threadViewDescription => _ko
       ? '같은 대화의 메일을 한 줄로 묶어 보여줍니다.'

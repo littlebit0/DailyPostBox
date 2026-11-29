@@ -392,6 +392,35 @@ export class ImapReceiver implements MailReceiver {
     );
   }
 
+  /**
+   * Messages in [mailbox] (the Sent folder) that answer any of [messageIds],
+   * by In-Reply-To or References, for showing the user's own replies in a
+   * conversation. Capped: a long thread searches its newest ids only.
+   */
+  async findReplies(
+    account: MailAccount,
+    mailbox: string,
+    messageIds: string[],
+    limit = 50
+  ): Promise<IncomingMessageSummary[]> {
+    const ids = [...new Set(messageIds)].slice(-20);
+    if (ids.length === 0) return [];
+    return this.withConnectedClient(account, async (client) => {
+      await client.mailboxOpen(mailbox, { readOnly: true });
+      const criteria: SearchObject[] = ids.flatMap((id): SearchObject[] => [
+        { header: { "in-reply-to": id } },
+        { header: { references: id } }
+      ]);
+      const found = (await client.search(
+        criteria.length === 1 ? criteria[0] : { or: criteria },
+        { uid: true }
+      )) || [];
+      const newest = found.sort((a, b) => b - a).slice(0, limit);
+      if (newest.length === 0) return [];
+      return this.fetchUids(client, account, mailbox, newest);
+    });
+  }
+
   /** Newest messages of any mailbox, read live (other mailboxes are not stored). */
   async listMessages(
     account: MailAccount,

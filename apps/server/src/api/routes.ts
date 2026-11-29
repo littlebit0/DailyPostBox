@@ -205,6 +205,12 @@ export async function registerRoutes(
       destination: string
     ) => Promise<string | undefined>;
     deleteMessage: (account: MailAccount, message: IncomingMessageSummary) => Promise<void>;
+    /** The user's replies to [messageIds] in [mailbox] (Sent); read live. */
+    findReplies?: (
+      account: MailAccount,
+      mailbox: string,
+      messageIds: string[]
+    ) => Promise<IncomingMessageSummary[]>;
     startAccountSync: (account: MailAccount) => Promise<void>;
     resumeAccountSync: (account: MailAccount) => Promise<void>;
     stopAccountSync: (accountId: string) => Promise<void>;
@@ -502,10 +508,13 @@ export async function registerRoutes(
     }
 
     const messages = await deps.accounts.listInbox(demoUserId);
-    return withThreadInfo(
+    const inThread = withThreadInfo(
       visibleMessages(messages.filter((message) => message.accountId === params.id))
-    )
-      .filter((message) => message.threadId === params.threadId)
+    ).filter((message) => message.threadId === params.threadId);
+    const sent = inThread.length > 0
+      ? await sentReplies(request, account, inThread, params.threadId)
+      : [];
+    return [...inThread, ...sent]
       .sort((a, b) => a.receivedAt.getTime() - b.receivedAt.getTime())
       .map((message) => ({
         ...message,
@@ -514,6 +523,35 @@ export async function registerRoutes(
         ...flagState(message)
       }));
   });
+
+  // The user's own replies live in Sent, which is not stored: read them live
+  // (behind the search gate) and keep those that belong to this conversation.
+  async function sentReplies(
+    request: FastifyRequest,
+    account: MailAccount,
+    thread: IncomingMessageSummary[],
+    threadId: string
+  ) {
+    if (!deps.findReplies || account.incomingProtocol !== "imap" ||
+      !canReadUnstoredMail(request)) return [];
+    try {
+      const sentFolder = (await accountMailboxes(account)).find((item) => item.role === "sent");
+      if (!sentFolder) return [];
+      const known = new Set(thread.map((item) => item.messageId).filter(Boolean));
+      const replies = await deps.findReplies(account, sentFolder.path, [...known] as string[]);
+      // Threaded together with the stored mail, so a reply that only names
+      // its parent (In-Reply-To) still finds the conversation's root.
+      return withThreadInfo([...thread, ...replies]).filter((item) =>
+        item.mailbox === sentFolder.path &&
+        item.threadId === threadId &&
+        !(item.messageId && known.has(item.messageId))
+      );
+    } catch (error) {
+      // The stored conversation still shows; only the replies are missing.
+      request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "sent replies unavailable");
+      return [];
+    }
+  }
 
   app.get("/accounts/:id/mailboxes", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);

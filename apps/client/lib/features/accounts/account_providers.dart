@@ -42,11 +42,32 @@ final threadMessagesProvider = FutureProvider.autoDispose
       .fetchThread(key.accountId, key.threadId);
 });
 
+const _threadViewKey = 'thread_view';
+
+/// Saved conversation-view choice; on when nothing valid is saved.
+Future<bool> loadThreadView() async {
+  try {
+    return (await SharedPreferences.getInstance()).getBool(_threadViewKey) ?? true;
+  } catch (_) {
+    return true;
+  }
+}
+
+/// The value loaded before the app starts; main() overrides it.
+final initialThreadViewProvider = Provider<bool>((ref) => true);
+
 class ThreadViewController extends Notifier<bool> {
   @override
-  bool build() => true;
+  bool build() => ref.read(initialThreadViewProvider);
 
-  void set(bool value) => state = value;
+  Future<void> set(bool value) async {
+    state = value;
+    try {
+      await (await SharedPreferences.getInstance()).setBool(_threadViewKey, value);
+    } catch (_) {
+      // Still applies for this run if it cannot be saved.
+    }
+  }
 }
 
 final threadViewProvider =

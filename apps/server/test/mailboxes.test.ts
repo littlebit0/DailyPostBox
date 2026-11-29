@@ -431,3 +431,46 @@ test("opening a message does not restore it after it was dropped meanwhile", asy
   assert.equal(detail.statusCode, 200);
   assert.equal((await accounts.listInbox("demo-user")).length, 0);
 });
+
+test("a conversation includes the user's replies from Sent, read live", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(mailAccount());
+  const t0 = new Date(Date.UTC(2026, 0, 1, 9));
+  const t1 = new Date(Date.UTC(2026, 0, 1, 10));
+  const t2 = new Date(Date.UTC(2026, 0, 1, 11));
+  await accounts.saveIncomingMessage(message("1", "INBOX", { messageId: "<root@x>", receivedAt: t0 }));
+  await accounts.saveIncomingMessage(message("2", "INBOX", {
+    messageId: "<b@x>", inReplyTo: "<mine@x>", references: ["<root@x>", "<mine@x>"], receivedAt: t2
+  }));
+  const asked: string[][] = [];
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    listMailboxes: async () => naverMailboxes,
+    findReplies: async (_account: MailAccount, mailbox: string, ids: string[]) => {
+      asked.push([mailbox, ...ids]);
+      return [
+        // The user's reply: names only its parent.
+        message("7", "Sent Messages", { messageId: "<mine@x>", inReplyTo: "<root@x>", receivedAt: t1 }),
+        // Unrelated reply in Sent.
+        message("8", "Sent Messages", { messageId: "<other@x>", inReplyTo: "<elsewhere@x>", receivedAt: t1 })
+      ];
+    }
+  } as never);
+  const list = await app.inject({ url: "/accounts/account-1/messages" });
+  const threadId = list.json()[0].threadId as string;
+  const thread = await app.inject({ url: `/accounts/account-1/threads/${encodeURIComponent(threadId)}` });
+  assert.deepEqual(
+    thread.json().map((item: { id: string; mailbox: string }) => [item.id, item.mailbox]),
+    [["1", "INBOX"], ["7", "Sent Messages"], ["2", "INBOX"]]
+  );
+  assert.equal(asked[0][0], "Sent Messages");
+
+  // Remote clients keep the stored conversation only.
+  const remote = await app.inject({
+    url: `/accounts/account-1/threads/${encodeURIComponent(threadId)}`,
+    remoteAddress: "203.0.113.5"
+  });
+  assert.equal(remote.json().length, 2);
+});
