@@ -266,6 +266,9 @@ class AppStrings {
   String filesNotAttached(List<String> names, String limit, int maxCount) => _ko
       ? '합계 $limit 또는 $maxCount개를 넘어 붙이지 않았습니다: ${names.join(', ')}'
       : 'Not attached, over $limit in total or $maxCount files: ${names.join(', ')}';
+  String filesUnreadable(List<String> names) => _ko
+      ? '파일을 읽지 못해 붙이지 않았습니다: ${names.join(', ')}'
+      : 'Could not read, not attached: ${names.join(', ')}';
   String reattachFiles(List<String> names) => _ko
       ? '보내지 못한 메일의 첨부는 다시 추가해야 합니다: ${names.join(', ')}'
       : 'Attach these files again: ${names.join(', ')}';

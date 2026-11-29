@@ -73,41 +73,62 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     setState(() => _readingFiles = true);
     final added = <ComposeAttachment>[];
     final tooLarge = <String>[];
+    final unreadable = <String>[];
     try {
       // Sizes first: a file that cannot be sent is never read into memory.
-      final sizes = [for (final file in picked) await file.length()];
+      // A file that cannot even be measured (deleted, drive gone) is skipped.
+      final sizes = <int?>[];
+      for (final file in picked) {
+        try {
+          sizes.add(await file.length());
+        } catch (_) {
+          sizes.add(null);
+        }
+      }
       final accepted = acceptWithinLimit(
-        sizes,
+        [for (final size in sizes) size ?? 0],
         _attachedBytes,
         maxMailAttachmentBytes,
         slotsLeft: maxMailAttachments - _files.length,
       );
       for (var i = 0; i < picked.length; i++) {
         final file = picked[i];
+        if (sizes[i] == null) {
+          unreadable.add(file.name);
+          continue;
+        }
         if (!accepted[i]) {
           tooLarge.add(file.name);
           continue;
         }
-        added.add(ComposeAttachment(
-          filename: file.name,
-          contentType: file.mimeType ?? contentTypeForFilename(file.name),
-          bytes: await file.readAsBytes(),
-        ));
+        try {
+          added.add(ComposeAttachment(
+            filename: file.name,
+            contentType: file.mimeType ?? contentTypeForFilename(file.name),
+            bytes: await file.readAsBytes(),
+          ));
+        } catch (_) {
+          unreadable.add(file.name);
+        }
       }
     } finally {
       if (mounted) setState(() => _readingFiles = false);
     }
     if (!mounted) return;
     setState(() => _files.addAll(added));
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
     if (tooLarge.isNotEmpty) {
-      final strings = ref.read(appStringsProvider);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      messenger.showSnackBar(SnackBar(
         content: Text(strings.filesNotAttached(
           tooLarge,
           formatAttachmentSize(maxMailAttachmentBytes),
           maxMailAttachments,
         )),
       ));
+    }
+    if (unreadable.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.filesUnreadable(unreadable))));
     }
   }
 

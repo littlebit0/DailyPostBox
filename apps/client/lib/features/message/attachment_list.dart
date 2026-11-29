@@ -53,8 +53,14 @@ class AttachmentList extends ConsumerWidget {
   // Large images are saved instead of decoded in memory.
   static const maxPreviewBytes = 20 * 1024 * 1024;
 
+  // Formats Flutter's image codec decodes; SVG, HEIC, TIFF and the like
+  // open in the default app instead.
+  static const _previewTypes = {
+    'image/png', 'image/jpeg', 'image/jpg', 'image/gif', 'image/webp', 'image/bmp',
+  };
+
   static bool canPreview(MessageAttachment attachment) =>
-      attachment.contentType.toLowerCase().startsWith('image/') &&
+      _previewTypes.contains(attachment.contentType.toLowerCase()) &&
       attachment.size <= maxPreviewBytes;
 
   Future<void> _preview(

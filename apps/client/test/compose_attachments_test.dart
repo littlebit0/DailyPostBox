@@ -256,6 +256,12 @@ void main() {
     );
     expect(find.byTooltip('미리보기'), findsOneWidget);
     expect(find.byTooltip('기본 앱으로 열기'), findsOneWidget);
+    // SVG is an image the codec cannot decode: it opens in the default app.
+    expect(
+      AttachmentList.canPreview(const MessageAttachment(
+          part: '4', filename: 'logo.svg', contentType: 'image/svg+xml', size: 10)),
+      isFalse,
+    );
 
     await tester.tap(find.byTooltip('미리보기'));
     await tester.pumpAndSettle();
