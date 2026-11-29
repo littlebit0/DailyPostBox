@@ -779,6 +779,36 @@ test("an IDLE reconnect syncs the mail that arrived while disconnected", async (
   }
 });
 
+test("an authentication failure on a connected watcher drops it from the watching count", async () => {
+  const repository = new InMemoryAccountRepository();
+  const mailAccount = account();
+  await repository.addAccount(mailAccount);
+  let disconnect: ((error: Error) => void) | undefined;
+  const imap = {
+    watch: async (
+      _account: MailAccount,
+      _mailbox: string,
+      _onMessage: unknown,
+      onDisconnect: (error: Error) => void
+    ) => {
+      disconnect = onDisconnect;
+      return async () => undefined;
+    },
+    fetchLatestBatches: async () => undefined
+  };
+  const syncWorker = worker(repository, imap);
+
+  try {
+    await syncWorker.startAccount(mailAccount);
+    assert.equal(syncWorker.activity().watching, 1);
+
+    disconnect!(authenticationFailure("Authentication failed."));
+    assert.equal(syncWorker.activity().watching, 0);
+  } finally {
+    await syncWorker.stop();
+  }
+});
+
 test("a reconnect after a failed first watch still catches up", async () => {
   const repository = new InMemoryAccountRepository();
   const mailAccount = account();

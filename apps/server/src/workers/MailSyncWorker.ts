@@ -250,6 +250,8 @@ export class MailSyncWorker {
 
     const scheduleReconnect = (error: Error): void => {
       if (stopped || reconnectTimer) return;
+      // Both paths below close the connection.
+      this.connectedWatchers.delete(account.id);
 
       if (isAuthenticationFailure(error)) {
         // Repeated failed logins can lock the mailbox; wait for the user to
@@ -275,7 +277,6 @@ export class MailSyncWorker {
         this.options.imapReconnectMaxDelayMs
       );
 
-      this.connectedWatchers.delete(account.id);
       if (this.options.metrics) this.options.metrics.imapReconnects += 1;
       console.warn("imap:watch-reconnect", {
         accountId: account.id,
