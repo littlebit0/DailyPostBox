@@ -92,7 +92,10 @@ export class MailSyncWorker {
 
     const token = {};
     this.syncTokens.set(account.id, token);
-    const sync = this.performSync(account, token).finally(() => {
+    const sync = this.performSync(account, token).then(
+      // The sync's login measured CAPABILITY; a polled server with IDLE gets a watcher.
+      () => this.matchReceiveMode(account).catch(() => undefined)
+    ).finally(() => {
       if (this.syncPromises.get(account.id) === sync) {
         this.syncPromises.delete(account.id);
       }
@@ -299,6 +302,11 @@ export class MailSyncWorker {
         if (account.incomingCapabilities) {
           await this.accounts.updateAccount(account).catch(() => undefined);
         }
+        // A server that turned out to have no IDLE is polled instead.
+        if (!supportsImapIdle(account)) {
+          void this.matchReceiveMode(account).catch(() => undefined);
+          return;
+        }
         // Mail that arrived while disconnected raised no IDLE event. A sync
         // already running may have taken its UID snapshot before the outage,
         // so a fresh one starts after it instead of joining it.
@@ -309,6 +317,11 @@ export class MailSyncWorker {
           })().catch(() => undefined);
         }
       } catch (error) {
+        // Measured as having no IDLE meanwhile: poll instead of reconnecting forever.
+        if (!supportsImapIdle(account)) {
+          void this.matchReceiveMode(account).catch(() => undefined);
+          return;
+        }
         scheduleReconnect(error instanceof Error ? error : new Error(String(error)));
       }
     };
@@ -339,8 +352,37 @@ export class MailSyncWorker {
         return;
       }
       void this.syncAccount(account).catch(() => undefined);
-    }, this.options.pop3PollIntervalMs);
+    }, account.pollIntervalMinutes
+      ? account.pollIntervalMinutes * 60_000
+      : this.options.pop3PollIntervalMs);
     this.pollingTimers.set(account.id, timer);
+  }
+
+  /** Restarts a polling timer with the account's (new) interval. */
+  async updatePolling(account: MailAccount): Promise<void> {
+    const timer = this.pollingTimers.get(account.id);
+    if (!timer) return;
+    clearInterval(timer);
+    this.pollingTimers.delete(account.id);
+    this.startImapPolling(account);
+  }
+
+  // The registry only guesses IDLE support; once a login reported the real
+  // CAPABILITY, switch between watching and polling to match it.
+  private async matchReceiveMode(account: MailAccount): Promise<void> {
+    if (account.incomingProtocol !== "imap") return;
+    const watching = this.stopHandlers.has(account.id);
+    const polling = this.pollingTimers.has(account.id);
+    if (supportsImapIdle(account) && polling) {
+      clearInterval(this.pollingTimers.get(account.id));
+      this.pollingTimers.delete(account.id);
+      await this.startImapAccount(account);
+    } else if (!supportsImapIdle(account) && watching) {
+      const stop = this.stopHandlers.get(account.id);
+      this.stopHandlers.delete(account.id);
+      await stop?.().catch(() => undefined);
+      this.startImapPolling(account);
+    }
   }
 
   private async handleIncoming(

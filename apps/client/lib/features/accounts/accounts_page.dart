@@ -485,6 +485,28 @@ class _AccountDetail extends ConsumerWidget {
             label: strings.receiveMode,
             value: _receiveModeLabel(account, strings),
           ),
+          if (account.receiveMode == 'poll')
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(strings.pollInterval),
+              trailing: DropdownButton<int>(
+                value: account.pollIntervalMinutes ?? 1,
+                items: [
+                  for (final minutes in const [1, 5, 15])
+                    DropdownMenuItem(
+                      value: minutes,
+                      child: Text(strings.pollEvery(minutes)),
+                    ),
+                ],
+                onChanged: (minutes) async {
+                  if (minutes == null) return;
+                  await ref
+                      .read(mailApiClientProvider)
+                      .setPollInterval(account.id, minutes);
+                  ref.invalidate(accountsProvider);
+                },
+              ),
+            ),
         ],
         const SizedBox(height: 24),
         _SignatureEditor(key: ValueKey(account.id), account: account),
@@ -580,9 +602,20 @@ class _SignatureEditorState extends ConsumerState<_SignatureEditor> {
 }
 
 String _receiveModeLabel(MailAccountSummary account, AppStrings strings) {
-  final idle = account.idleSupported;
+  // The server's decision wins; older servers only report the capability.
+  final idle = switch (account.receiveMode) {
+    'idle' => true,
+    'poll' => false,
+    _ => account.idleSupported,
+  };
   if (idle == null) return strings.receiveUnknown;
-  final mode = idle ? strings.receiveRealtime : strings.receivePolling;
+  if (!idle) {
+    final every = strings.pollEvery(account.pollIntervalMinutes ?? 1);
+    return account.lastSyncedAtLabel.isEmpty
+        ? every
+        : '$every · ${strings.lastChecked(account.lastSyncedAtLabel)}';
+  }
+  final mode = strings.receiveRealtime;
   final checked = account.capabilitiesCheckedAtLabel;
   return checked.isEmpty
       ? mode

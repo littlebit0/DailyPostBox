@@ -129,7 +129,8 @@ await registerRoutes(app, {
     imap.fetchSummary(account, "INBOX", providerMessageId),
   startAccountSync: async (account) => worker.startAccount(account),
   resumeAccountSync: async (account) => worker.resumeAccount(account),
-  stopAccountSync: async (accountId) => worker.stopAccount(accountId)
+  stopAccountSync: async (accountId) => worker.stopAccount(accountId),
+  updatePolling: async (account) => worker.updatePolling(account)
 });
 
 new OAuthAccountFlow({

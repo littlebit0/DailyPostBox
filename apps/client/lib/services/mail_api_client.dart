@@ -412,6 +412,13 @@ class MailApiClient {
     await _dio.post('/accounts/$accountId/sync');
   }
 
+  Future<void> setPollInterval(String accountId, int minutes) async {
+    await _dio.patch(
+      '/accounts/$accountId/polling',
+      data: {'minutes': minutes},
+    );
+  }
+
   Future<void> setAccountNotifications(String accountId, bool enabled) async {
     await _dio.patch(
       '/accounts/$accountId/notifications',
@@ -909,6 +916,8 @@ class MailAccountSummary {
     this.threadBackfilling = false,
     this.idleSupported,
     this.capabilitiesCheckedAtLabel = '',
+    this.receiveMode,
+    this.pollIntervalMinutes,
     this.notificationsEnabled = true,
   });
 
@@ -930,6 +939,12 @@ class MailAccountSummary {
   /// Null until the server has logged in and read the IMAP capabilities.
   final bool? idleSupported;
   final String capabilitiesCheckedAtLabel;
+
+  /// How mail really arrives, decided by the server: idle or poll.
+  final String? receiveMode;
+
+  /// Chosen check interval for polled servers; null: the server default (1).
+  final int? pollIntervalMinutes;
 
   factory MailAccountSummary.fromJson(Map<String, dynamic> json) {
     final capabilities = json['incomingCapabilities'] is Map<String, dynamic>
@@ -953,6 +968,8 @@ class MailAccountSummary {
       signature: json['signature'] as String? ?? '',
       threadBackfilling: json['threadBackfill'] == 'running',
       idleSupported: capabilities?['idle'] as bool?,
+      receiveMode: json['receiveMode'] as String?,
+      pollIntervalMinutes: json['pollIntervalMinutes'] as int?,
       capabilitiesCheckedAtLabel: _formatReceivedAt(
         capabilities?['checkedAt'] as String?,
       ),

@@ -373,6 +373,10 @@ class AppStrings {
   String get receiveMode => _ko ? '수신 방식' : 'Receive mode';
   String get receiveRealtime => _ko ? '실시간(IDLE)' : 'Realtime (IDLE)';
   String get receivePolling => _ko ? '주기 확인' : 'Periodic check';
+  String pollEvery(int minutes) =>
+      _ko ? '$minutes분마다 확인' : 'Checks every $minutes min';
+  String lastChecked(String time) => _ko ? '마지막 확인 $time' : 'last checked $time';
+  String get pollInterval => _ko ? '확인 주기' : 'Check interval';
   String get receiveUnknown => _ko ? '확인 전' : 'Not checked yet';
   String get capabilitiesChecked => _ko ? '확인' : 'checked';
   String get protocol => _ko ? '수신 방식' : 'Protocol';
