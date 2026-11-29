@@ -35,6 +35,12 @@ void main() {
     expect(linkTextMismatch('a' * 200000, Uri.parse('https://evil.example')),
         isFalse);
     expect(watch.elapsedMilliseconds, lessThan(200));
+    // Leading whitespace collapses as on screen; it cannot push the domain
+    // past the checked length.
+    expect(
+        linkTextMismatch(
+            '${' ' * 600}paypal.com', Uri.parse('https://evil.example')),
+        isTrue);
     // Plain words are not addresses.
     expect(linkTextMismatch('여기를 누르세요', Uri.parse('https://evil.example')),
         isFalse);
@@ -62,6 +68,30 @@ void main() {
     expect(find.text('https://evil.example/login'), findsOneWidget);
     await tester.tap(find.text('취소'));
     await tester.pumpAndSettle();
+    expect(opened, isEmpty);
+  });
+
+  testWidgets('image alt text shown as a link counts as its label',
+      (tester) async {
+    final opened = <Uri>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: HtmlMessageBody(
+          html:
+              '<p><a href="https://evil.example/login"><img src="https://images.example/x.png" alt="paypal.com"></a></p>',
+          linkLauncher: (uri) async {
+            opened.add(uri);
+            return true;
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final link = find.textContaining('paypal.com', findRichText: true);
+    expect(link, findsWidgets);
+    await tester.tapAt(tester.getTopLeft(link.first) + const Offset(10, 8));
+    await tester.pumpAndSettle();
+    expect(find.text('링크 주소가 표시와 다릅니다'), findsOneWidget);
     expect(opened, isEmpty);
   });
 

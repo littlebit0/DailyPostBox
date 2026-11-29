@@ -363,7 +363,13 @@ class _Renderer {
     if (anchorBg != null) style = style.copyWith(backgroundColor: anchorBg);
     final uri = _safeLink(a.attributes['href']);
     if (uri == null) return (style, null);
-    final recognizer = TapGestureRecognizer()..onTap = () => onLink(uri, a.text);
+    // Image alt text is shown when the image is blocked or fails to load,
+    // so it counts as link text too.
+    final label = [
+      a.text,
+      for (final image in a.querySelectorAll('img')) image.attributes['alt'] ?? '',
+    ].join(' ');
+    final recognizer = TapGestureRecognizer()..onTap = () => onLink(uri, label);
     recognizers.add(recognizer);
     return (
       style.copyWith(
