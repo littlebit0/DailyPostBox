@@ -146,11 +146,14 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     final messenger = ScaffoldMessenger.maybeOf(context);
     final strings = ref.read(appStringsProvider);
     try {
-      await ref.read(mailApiClientProvider).setReplyLater(
+      final container = ProviderScope.containerOf(context, listen: false);
+      await container.read(mailApiClientProvider).setReplyLater(
             accountId: accountId,
             messageId: messageId,
             marked: marked,
           );
+      // The cached detail still says the old state; the next open reloads.
+      container.invalidate(messageProvider);
     } catch (_) {
       if (!mounted) return;
       setState(() => _replyLater = previous);

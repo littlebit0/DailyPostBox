@@ -60,7 +60,12 @@ export class FollowUpStore {
   constructor(
     private readonly filePath: string | undefined,
     private readonly onDue: (followUp: FollowUp) => Promise<void>,
-    private readonly clock: FollowUpClock = realClock
+    private readonly clock: FollowUpClock = realClock,
+    /**
+     * Reminders already due at startup wait this long, so the first sync
+     * can import a reply that came in while the server was off.
+     */
+    private readonly startupGraceMs = 10 * 60_000
   ) {}
 
   async load(): Promise<void> {
@@ -75,7 +80,8 @@ export class FollowUpStore {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
-    for (const item of this.followUps.values()) this.arm(item);
+    const earliest = this.clock.now() + this.startupGraceMs;
+    for (const item of this.followUps.values()) this.arm(item, earliest);
   }
 
   // Reply later
@@ -86,8 +92,13 @@ export class FollowUpStore {
       .sort((a, b) => Date.parse(b.markedAt) - Date.parse(a.markedAt));
   }
 
-  isMarked(accountId: string, providerMessageId: string): boolean {
-    return this.marks.has(markKey(accountId, providerMessageId));
+  /**
+   * A mark belongs to the message whose Message-ID it saved: after a
+   * UIDVALIDITY reset the same UID can name another message.
+   */
+  isMarked(accountId: string, providerMessageId: string, messageId?: string): boolean {
+    const mark = this.marks.get(markKey(accountId, providerMessageId));
+    return mark !== undefined && (mark.messageId === undefined || mark.messageId === messageId);
   }
 
   async mark(message: IncomingMessageSummary): Promise<ReplyLaterMark> {
@@ -179,12 +190,14 @@ export class FollowUpStore {
     for (const id of [...this.timers.keys()]) this.disarm(id);
   }
 
-  private arm(item: FollowUp): void {
+  private arm(item: FollowUp, notBefore = 0): void {
     this.disarm(item.id);
-    const wait = Math.max(0, Date.parse(item.dueAt) - this.clock.now());
+    const wait = Math.max(0, Math.max(Date.parse(item.dueAt), notBefore) - this.clock.now());
     this.timers.set(item.id, this.clock.setTimeout(() => {
       this.timers.delete(item.id);
-      if (Date.parse(item.dueAt) > this.clock.now()) return this.arm(item);
+      if (Math.max(Date.parse(item.dueAt), notBefore) > this.clock.now()) {
+        return this.arm(item, notBefore);
+      }
       void this.fire(item.id);
     }, Math.min(wait, maxTimerMs)));
   }

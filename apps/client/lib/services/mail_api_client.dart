@@ -36,6 +36,7 @@ class ComposeDraft {
     this.inReplyTo,
     this.references = const [],
     this.forwardOf,
+    this.followUpDays,
   });
   final String accountId;
   final String to;
@@ -45,6 +46,9 @@ class ComposeDraft {
   final String? inReplyTo;
   final List<String> references;
   final ForwardOf? forwardOf;
+
+  /// The no-reply reminder chosen when it was sent.
+  final int? followUpDays;
 }
 
 /// Original attachments to forward; the server fetches the bytes itself.
@@ -577,6 +581,7 @@ class MailApiClient {
               references: ((draft['references'] as List?) ?? const [])
                   .cast<String>(),
               forwardOf: _forwardOf(draft['forwardOf']),
+              followUpDays: draft['followUpDays'] as int?,
             ),
     );
   }

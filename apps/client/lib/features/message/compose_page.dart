@@ -72,6 +72,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     final draft = widget.initialDraft;
     final reply = widget.reply;
     _forwardOf = draft?.forwardOf ?? reply?.forwardOf;
+    // Only a value the picker offers (the API also takes others).
+    _followUpDays = followUpDayOptions.contains(draft?.followUpDays) ? draft?.followUpDays : null;
     if (draft != null) {
       _toController.text = draft.to;
       commitRecipientText(_toAddresses, _toController);

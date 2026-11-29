@@ -149,3 +149,59 @@ test("sending with followUpDays records a follow-up that can be cancelled", asyn
   assert.equal((await server.inject({ method: "DELETE", url: `/follow-ups/${list[0].id}` })).statusCode, 204);
   assert.deepEqual((await server.inject({ url: "/follow-ups" })).json(), []);
 });
+
+test("a reminder already due at startup waits for the first sync", async () => {
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const filePath = join(await mkdtemp(join(tmpdir(), "follow-")), "follow-ups.json");
+  const start = Date.UTC(2026, 0, 1);
+  const first = new FollowUpStore(filePath, async () => undefined, fakeClock(start).clock);
+  await first.addFollowUp({ accountId: "a1", messageId: "<sent@x>", subject: "Plan", to: [], dueAt: new Date(start + day).toISOString() });
+  first.stop();
+  // Restarted two days later; the reply arrived while the server was off.
+  const { clock, advance } = fakeClock(start + 2 * day);
+  const due: FollowUp[] = [];
+  const second = new FollowUpStore(filePath, async (item) => {
+    due.push(item);
+  }, clock, 60_000);
+  await second.load();
+  await second.incoming(incoming({ inReplyTo: "<sent@x>" }));
+  await advance(60_000);
+  assert.equal(due.length, 0);
+});
+
+test("a reply-later mark does not stick to another message with the same UID", async () => {
+  const store = new FollowUpStore(undefined, async () => undefined);
+  await store.mark(incoming({ messageId: "<ask@x>" }));
+  assert.equal(store.isMarked("a1", "9", "<ask@x>"), true);
+  // UIDVALIDITY reset: UID 9 is now another message.
+  assert.equal(store.isMarked("a1", "9", "<other@x>"), false);
+});
+
+test("a failed send keeps its reminder setting for recovery", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount({
+    id: "a1", userId: "demo-user", providerId: "naver", emailAddress: "me@example.com",
+    authMode: "app-password", incomingProtocol: "imap", encryptedSecretRef: "s",
+    createdAt: new Date(), updatedAt: new Date()
+  } as MailAccount);
+  const sender = { send: async () => { throw new Error("SMTP down"); } };
+  const server = Fastify();
+  await registerRoutes(server, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    followUps: new FollowUpStore(undefined, async () => undefined),
+    sender,
+    sendQueue: new SendQueue(sender as never)
+  } as never);
+  const { id } = (await server.inject({
+    method: "POST",
+    url: "/mail/send",
+    payload: { accountId: "a1", to: ["boss@example.com"], subject: "Plan", followUpDays: 3, delaySeconds: 0 }
+  })).json();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const status = (await server.inject({ url: `/mail/send/${id}` })).json();
+  assert.equal(status.status, "failed");
+  assert.equal(status.draft.followUpDays, 3);
+});

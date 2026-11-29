@@ -163,4 +163,20 @@ void main() {
     expect(find.byType(ComposePage), findsNothing);
     await tester.pump(const Duration(minutes: 1));
   });
+
+  testWidgets('a recovered failed send keeps its reminder choice', (tester) async {
+    final (container, _) = await _app(tester);
+    container.read(appRouterProvider).push(
+          '/compose/recover',
+          extra: const ComposeDraft(
+            accountId: 'account-1',
+            to: 'boss@example.com',
+            subject: 'Plan',
+            body: 'hi',
+            followUpDays: 7,
+          ),
+        );
+    await tester.pumpAndSettle();
+    expect(tester.widget<DropdownButton<int?>>(find.byType(DropdownButton<int?>)).value, 7);
+  });
 }

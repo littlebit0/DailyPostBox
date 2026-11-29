@@ -540,7 +540,11 @@ export async function registerRoutes(
       id: message.providerMessageId,
       receivedAt: message.receivedAt.toISOString(),
       ...flagState(message),
-      replyLater: deps.followUps?.isMarked(message.accountId, message.providerMessageId) ?? false,
+      replyLater: deps.followUps?.isMarked(
+        message.accountId,
+        message.providerMessageId,
+        message.messageId
+      ) ?? false,
       body: content.text,
       bodyTruncated: content.truncated,
       bodyLinks: content.links,
@@ -735,7 +739,9 @@ export async function registerRoutes(
     const messages = await deps.accounts.listInbox(demoUserId);
     return marks.flatMap((mark) => {
       const message = messages.find(
-        (item) => item.accountId === mark.accountId && item.providerMessageId === mark.providerMessageId
+        (item) => item.accountId === mark.accountId && item.providerMessageId === mark.providerMessageId &&
+          // After a UIDVALIDITY reset the UID may name other mail.
+          (mark.messageId === undefined || item.messageId === mark.messageId)
       );
       // Moved or deleted since: nothing left to answer here.
       return message
@@ -798,7 +804,9 @@ export async function registerRoutes(
 
   // 10 MiB: explicit cap on the send body (Fastify default is 1 MiB).
   app.post("/mail/send", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
-    const { delaySeconds, followUpDays, ...parsed } = sendSchema.parse(request.body);
+    const { delaySeconds, ...parsed } = sendSchema.parse(request.body);
+    // Kept in the draft so a failed send's recovery keeps the reminder.
+    const followUpDays = parsed.followUpDays;
     const draft = parsed as OutgoingMessageDraft;
     const account = await deps.accounts.getAccount(draft.accountId);
 
