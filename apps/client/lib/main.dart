@@ -1,3 +1,4 @@
+import 'features/ai/ai_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,12 +18,14 @@ Future<void> main() async {
   final pushService = PushService();
   await pushService.initialize();
   final language = await loadSavedLanguage();
+  final aiConsent = await loadAiConsent();
 
   runApp(
     ProviderScope(
       overrides: [
         pushServiceProvider.overrideWithValue(pushService),
         initialLanguageProvider.overrideWithValue(language),
+        initialAiConsentProvider.overrideWithValue(aiConsent),
       ],
       child: const DailyPostBoxApp(),
     ),

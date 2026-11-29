@@ -8,6 +8,7 @@ import '../../services/push_service.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 import '../../widgets/app_shell.dart';
+import '../ai/ai_settings.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -73,6 +74,7 @@ class SettingsPage extends ConsumerWidget {
                     },
                   ),
                 ),
+                const AiSettingsSection(),
                 ListTile(
                   leading: const Icon(Icons.notifications_active_outlined),
                   title: Text(strings.registerThisDevice),

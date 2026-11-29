@@ -11,6 +11,7 @@ class ReplyDraft {
     this.inReplyTo,
     this.references = const [],
     this.forwardOf,
+    this.sourceMessageId,
   });
 
   final List<String> to;
@@ -20,6 +21,9 @@ class ReplyDraft {
   final String? inReplyTo;
   final List<String> references;
   final ForwardOf? forwardOf;
+
+  /// The message replied to, for an AI reply draft. Null for forwards.
+  final String? sourceMessageId;
 
   factory ReplyDraft.from(
     MessageDetail message,
@@ -38,6 +42,7 @@ class ReplyDraft {
           '\n$quoted',
       inReplyTo: message.messageId,
       references: message.references,
+      sourceMessageId: message.id,
     );
   }
 

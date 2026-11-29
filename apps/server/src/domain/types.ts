@@ -64,6 +64,8 @@ export interface MailAccount {
   incomingCapabilities?: IncomingCapabilities;
   // Missing means on, so accounts stored before this field keep notifying.
   notificationsEnabled?: boolean;
+  /** The user turned AI summary and reply drafts off for this account. */
+  aiDisabled?: boolean;
   // Every message up to this UID was checked by a completed sync, in the
   // mailbox numbering named by syncedUidValidity (IMAP sends a bigint).
   syncedUid?: number;

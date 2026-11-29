@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../ai/ai_settings.dart';
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
 import '../../widgets/app_shell.dart';
@@ -112,6 +113,19 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           ),
           title: Text(strings.compose),
           actions: [
+            if (widget.reply?.sourceMessageId case final source?
+                when _accountId != null &&
+                    ref.watch(aiAvailableProvider(_accountId!)))
+              IconButton(
+                tooltip: strings.aiReplyDraft,
+                onPressed: _drafting ? null : () => _aiDraft(source),
+                icon: _drafting
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.auto_awesome_outlined),
+              ),
             IconButton(
               tooltip: strings.send,
               onPressed: _sending ? null : _send,
@@ -295,6 +309,38 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     _signature = next;
   }
 
+  bool _drafting = false;
+
+  /// Asks what to say, then puts the AI's reply above the quoted original.
+  Future<void> _aiDraft(String sourceMessageId) async {
+    final accountId = _accountId;
+    if (accountId == null) return;
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    final intent = await showDialog<String>(
+      context: context,
+      builder: (context) => _IntentDialog(strings: strings),
+    );
+    if (intent == null || intent.trim().isEmpty || !mounted) return;
+    setState(() => _drafting = true);
+    try {
+      final draft = await ref.read(mailApiClientProvider).draftReply(
+            accountId: accountId,
+            messageId: sourceMessageId,
+            intent: intent.trim(),
+          );
+      if (!mounted) return;
+      // The body starts with blank lines before the signature and quote.
+      _bodyController.text = draft.trim() + _bodyController.text;
+      _bodyController.selection =
+          TextSelection.collapsed(offset: draft.trim().length);
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.aiReplyFailed)));
+    } finally {
+      if (mounted) setState(() => _drafting = false);
+    }
+  }
+
   Future<void> _send() async {
     final accountId = _accountId;
     if (accountId == null || _sending) return;
@@ -439,4 +485,50 @@ Future<SendOutcome?> awaitSendOutcome(
     delay = delay * 2 > maxInterval ? maxInterval : delay * 2;
   }
   return null;
+}
+
+/// Asks what the AI reply should say. Owns its controller: the dialog is
+/// still animating out after it returns.
+class _IntentDialog extends StatefulWidget {
+  const _IntentDialog({required this.strings});
+
+  final AppStrings strings;
+
+  @override
+  State<_IntentDialog> createState() => _IntentDialogState();
+}
+
+class _IntentDialogState extends State<_IntentDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = widget.strings;
+    return AlertDialog(
+      title: Text(strings.aiReplyDraft),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        maxLength: 500,
+        maxLines: 3,
+        decoration: InputDecoration(hintText: strings.aiReplyIntentHint),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(strings.cancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: Text(strings.aiReplyWrite),
+        ),
+      ],
+    );
+  }
 }

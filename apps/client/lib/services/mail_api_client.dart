@@ -256,6 +256,24 @@ class MailApiClient {
     return response.data?['aiSummary'] == true;
   }
 
+  /// A reply body for [intent], written by the AI service from the message.
+  Future<String> draftReply({
+    required String accountId,
+    required String messageId,
+    required String intent,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/reply-draft',
+      data: {'intent': intent},
+      options: Options(receiveTimeout: const Duration(seconds: 60)),
+    );
+    return response.data?['draft'] as String? ?? '';
+  }
+
+  Future<void> setAccountAi(String accountId, bool enabled) async {
+    await _dio.patch('/accounts/$accountId/ai', data: {'enabled': enabled});
+  }
+
   Future<String> summarizeMessage({
     required String accountId,
     required String messageId,
@@ -910,6 +928,7 @@ class MailAccountSummary {
     this.idleSupported,
     this.capabilitiesCheckedAtLabel = '',
     this.notificationsEnabled = true,
+    this.aiDisabled = false,
   });
 
   final String id;
@@ -926,6 +945,9 @@ class MailAccountSummary {
   // Server is still filling thread metadata for older messages.
   final bool threadBackfilling;
   final bool notificationsEnabled;
+
+  /// AI summary and reply drafts turned off for this account.
+  final bool aiDisabled;
 
   /// Null until the server has logged in and read the IMAP capabilities.
   final bool? idleSupported;
@@ -957,6 +979,7 @@ class MailAccountSummary {
         capabilities?['checkedAt'] as String?,
       ),
       notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
+      aiDisabled: json['aiDisabled'] as bool? ?? false,
     );
   }
 }

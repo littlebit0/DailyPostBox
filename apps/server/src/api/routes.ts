@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SearchObject } from "imapflow";
@@ -23,7 +23,7 @@ import type {
 } from "../domain/types.js";
 import type { AccountRepository } from "../workers/AccountRepository.js";
 import { suggestContacts } from "../contacts/suggestContacts.js";
-import type { AiSummarizer } from "../ai/AiSummarizer.js";
+import { MAX_INTENT_CHARS, type AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
@@ -584,14 +584,17 @@ export async function registerRoutes(
     return flagState({ ...message, ...change });
   });
 
-  app.post("/accounts/:accountId/messages/:messageId/summary", async (request, reply) => {
+  // The message an AI request is about, or null after sending the refusal.
+  async function aiMessage(request: FastifyRequest, reply: FastifyReply) {
     const summarizer = deps.summarizer;
     if (!summarizer?.enabled) {
-      return reply.code(404).send({ error: "AI summary is not enabled" });
+      reply.code(404).send({ error: "AI summary is not enabled" });
+      return null;
     }
     // Sends mail content to an external API, so it shares the attachment loopback gate.
     if (!canReadAttachments(request)) {
-      return reply.code(403).send({ error: "AI summary is only available locally." });
+      reply.code(403).send({ error: "AI summary is only available locally." });
+      return null;
     }
     const params = z.object({
       accountId: z.string(),
@@ -599,7 +602,12 @@ export async function registerRoutes(
     }).parse(request.params);
     const account = await deps.accounts.getAccount(params.accountId);
     if (!account || account.userId !== demoUserId) {
-      return reply.code(404).send({ error: "Account not found" });
+      reply.code(404).send({ error: "Account not found" });
+      return null;
+    }
+    if (account.aiDisabled) {
+      reply.code(403).send({ error: "AI features are turned off for this account." });
+      return null;
     }
     const messages = await deps.accounts.listInbox(demoUserId);
     // Search-only results are read from IMAP like the detail route, never imported.
@@ -610,19 +618,48 @@ export async function registerRoutes(
       ? await deps.fetchMessageSummary(account, params.messageId)
       : null);
     if (!message) {
-      return reply.code(404).send({ error: "Message not found" });
+      reply.code(404).send({ error: "Message not found" });
+      return null;
     }
     const content = await deps.fetchMessageContent(account, message);
+    return { summarizer, input: { subject: message.subject, from: message.from, body: content.text } };
+  }
+
+  app.post("/accounts/:accountId/messages/:messageId/summary", async (request, reply) => {
+    const found = await aiMessage(request, reply);
+    if (!found) return reply;
     try {
-      const summary = await summarizer.summarize({
-        subject: message.subject,
-        from: message.from,
-        body: content.text
-      });
-      return { summary };
+      return { summary: await found.summarizer.summarize(found.input) };
     } catch {
       return reply.code(502).send({ error: "요약을 만들지 못했습니다. 잠시 후 다시 시도하세요." });
     }
+  });
+
+  app.post("/accounts/:accountId/messages/:messageId/reply-draft", async (request, reply) => {
+    const body = z.object({ intent: z.string().trim().min(1).max(MAX_INTENT_CHARS) }).safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: `intent must be 1-${MAX_INTENT_CHARS} characters` });
+    }
+    const found = await aiMessage(request, reply);
+    if (!found) return reply;
+    try {
+      return { draft: await found.summarizer.draftReply({ ...found.input, intent: body.data.intent }) };
+    } catch {
+      return reply.code(502).send({ error: "답장 초안을 만들지 못했습니다. 잠시 후 다시 시도하세요." });
+    }
+  });
+
+  app.patch("/accounts/:id/ai", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = z.object({ enabled: z.boolean() }).parse(request.body);
+    const account = await deps.accounts.getAccount(params.id);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    account.aiDisabled = !body.enabled || undefined;
+    account.updatedAt = new Date();
+    await deps.accounts.updateAccount(account);
+    return { enabled: body.enabled };
   });
 
   app.get(

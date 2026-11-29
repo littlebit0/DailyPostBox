@@ -205,8 +205,8 @@ void main() {
 
     container.read(appRouterProvider).go('/settings');
     await tester.pumpAndSettle();
-    // Only the working conversation-view toggle; the dead push switch is gone.
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    // Working toggles only (conversation view, AI); the dead push switch is gone.
+    expect(find.byType(SwitchListTile), findsNWidgets(2));
   });
 
   testWidgets('a rewritten failed forward keeps its attachment chips',
