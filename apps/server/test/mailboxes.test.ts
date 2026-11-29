@@ -13,7 +13,10 @@ import {
   toMailboxInfo,
   type MailboxInfo
 } from "../src/mail/mailboxes.js";
-import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
+import {
+  InMemoryAccountRepository,
+  type MessageChanges
+} from "../src/workers/AccountRepository.js";
 import { MailSyncWorker } from "../src/workers/MailSyncWorker.js";
 import { SnoozeStore } from "../src/workers/SnoozeStore.js";
 
@@ -258,11 +261,11 @@ test("reconcile applies changes made elsewhere and drops mail moved away", async
   await accounts.saveIncomingMessage(message("1"));
   await accounts.saveIncomingMessage(message("2", "INBOX", { seen: true }));
   await accounts.saveIncomingMessage(message("3"));
-  const updates: Array<[string, MessageFlagChange]> = [];
-  const original = accounts.updateMessageFlags.bind(accounts);
-  accounts.updateMessageFlags = async (id, messageId, change) => {
-    updates.push([messageId, change]);
-    await original(id, messageId, change);
+  const batches: MessageChanges[] = [];
+  const original = accounts.applyMessageChanges.bind(accounts);
+  accounts.applyMessageChanges = async (id, changes) => {
+    batches.push(changes);
+    await original(id, changes);
   };
   const worker = syncWorker(accounts, {
     fetchFlagStates: async (_account: MailAccount, _mailbox: string, uids: number[]) => {
@@ -277,7 +280,8 @@ test("reconcile applies changes made elsewhere and drops mail moved away", async
   await worker.reconcileMessages(account);
   const stored = await accounts.listInbox("demo-user");
   assert.deepEqual(stored.map((item) => item.providerMessageId).sort(), ["1", "2"]);
-  assert.deepEqual(updates, [["1", { seen: true, flagged: true }]]);
+  // One write for the whole batch, not one per message.
+  assert.deepEqual(batches, [{ deleted: ["3"], flags: [["1", { seen: true, flagged: true }]] }]);
 });
 
 test("a failed reconcile drops nothing", async () => {
@@ -360,4 +364,21 @@ test("mailto unsubscribe uses the message of the opened folder", async () => {
   });
   assert.equal(response.statusCode, 202);
   assert.deepEqual(sent, [["work-list@example.com"]]);
+});
+
+test("reconcile results from before a UIDVALIDITY change are thrown away", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = { ...mailAccount(), uidValidity: "1" };
+  await accounts.addAccount(account);
+  await accounts.saveIncomingMessage(message("1"));
+  const worker = syncWorker(accounts, {
+    fetchFlagStates: async () => {
+      // A sync saw a new numbering meanwhile and re-imported UID 1 as other mail.
+      account.uidValidity = "2";
+      await accounts.updateAccount(account);
+      return new Map();
+    }
+  });
+  await worker.reconcileMessages(account);
+  assert.equal((await accounts.listInbox("demo-user")).length, 1);
 });

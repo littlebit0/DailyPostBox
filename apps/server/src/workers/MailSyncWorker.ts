@@ -6,7 +6,7 @@ import type {
 } from "../mail/ImapReceiver.js";
 import type { Pop3Receiver } from "../mail/Pop3Receiver.js";
 import type { PushNotifier } from "../notifications/PushNotifier.js";
-import type { AccountRepository } from "./AccountRepository.js";
+import type { AccountRepository, MessageChanges } from "./AccountRepository.js";
 import { supportsImapIdle } from "../providers/resolveConnectionSettings.js";
 import {
   applySyncFailure,
@@ -351,6 +351,9 @@ export class MailSyncWorker {
   async reconcileMessages(account: MailAccount, uidValidity?: string): Promise<void> {
     if (account.incomingProtocol !== "imap" || typeof this.imap.fetchFlagStates !== "function") return;
     const mailbox = this.options.mailbox;
+    // A sync that sees a new UIDVALIDITY re-imports mail under reused UIDs;
+    // results fetched under the old numbering must then be thrown away.
+    const startUidValidity = account.uidValidity;
     try {
       const stored = (await this.accounts.listInbox(account.userId)).filter(
         (message) => message.accountId === account.id && message.mailbox === mailbox
@@ -366,17 +369,24 @@ export class MailSyncWorker {
         uidValidity ?? account.syncedUidValidity ?? account.uidValidity
       );
       // The account may have been deleted while the server answered.
-      if (!(await this.accounts.getAccount(account.id))) return;
+      const current = await this.accounts.getAccount(account.id);
+      if (!current) return;
+      if (account.uidValidity !== startUidValidity ||
+        current.uidValidity !== startUidValidity) return;
+      const changes: MessageChanges = { deleted: [], flags: [] };
       for (const message of stored) {
         const state = states.get(Number(message.providerMessageId));
         if (!state) {
-          await this.accounts.deleteMessage(account.id, message.providerMessageId);
+          changes.deleted.push(message.providerMessageId);
         } else if (
           state.seen !== (message.seen ?? false) ||
           state.flagged !== (message.flagged ?? false)
         ) {
-          await this.accounts.updateMessageFlags(account.id, message.providerMessageId, state);
+          changes.flags.push([message.providerMessageId, state]);
         }
+      }
+      if (changes.deleted.length > 0 || changes.flags.length > 0) {
+        await this.accounts.applyMessageChanges(account.id, changes);
       }
     } catch (error) {
       console.warn("imap:reconcile-failed", {

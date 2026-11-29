@@ -218,6 +218,29 @@ void main() {
     expect(requests.last.mailbox, 'Work/2026');
   });
 
+  testWidgets('folder mail is read from the server again on every open',
+      (tester) async {
+    final requests = <MessageRequest>[];
+    final container = await _open(
+      tester,
+      _MoveApi(),
+      '/accounts/account-1/messages/9?mailbox=Work%2F2026',
+      requests: requests,
+      // No auto read: that would refetch the detail by itself.
+      markReadOnOpen: false,
+    );
+    int folderReads() => requests.where((r) => r.mailbox == 'Work/2026').length;
+    final firstOpen = folderReads();
+    container.read(appRouterProvider).go(folderLocation('account-1', 'Work/2026'));
+    await tester.pumpAndSettle();
+    container
+        .read(appRouterProvider)
+        .go(messageLocation('account-1', '9', 'Work/2026'));
+    await tester.pumpAndSettle();
+    // Reopening reads again instead of showing the first read.
+    expect(folderReads(), greaterThan(firstOpen));
+  });
+
   testWidgets('archive moves the message on the server and returns to the list',
       (tester) async {
     final api = _MoveApi();

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
 import '../../widgets/app_shell.dart';
+import '../message/message_page.dart';
 import 'account_providers.dart';
 
 /// Mail of one folder other than INBOX (sent, trash, user folders). Not
@@ -64,7 +65,11 @@ class FolderPage extends ConsumerWidget {
             actions: [
               IconButton(
                 tooltip: strings.refresh,
-                onPressed: () => ref.invalidate(folderMessagesProvider(key)),
+                onPressed: () {
+                  ref.invalidate(folderMessagesProvider(key));
+                  // Opened folder mail is refetched too, not shown from the old read.
+                  ref.invalidate(messageProvider);
+                },
                 icon: const Icon(Icons.refresh),
               ),
               PopupMenuButton<String>(

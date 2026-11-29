@@ -68,6 +68,37 @@ class _MessagePageState extends ConsumerState<MessagePage> {
   // Per-view only: remote images are never remembered across messages.
   bool _showRemoteImages = false;
 
+  // Kept for dispose, where ref can no longer be read.
+  late final ProviderContainer _container =
+      ProviderScope.containerOf(context, listen: false);
+
+  @override
+  void initState() {
+    super.initState();
+    _container; // resolve while the element is mounted
+  }
+
+  @override
+  void dispose() {
+    // Folder mail is never stored by the server: drop the detail so the next
+    // open reads the server again (state may have changed in webmail).
+    final folder = mailbox;
+    if (folder != null) {
+      final container = _container;
+      final key = (
+        messageId: messageId,
+        accountId: accountId,
+        remoteImages: _showRemoteImages,
+        mailbox: folder,
+      );
+      // After the frame: invalidating during unmount would rebuild a dying widget.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        container.invalidate(messageProvider(key));
+      });
+    }
+    super.dispose();
+  }
+
   @override
   void didUpdateWidget(MessagePage oldWidget) {
     super.didUpdateWidget(oldWidget);
