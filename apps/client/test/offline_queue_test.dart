@@ -319,7 +319,10 @@ void main() {
     while (first.read(offlineQueueProvider).outbox.single.receiptId == null) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // Wait for the write itself, not a fixed delay (slow CI disks).
+    while (!(file.existsSync() && file.readAsStringSync().contains('receiptId'))) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
     first.dispose();
 
     final second = containerWith(file);
@@ -363,7 +366,10 @@ void main() {
     while (first.read(offlineQueueProvider).outbox.single.receiptId == null) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
     }
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // Wait for the write itself, not a fixed delay (slow CI disks).
+    while (!(file.existsSync() && file.readAsStringSync().contains('receiptId'))) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
     expect(api.keys, ['compose-key-1']);
     first.dispose();
 
