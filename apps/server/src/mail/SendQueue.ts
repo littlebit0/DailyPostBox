@@ -119,13 +119,10 @@ export class SendQueue {
             this.release();
           }
           entry.settled = true;
-          // The bytes are not needed after the attempt; a failed draft keeps names only.
-          if (draft.attachments) {
-            entry.draft = {
-              ...draft,
-              attachments: draft.attachments.map(({ content: _content, ...rest }) => rest)
-            };
-          }
+          // The bytes are not needed after the attempt; a failed draft keeps
+          // names only. Cleared in place: this closure and the prepared copy
+          // share these objects, so a copy would leave the buffers reachable.
+          for (const item of draft.attachments ?? []) delete item.content;
           this.expire(id);
           if (result) await onSent?.(result);
         })();

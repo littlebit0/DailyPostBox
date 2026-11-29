@@ -171,6 +171,12 @@ ComposeDraft _draft(List<ComposeAttachment> files,
     );
 
 void main() {
+  test('picked files over the 25 MB total are refused before reading them', () {
+    const mb = 1024 * 1024;
+    expect(acceptWithinLimit([10 * mb, 20 * mb, 5 * mb], 0, 25 * mb), [true, false, true]);
+    expect(acceptWithinLimit([1 * mb], 25 * mb, 25 * mb), [false]);
+  });
+
   test('content type falls back to the file extension', () {
     expect(contentTypeForFilename('Report.PDF'), 'application/pdf');
     expect(contentTypeForFilename('photo.jpeg'), 'image/jpeg');

@@ -23,10 +23,13 @@ async function setup(fail = false) {
     updatedAt: now
   } as MailAccount);
   const sent: OutgoingMessageDraft[] = [];
+  const bodies: string[] = [];
   const sender = {
     send: async (_account: MailAccount, draft: OutgoingMessageDraft) => {
       if (fail) throw new Error("SMTP down");
       sent.push(draft);
+      // The queue drops the bytes once the attempt ends; read them at send time.
+      for (const item of draft.attachments ?? []) bodies.push(item.content?.toString() ?? "");
       return { accepted: [], rejected: [] };
     }
   };
@@ -40,11 +43,11 @@ async function setup(fail = false) {
       payload: { accountId: "account-1", to: ["a@example.com"], subject: "files", delaySeconds: 0, attachments }
     });
   const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
-  return { app, sent, send, settle };
+  return { app, sent, bodies, send, settle };
 }
 
 test("composer attachments are decoded and sent", async () => {
-  const { sent, send, settle } = await setup();
+  const { sent, bodies, send, settle } = await setup();
   const response = await send([
     { filename: "보고서.pdf", contentType: "application/pdf", data: Buffer.from("pdf bytes").toString("base64") }
   ]);
@@ -53,7 +56,9 @@ test("composer attachments are decoded and sent", async () => {
   const [file] = sent[0].attachments ?? [];
   assert.equal(file.filename, "보고서.pdf");
   assert.equal(file.size, 9);
-  assert.equal(file.content?.toString(), "pdf bytes");
+  assert.deepEqual(bodies, ["pdf bytes"]);
+  // Released after the attempt, so finished sends do not hold 25 MB each.
+  assert.equal(file.content, undefined);
 });
 
 test("attachments over 25 MB in total are refused before queueing", async () => {

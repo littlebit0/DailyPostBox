@@ -69,14 +69,34 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     final picked = await openFiles();
     if (picked.isEmpty) return;
     final added = <ComposeAttachment>[];
-    for (final file in picked) {
+    final tooLarge = <String>[];
+    // Sizes first: a file that cannot be sent is never read into memory.
+    final sizes = [for (final file in picked) await file.length()];
+    final accepted =
+        acceptWithinLimit(sizes, _attachedBytes, maxMailAttachmentBytes);
+    for (var i = 0; i < picked.length; i++) {
+      final file = picked[i];
+      if (!accepted[i]) {
+        tooLarge.add(file.name);
+        continue;
+      }
       added.add(ComposeAttachment(
         filename: file.name,
         contentType: file.mimeType ?? contentTypeForFilename(file.name),
         bytes: await file.readAsBytes(),
       ));
     }
-    if (mounted) setState(() => _files.addAll(added));
+    if (!mounted) return;
+    setState(() => _files.addAll(added));
+    if (tooLarge.isNotEmpty) {
+      final strings = ref.read(appStringsProvider);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(strings.filesNotAttached(
+          tooLarge,
+          formatAttachmentSize(maxMailAttachmentBytes),
+        )),
+      ));
+    }
   }
 
   int get _attachedBytes =>
@@ -550,4 +570,17 @@ String contentTypeForFilename(String filename) {
     'zip' => 'application/zip',
     _ => 'application/octet-stream',
   };
+}
+
+/// Which of [sizes] fit, in order, while the running total stays within
+/// [limit] given [used] bytes already attached.
+List<bool> acceptWithinLimit(List<int> sizes, int used, int limit) {
+  var total = used;
+  final accepted = <bool>[];
+  for (final size in sizes) {
+    final fits = total + size <= limit;
+    if (fits) total += size;
+    accepted.add(fits);
+  }
+  return accepted;
 }
