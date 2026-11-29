@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -117,12 +119,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       if (seen != null) _confirmedSeen = seen;
       if (flagged != null) _confirmedFlagged = flagged;
       // This newer change won; an older offline one must not replay over it.
-      await container.read(offlineQueueProvider.notifier).supersede(
+      // Not awaited: the queue's file write must not delay the refresh below.
+      unawaited(container.read(offlineQueueProvider.notifier).supersede(
             id,
             messageId,
             seen: seen != null,
             flagged: flagged != null,
-          );
+          ));
       container.invalidate(accountMessagesProvider(id));
       container.invalidate(
         messageProvider((
