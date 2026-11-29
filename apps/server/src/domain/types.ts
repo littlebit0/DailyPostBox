@@ -211,9 +211,14 @@ export interface OutgoingMessageDraft {
     contentType: string;
     content: Buffer;
   }>;
+  /**
+   * Files the user attached in the composer. `content` is dropped once the
+   * send settles, so a failed draft keeps only the names and sizes.
+   */
   attachments?: Array<{
     filename: string;
     contentType: string;
-    storageKey: string;
+    size: number;
+    content?: Buffer;
   }>;
 }

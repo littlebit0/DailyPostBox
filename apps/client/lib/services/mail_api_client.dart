@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -36,6 +37,8 @@ class ComposeDraft {
     this.inReplyTo,
     this.references = const [],
     this.forwardOf,
+    this.missingAttachments = const [],
+    this.attachments = const [],
   });
   final String accountId;
   final String to;
@@ -45,7 +48,55 @@ class ComposeDraft {
   final String? inReplyTo;
   final List<String> references;
   final ForwardOf? forwardOf;
+
+  /// Names of files a failed send carried; the server does not keep their
+  /// bytes, so the user has to attach them again.
+  final List<String> missingAttachments;
+
+  /// Files still held by this app for a retry.
+  final List<ComposeAttachment> attachments;
+
+  ComposeDraft withAttachments(List<ComposeAttachment> files) => ComposeDraft(
+        accountId: accountId,
+        to: to,
+        subject: subject,
+        body: body,
+        cc: cc,
+        inReplyTo: inReplyTo,
+        references: references,
+        forwardOf: forwardOf,
+        attachments: files,
+      );
 }
+
+/// A file picked in the composer, sent inline with the mail.
+class ComposeAttachment {
+  const ComposeAttachment({
+    required this.filename,
+    required this.contentType,
+    required this.bytes,
+  });
+
+  final String filename;
+  final String contentType;
+  final Uint8List bytes;
+
+  int get size => bytes.length;
+}
+
+/// Server-side cap for everything one mail carries (Gmail's 25 MB limit).
+const maxMailAttachmentBytes = 25 * 1024 * 1024;
+
+/// Attachment limits the providers document for normal (non-cloud) files.
+/// Gmail 25 MB: support.google.com/mail/answer/6584. Outlook 20 MB for
+/// internet accounts: support.microsoft.com/kb/2813269. Naver 10 MB and Daum
+/// 25 MB come from help pages quoted secondhand and may change.
+const providerAttachmentLimits = {
+  'gmail': 25 * 1024 * 1024,
+  'outlook': 20 * 1024 * 1024,
+  'naver': 10 * 1024 * 1024,
+  'daum': 25 * 1024 * 1024,
+};
 
 /// Original attachments to forward; the server fetches the bytes itself.
 class ForwardOf {
@@ -304,6 +355,22 @@ class MailApiClient {
     }
   }
 
+  /// Attachment bytes for an in-app preview; capped so a huge file is saved instead.
+  Future<Uint8List> fetchAttachmentBytes({
+    required String accountId,
+    required String messageId,
+    required String part,
+  }) async {
+    final response = await _dio.get<List<int>>(
+      '/accounts/$accountId/messages/$messageId/attachments/$part',
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+    );
+    return Uint8List.fromList(response.data ?? const []);
+  }
+
   Future<void> addAccount({
     required String providerId,
     required String emailAddress,
@@ -476,6 +543,7 @@ class MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    List<ComposeAttachment> attachments = const [],
   }) async {
     final elapsed = Stopwatch()..start();
     final response = await _dio.post(
@@ -496,7 +564,19 @@ class MailApiClient {
             'parts': [for (final a in forwardOf.attachments) a.part],
             if (forwardOf.includeOriginal) 'includeOriginal': true,
           },
+        if (attachments.isNotEmpty)
+          'attachments': [
+            for (final file in attachments)
+              {
+                'filename': file.filename,
+                'contentType': file.contentType,
+                'data': base64Encode(file.bytes),
+              },
+          ],
       },
+      options: attachments.isEmpty
+          ? null
+          : Options(sendTimeout: const Duration(minutes: 2)),
     );
     final data = response.data as Map<String, dynamic>;
     // remaining = sendAt - server now, so client clock skew does not matter. The whole
@@ -539,6 +619,12 @@ class MailApiClient {
               references: ((draft['references'] as List?) ?? const [])
                   .cast<String>(),
               forwardOf: _forwardOf(draft['forwardOf']),
+              missingAttachments: [
+                for (final item
+                    in (draft['attachments'] as List?) ?? const [])
+                  if (item is Map && item['filename'] is String)
+                    item['filename'] as String,
+              ],
             ),
     );
   }

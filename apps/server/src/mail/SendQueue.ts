@@ -119,6 +119,13 @@ export class SendQueue {
             this.release();
           }
           entry.settled = true;
+          // The bytes are not needed after the attempt; a failed draft keeps names only.
+          if (draft.attachments) {
+            entry.draft = {
+              ...draft,
+              attachments: draft.attachments.map(({ content: _content, ...rest }) => rest)
+            };
+          }
           this.expire(id);
           if (result) await onSent?.(result);
         })();
