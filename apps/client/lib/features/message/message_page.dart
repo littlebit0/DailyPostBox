@@ -597,7 +597,11 @@ Future<void> _unsubscribe(
     try {
       await ref
           .read(mailApiClientProvider)
-          .unsubscribeByMail(accountId: item.accountId!, messageId: item.id);
+          .unsubscribeByMail(
+            accountId: item.accountId!,
+            messageId: item.id,
+            mailbox: item.mailbox,
+          );
       messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeSent)));
       return;
     } catch (_) {

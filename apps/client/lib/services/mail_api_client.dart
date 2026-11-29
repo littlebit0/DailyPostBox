@@ -548,8 +548,12 @@ class MailApiClient {
   Future<void> unsubscribeByMail({
     required String accountId,
     required String messageId,
+    String? mailbox,
   }) async {
-    await _dio.post('/accounts/$accountId/messages/$messageId/unsubscribe');
+    await _dio.post(
+      '/accounts/$accountId/messages/$messageId/unsubscribe',
+      queryParameters: mailboxQuery(mailbox),
+    );
   }
 
   /// Queues the mail on the server; the receipt carries the id and the server's send deadline.
@@ -987,6 +991,7 @@ ForwardOf? _forwardOf(Object? value) {
         .map(MessageAttachment.fromJson)
         .toList(growable: false),
     includeOriginal: value['includeOriginal'] == true,
+    mailbox: value['mailbox'] as String?,
   );
 }
 

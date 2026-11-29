@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -122,7 +125,50 @@ Future<ProviderContainer> _open(
   return container;
 }
 
+class _JsonAdapter implements HttpClientAdapter {
+  _JsonAdapter(this.body);
+
+  final Object body;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async =>
+      ResponseBody.fromString(jsonEncode(body), 200, headers: {
+        Headers.contentTypeHeader: [Headers.jsonContentType],
+      });
+
+  @override
+  void close({bool force = false}) {}
+}
+
 void main() {
+  test('a failed forward from another folder keeps that folder for the retry',
+      () async {
+    final dio = Dio(BaseOptions(baseUrl: 'http://127.0.0.1:1'))
+      ..httpClientAdapter = _JsonAdapter({
+        'status': 'failed',
+        'draft': {
+          'accountId': 'a1',
+          'to': ['x@example.com'],
+          'subject': 'Fwd: hi',
+          'text': '',
+          'forwardOf': {
+            'messageId': '7',
+            'parts': [],
+            'includeOriginal': true,
+            'mailbox': 'Work',
+          },
+        },
+      });
+    final outcome =
+        await MailApiClient(baseUrl: 'http://127.0.0.1:1', dio: dio)
+            .fetchSendOutcome('s1');
+    expect(outcome.draft?.forwardOf?.mailbox, 'Work');
+  });
+
   test('folder and message locations keep the mailbox in the query', () {
     expect(
       folderLocation('a1', 'Work/2026'),

@@ -293,3 +293,71 @@ test("a failed reconcile drops nothing", async () => {
   await worker.reconcileMessages(account);
   assert.equal((await accounts.listInbox("demo-user")).length, 1);
 });
+
+test("backfill does not restore mail that reconcile dropped meanwhile", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = { ...mailAccount(), lastSyncedAt: now };
+  await accounts.addAccount(account);
+  await accounts.saveIncomingMessage(message("1"));
+  await accounts.saveIncomingMessage(message("2"));
+  const worker = syncWorker(accounts, {
+    fetchLatestBatches: async () => undefined,
+    fetchSummariesByUid: async (_a: MailAccount, _m: string, uids: number[]) => {
+      // Moved away in webmail while the backfill waited for the server.
+      await accounts.deleteMessage(account.id, "2");
+      return {
+        uidValidity: "1",
+        messages: uids.map((uid) => ({ ...message(String(uid)), messageId: `<m${uid}@x>` }))
+      };
+    }
+  });
+  await worker.syncAccount(account);
+  await worker.backfillSettled(account.id);
+  const stored = await accounts.listInbox("demo-user");
+  assert.deepEqual(stored.map((item) => item.providerMessageId), ["1"]);
+  assert.equal(stored[0].messageId, "<m1@x>");
+  await worker.stop();
+});
+
+test("giving a folder a new role drops its old one", async () => {
+  const { app, accounts } = await setup(naverMailboxes);
+  await app.inject({
+    method: "PUT",
+    url: "/accounts/account-1/mailbox-roles",
+    payload: { role: "trash", mailbox: "Work" }
+  });
+  const archive = await app.inject({
+    method: "PUT",
+    url: "/accounts/account-1/mailbox-roles",
+    payload: { role: "archive", mailbox: "Work" }
+  });
+  assert.deepEqual((await accounts.getAccount("account-1"))?.mailboxRoles, { archive: "Work" });
+  const roles = archive.json() as MailboxInfo[];
+  assert.equal(roles.find((item) => item.path === "Work")?.role, "archive");
+  assert.equal(roles.find((item) => item.path === "Trash")?.role, "trash");
+});
+
+test("mailto unsubscribe uses the message of the opened folder", async () => {
+  const sent: string[][] = [];
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(mailAccount());
+  await accounts.saveIncomingMessage(message("7", "INBOX", {
+    unsubscribe: { mailto: { address: "inbox-list@example.com" } }
+  }));
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    sender: { send: async (_account: MailAccount, draft: { to: string[] }) => { sent.push(draft.to); } },
+    fetchMessageSummary: async (_account: MailAccount, id: string, mailbox: string) =>
+      mailbox === "Work" && id === "7"
+        ? message("7", "Work", { unsubscribe: { mailto: { address: "work-list@example.com" } } })
+        : null
+  } as never);
+  const response = await app.inject({
+    method: "POST",
+    url: "/accounts/account-1/messages/7/unsubscribe?mailbox=Work"
+  });
+  assert.equal(response.statusCode, 202);
+  assert.deepEqual(sent, [["work-list@example.com"]]);
+});

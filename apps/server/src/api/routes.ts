@@ -562,6 +562,10 @@ export async function registerRoutes(
       return reply.code(400).send({ error: "Mailboxes need an IMAP account." });
     }
     const roles = { ...account.mailboxRoles };
+    // A folder has one role; drop any other role already pointing at it.
+    for (const role of mailboxRoleNames) {
+      if (body.mailbox !== null && roles[role] === body.mailbox) delete roles[role];
+    }
     if (body.mailbox === null) {
       delete roles[body.role];
     } else {
@@ -991,10 +995,9 @@ export async function registerRoutes(
         return reply.code(404).send({ error: "Account not found" });
       }
 
-      const message = (await deps.accounts.listInbox(demoUserId)).find(
-        (item) => item.accountId === params.accountId &&
-          item.providerMessageId === params.messageId
-      );
+      const { mailbox } = mailboxQuery.parse(request.query);
+      // Mailbox-aware: the same UID in INBOX is another message with another list.
+      const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
       if (!message) {
         return reply.code(404).send({ error: "Message not found" });
       }

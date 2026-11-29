@@ -507,8 +507,17 @@ export class MailSyncWorker {
         if (!active()) return;
         // A sync that saw a new UIDVALIDITY meanwhile dropped this mail; saving would restore it.
         if (tracked && account.uidValidity !== expectedUidValidity) return;
+        // Reconcile or a move may have dropped mail since the snapshot; saving would restore it.
+        const stillStored = new Set(
+          (await this.accounts.listInbox(account.userId))
+            .filter((item) => item.accountId === account.id && item.mailbox === mailbox)
+            .map((item) => item.providerMessageId)
+        );
+        if (!active()) return;
         // Concurrent saves share one coalesced file write instead of one per message.
-        entry.saving = Promise.all(batch.map((message) => {
+        entry.saving = Promise.all(batch.filter(
+          (message) => stillStored.has(message.providerMessageId)
+        ).map((message) => {
           const found = fetched.get(message.providerMessageId);
           return this.accounts.saveIncomingMessage({
             ...message,
