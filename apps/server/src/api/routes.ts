@@ -40,7 +40,8 @@ import {
 import {
   SearchQueryError,
   parseSearchQuery,
-  toImapSearch
+  toImapSearch,
+  isBadCharsetError
 } from "../mail/searchQuery.js";
 
 const sendSchema = z.object({
@@ -483,7 +484,7 @@ export async function registerRoutes(
 
     let query: SearchObject;
     try {
-      query = toImapSearch(parseSearchQuery(q));
+      query = toImapSearch(parseSearchQuery(q), { gmail: account.providerId === "gmail" });
     } catch (error) {
       if (error instanceof SearchQueryError) {
         return reply.code(400).send({ error: error.message });
@@ -491,7 +492,18 @@ export async function registerRoutes(
       throw error;
     }
 
-    const messages = await deps.searchMessages(account, query);
+    let messages: IncomingMessageSummary[];
+    try {
+      messages = await deps.searchMessages(account, query);
+    } catch (error) {
+      if (isBadCharsetError(error)) {
+        return reply.code(400).send({
+          error: "This mail server cannot search non-English text.",
+          code: "bad_charset"
+        });
+      }
+      throw error;
+    }
     return messages
       .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
       .map((message) => ({

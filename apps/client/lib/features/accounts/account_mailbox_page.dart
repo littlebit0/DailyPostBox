@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -133,9 +134,16 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     showHelp: _showHelp,
   );
 
+  // Recent searches show while the empty search field has focus.
+  void _onSearchFieldChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    _searchFocus.addListener(_onSearchFieldChanged);
+    _searchController.addListener(_onSearchFieldChanged);
     _configureRefreshTimer();
     // The menu bar sits above this widget; update it after the frame so an
     // ancestor is never marked dirty during build or tree finalization.
@@ -176,13 +184,96 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
 
   void _runSearch(String value) {
     final query = value.trim();
+    if (query.isNotEmpty) ref.read(recentSearchesProvider.notifier).add(query);
     setState(() {
+      // FutureBuilder subscribes on the next build; a fast failure (e.g. a
+      // rejected query) must not surface as an unhandled error before that.
       _search = query.isEmpty
           ? null
-          : ref
+          : (ref
               .read(mailApiClientProvider)
-              .searchAccountMessages(widget.account.id, query);
+              .searchAccountMessages(widget.account.id, query)
+            ..ignore());
     });
+  }
+
+  void _showSearchHelp() {
+    final strings = ref.read(appStringsProvider);
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(strings.searchOperatorsTitle),
+        content: SingleChildScrollView(
+          child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (operator, label) in strings.searchOperators)
+              ListTile(
+                dense: true,
+                title: Text(
+                  operator,
+                  style: const TextStyle(fontFamily: 'monospace'),
+                ),
+                subtitle: Text(label),
+              ),
+          ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(strings.close),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _searchError(Object? error, AppStrings strings) {
+    if (error is DioException && error.response?.statusCode == 400) {
+      final data = error.response?.data;
+      return data is Map && data['code'] == 'bad_charset'
+          ? strings.searchBadCharset
+          : strings.searchInvalidQuery;
+    }
+    return strings.searchFailedTitle;
+  }
+
+  Widget _recentSearchChips(AppStrings strings) {
+    final recent = ref.watch(recentSearchesProvider);
+    if (recent.isEmpty ||
+        !_searchFocus.hasFocus ||
+        _searchController.text.isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+    // Inside the field's tap region, so tapping a chip does not unfocus the
+    // field (and hide the chips) before the tap lands.
+    return TextFieldTapRegion(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(strings.recentSearches),
+            for (final query in recent)
+              ActionChip(
+                label: Text(query),
+                onPressed: () {
+                  _searchController.text = query;
+                  _runSearch(query);
+                },
+              ),
+            TextButton(
+              onPressed: () =>
+                  ref.read(recentSearchesProvider.notifier).clear(),
+              child: Text(strings.clearRecentSearches),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _clearSearch() {
@@ -470,7 +561,11 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               prefixIcon: const Icon(Icons.search),
               hintText: strings.searchHint,
               suffixIcon: _search == null
-                  ? null
+                  ? IconButton(
+                      tooltip: strings.searchOperatorsTitle,
+                      onPressed: _showSearchHelp,
+                      icon: const Icon(Icons.help_outline),
+                    )
                   : IconButton(
                       tooltip: strings.clearSearch,
                       onPressed: _clearSearch,
@@ -479,6 +574,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
             ),
           ),
         ),
+        _recentSearchChips(strings),
         Wrap(
           spacing: 8,
           children: [
@@ -509,7 +605,15 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
                       return const Center(child: CircularProgressIndicator());
                     }
                     if (snapshot.hasError) {
-                      return Center(child: Text(strings.searchFailedTitle));
+                      return Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            _searchError(snapshot.error, strings),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      );
                     }
                     final results = filterByCategory(snapshot.data!, _category);
                     if (results.isEmpty) {
