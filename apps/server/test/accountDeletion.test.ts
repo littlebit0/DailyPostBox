@@ -192,3 +192,27 @@ test("stored-data counts what the server keeps; DELETE leaves none of it", async
   assert.deepEqual(sends, ["b"]);
   snoozes.stop();
 });
+
+test("deleting an account cancels its sends still waiting for a send slot", async () => {
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => (release = resolve));
+  const sends: string[] = [];
+  const queue = new SendQueue({
+    send: async (from: MailAccount) => {
+      sends.push(from.id);
+      if (from.id === "b") await blocked;
+      return { messageId: "<m>", accepted: [] };
+    }
+  } as never, () => undefined, 60_000, { maxConcurrentSends: 1 });
+  const draft = { to: ["x@example.test"], subject: "s", text: "t" } as never;
+  queue.enqueue(account("b"), draft, 0);
+  queue.enqueue(account("a"), draft, 0);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // b holds the only slot; a waits for it with status "sending".
+  queue.removeAccount("a");
+  assert.equal(queue.countAccount("a"), 0);
+  release();
+  await queue.flush();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(sends, ["b"]);
+});

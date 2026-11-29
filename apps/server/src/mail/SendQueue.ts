@@ -42,6 +42,8 @@ interface Entry {
   error?: string;
   timer?: NodeJS.Timeout;
   sending?: Promise<void>;
+  /** Talking to SMTP now (a slot was acquired); before that it can still be cancelled. */
+  inFlight?: boolean;
   run: () => Promise<void>;
 }
 
@@ -107,6 +109,12 @@ export class SendQueue {
         entry.status = "sending";
         entry.sending = (async () => {
           await this.acquire();
+          // Its account was deleted while it waited for a slot.
+          if (entry.status === "cancelled") {
+            this.release();
+            return;
+          }
+          entry.inFlight = true;
           let result: SendResult | undefined;
           try {
             result = await this.sender.send(account, prepare ? await prepare(draft) : draft);
@@ -166,13 +174,14 @@ export class SendQueue {
 
   /**
    * Drops an account's queued mail when the account is deleted: waiting sends
-   * are cancelled, and settled ones lose their kept draft. A send already
-   * talking to SMTP cannot be stopped; its entry expires as usual.
+   * are cancelled (also ones queued for a send slot), and settled ones lose
+   * their kept draft. A send already talking to SMTP cannot be stopped; its
+   * entry expires as usual.
    */
   removeAccount(accountId: string): void {
     for (const [id, entry] of this.entries) {
       if (entry.accountId !== accountId) continue;
-      if (entry.status === "sending") continue;
+      if (entry.inFlight && !entry.settled) continue;
       clearTimeout(entry.timer);
       entry.status = "cancelled";
       entry.settled = true;
