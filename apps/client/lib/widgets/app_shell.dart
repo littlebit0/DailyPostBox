@@ -9,14 +9,15 @@ import '../features/message/failed_sends.dart';
 import '../features/message/pending_sends.dart';
 import '../services/mail_cache.dart';
 
-/// Moves focus into [scope]: its last focused item, or its first one.
-void focusRegion(FocusScopeNode scope) {
-  if (scope.focusedChild != null) {
-    scope.focusedChild!.requestFocus();
-    return;
-  }
-  scope.requestFocus();
-  scope.nextFocus();
+/// Moves focus to the first item of a region (sidebar or page). Does
+/// nothing when the region is not on screen (a closed drawer).
+void focusRegion(FocusNode region) {
+  if (region.context == null) return;
+  if (region.hasFocus) return; // already in it: keep the user's place
+  region.descendants
+      .where((node) => node.canRequestFocus && !node.skipTraversal)
+      .firstOrNull
+      ?.requestFocus();
 }
 
 class AppShell extends ConsumerStatefulWidget {
@@ -48,10 +49,11 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   // Focus regions for keyboard users: Ctrl/Cmd+1 jumps to the sidebar,
-  // Ctrl/Cmd+2 to the page. Own nodes per shell: two shells exist during a
-  // page transition, and a node can only be attached once.
-  final _sidebarScope = FocusScopeNode(debugLabel: 'sidebar');
-  final _contentScope = FocusScopeNode(debugLabel: 'content');
+  // Ctrl/Cmd+2 to the page. Groups, not scopes: Tab still reaches the
+  // banners and the floating button outside them. Own nodes per shell: two
+  // shells exist during a page transition, and a node is attached once.
+  final _sidebarScope = FocusNode(debugLabel: 'sidebar', skipTraversal: true);
+  final _contentScope = FocusNode(debugLabel: 'content', skipTraversal: true);
 
   @override
   void dispose() {
@@ -117,10 +119,10 @@ class _AppShellState extends ConsumerState<AppShell> {
 
     final sidebarScope = _sidebarScope;
     final contentScope = _contentScope;
-    // Tab stays inside a region in reading order; the shortcuts below move
-    // between regions.
-    final navigation = FocusScope(
-      node: sidebarScope,
+    // Tab goes through a region in reading order, then on to the next one;
+    // the shortcuts below jump between regions.
+    final navigation = Focus(
+      focusNode: sidebarScope,
       child: FocusTraversalGroup(
         child: Semantics(
           container: true,
@@ -143,8 +145,8 @@ class _AppShellState extends ConsumerState<AppShell> {
               OfflineBanner(cachePaths: cachePaths),
             ],
           );
-    final content = FocusScope(
-      node: contentScope,
+    final content = Focus(
+      focusNode: contentScope,
       child: FocusTraversalGroup(child: page),
     );
 

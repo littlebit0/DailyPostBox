@@ -22,9 +22,12 @@ const _account = MailAccountSummary(
   lastSyncedAtLabel: 'now',
 );
 
-Future<ProviderContainer> _app(WidgetTester tester, String location) async {
-  await tester.binding.setSurfaceSize(const Size(1200, 800));
-  addTearDown(() => tester.binding.setSurfaceSize(null));
+Future<ProviderContainer> _app(WidgetTester tester, String location,
+    {Size size = const Size(1200, 800)}) async {
+  // The view, not the surface: MediaQuery follows it.
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -80,6 +83,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(_focusIn('content'), isTrue);
     expect(sidebar, findsWidgets);
+  });
+
+  testWidgets('Tab leaves the regions for the floating button', (tester) async {
+    await _app(tester, '/accounts/account-1/mail');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit2);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    var outside = false;
+    for (var i = 0; i < 40 && !outside; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      outside = !_focusIn('content') && !_focusIn('sidebar');
+    }
+    expect(outside, isTrue);
+  });
+
+  testWidgets('Ctrl+1 with the drawer closed does nothing', (tester) async {
+    await _app(tester, '/accounts/account-1/mail', size: const Size(700, 800));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(_focusIn('sidebar'), isFalse);
   });
 
   testWidgets('Esc on a message goes back to the mailbox', (tester) async {
