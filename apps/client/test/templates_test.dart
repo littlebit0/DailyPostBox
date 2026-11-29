@@ -130,4 +130,49 @@ void main() {
     expect(_body(tester), contains('-- \nKim'));
     expect(find.byType(ComposePage), findsOneWidget);
   });
+
+  test('templates from a recovered reply drop its signature and quote', () {
+    const recovered = 'Thanks!\n\n-- \nKim\n\nOn Mon, Boss wrote:\n> plan?';
+    expect(
+      templateTextOf(recovered, quote: '', signature: 'Kim', recovered: true),
+      'Thanks!',
+    );
+    const forward = 'FYI\n\n---------- Forwarded message ----------\nFrom: a';
+    expect(
+      templateTextOf(forward, quote: '', signature: '', recovered: true),
+      'FYI',
+    );
+  });
+
+  testWidgets('a recovered reply keeps the reply signature rule', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1400, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final account = _account(forNew: false, forReplies: true);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          accountsProvider.overrideWith((ref) async => [account]),
+          providersProvider.overrideWith((ref) async => const []),
+          composeAccountsProvider.overrideWith((ref) async => [account]),
+          accountMessagesProvider.overrideWith((ref, id) async => const []),
+        ],
+        child: const DailyPostBoxApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
+    container.read(appRouterProvider).push(
+          '/compose/recover',
+          extra: const ComposeDraft(
+            accountId: 'account-1',
+            to: 'boss@example.com',
+            subject: 'Re: plan',
+            body: 'Thanks!\n\n-- \nKim',
+            inReplyTo: '<ask@x>',
+          ),
+        );
+    await tester.pumpAndSettle();
+    // The recovered signature is adopted as the managed one, not duplicated.
+    expect(RegExp('-- \nKim').allMatches(_body(tester)).length, 1);
+  });
 }

@@ -282,11 +282,18 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     );
   }
 
+  // A recovered failed reply/forward has no `reply`, but its draft keeps the
+  // thread or forward fields.
+  bool get _isReplyOrForward =>
+      widget.reply != null ||
+      widget.initialDraft?.inReplyTo != null ||
+      widget.initialDraft?.forwardOf != null;
+
   // Replies and forwards follow the account's "replies" choice.
   String _signatureOf(List<MailAccountSummary> items, String? accountId) {
     final account = items.where((a) => a.id == accountId).firstOrNull;
     if (account == null) return '';
-    final wanted = widget.reply != null
+    final wanted = _isReplyOrForward
         ? account.signatureForReplies
         : account.signatureForNew;
     return wanted ? account.signature : '';
@@ -312,15 +319,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   Future<void> _saveAsTemplate() async {
     final strings = ref.read(appStringsProvider);
     final messenger = ScaffoldMessenger.of(context);
-    var body = _bodyController.text;
-    final quote = widget.initialDraft == null ? widget.reply?.body ?? '' : '';
-    if (quote.isNotEmpty && body.endsWith(quote)) {
-      body = body.substring(0, body.length - quote.length);
-    }
-    final block = _signatureSeparator + _signature;
-    if (_signature.isNotEmpty && body.endsWith(block)) {
-      body = body.substring(0, body.length - block.length);
-    }
+    final body = templateTextOf(
+      _bodyController.text,
+      quote: widget.initialDraft == null ? widget.reply?.body ?? '' : '',
+      signature: _signature,
+      recovered: widget.initialDraft != null,
+    );
     final name = TextEditingController(text: _subjectController.text.trim());
     final confirmed = await showDialog<bool>(
       context: context,
@@ -349,7 +353,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     await ref.read(templatesProvider.notifier).save(MailTemplate(
           name: label,
           subject: _subjectController.text,
-          body: body.trimRight(),
+          body: body,
         ));
     messenger.showSnackBar(SnackBar(content: Text(strings.templateSaved(label))));
   }
@@ -525,4 +529,33 @@ Future<SendOutcome?> awaitSendOutcome(
     delay = delay * 2 > maxInterval ? maxInterval : delay * 2;
   }
   return null;
+}
+
+/// What a template keeps from a draft: the user's own text, without the
+/// managed signature block or a reply/forward quote. A recovered draft has
+/// lost the quote boundary, so everything from its signature (which sits
+/// above the quote) or from the first quoted/forwarded block is cut.
+String templateTextOf(
+  String body, {
+  required String quote,
+  required String signature,
+  required bool recovered,
+}) {
+  var text = body;
+  if (quote.isNotEmpty && text.endsWith(quote)) {
+    text = text.substring(0, text.length - quote.length);
+  }
+  final block = _signatureSeparator + signature;
+  if (signature.isNotEmpty && text.endsWith(block)) {
+    text = text.substring(0, text.length - block.length);
+  }
+  if (recovered) {
+    final cuts = [
+      text.indexOf(_signatureSeparator),
+      text.indexOf(RegExp(r'^---------- ', multiLine: true)),
+      text.indexOf(RegExp(r'^> ', multiLine: true)),
+    ].where((index) => index >= 0);
+    if (cuts.isNotEmpty) text = text.substring(0, cuts.reduce((a, b) => a < b ? a : b));
+  }
+  return text.trimRight();
 }
