@@ -30,6 +30,11 @@ void main() {
         linkTextMismatch(
             'paypal.\u200Bcom', Uri.parse('https://evil.example/login')),
         isTrue);
+    // A huge label is checked quickly (only its start).
+    final watch = Stopwatch()..start();
+    expect(linkTextMismatch('a' * 200000, Uri.parse('https://evil.example')),
+        isFalse);
+    expect(watch.elapsedMilliseconds, lessThan(200));
     // Plain words are not addresses.
     expect(linkTextMismatch('여기를 누르세요', Uri.parse('https://evil.example')),
         isFalse);

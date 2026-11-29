@@ -7,6 +7,8 @@ import 'linked_message_body.dart' show MessageLinkLauncher;
 final _domainLike =
     RegExp(r'(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})', caseSensitive: false);
 
+const _maxLabelChars = 512;
+
 String _bare(String host) =>
     host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
 
@@ -15,8 +17,13 @@ String _bare(String host) =>
 bool linkTextMismatch(String label, Uri uri) {
   // Invisible characters (zero-width, soft hyphen) would split the shown
   // domain and hide the mismatch.
+  // Only the start of the text is checked: the domain regex rescans from
+  // every position, so a huge label would freeze the UI thread.
+  final head = label.length > _maxLabelChars
+      ? label.substring(0, _maxLabelChars)
+      : label;
   final shownText =
-      label.replaceAll(RegExp('[\u00AD\u200B-\u200D\u2060\uFEFF]'), '');
+      head.replaceAll(RegExp('[\u00AD\u200B-\u200D\u2060\uFEFF]'), '');
   final match = _domainLike.firstMatch(shownText.trim());
   if (match == null || uri.host.isEmpty) return false;
   final shown = _bare(match.group(1)!);
