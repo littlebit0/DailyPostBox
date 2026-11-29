@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
+import '../../services/offline_queue.dart';
 import '../../widgets/app_shell.dart';
 import 'failed_sends.dart';
 import 'pending_sends.dart';
@@ -340,6 +341,27 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         },
       );
     } catch (error) {
+      // Offline: keep it in the outbox and send it once the server is back
+      // (forwards need the server to fetch the original, so they wait here).
+      if (isMailApiConnectionError(error) && (_forwardOf?.isEmpty ?? true)) {
+        await container.read(offlineQueueProvider.notifier).queueMail(ComposeDraft(
+              accountId: accountId,
+              to: to.join(', '),
+              cc: _ccController.text,
+              subject: _subjectController.text,
+              body: _bodyController.text,
+              inReplyTo: inReplyTo,
+              references: references,
+            ));
+        report(strings.outboxQueued);
+        if (!mounted) return;
+        if (context.canPop()) {
+          context.pop();
+        } else {
+          context.go('/accounts/$accountId/mail');
+        }
+        return;
+      }
       // The draft stays on screen so the user can fix it and retry.
       if (mounted) setState(() => _sending = false);
       report(strings.sendFailed(friendlyError(error, strings)));

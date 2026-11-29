@@ -354,6 +354,19 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get outboxQueued => _ko
+      ? '서버에 연결할 수 없어 보낼 편지함에 넣었습니다. 연결되면 보냅니다.'
+      : 'Offline: saved to the outbox. It sends when the server is back.';
+  String outboxCount(int count) => _ko ? '보낼 편지함 $count통' : '$count in outbox';
+  String get outboxTitle => _ko ? '보낼 편지함' : 'Outbox';
+  String get outboxWaiting => _ko ? '연결되면 보냅니다' : 'Sends when online';
+  String outboxRefused(String error) => _ko ? '서버가 거절함: $error' : 'Refused: $error';
+  String get outboxRetryNow => _ko ? '지금 다시 시도' : 'Try now';
+  String get outboxRewrite => _ko ? '다시 쓰기' : 'Rewrite';
+  String get outboxDelete => _ko ? '삭제' : 'Delete';
+  String get flagQueuedOffline => _ko
+      ? '오프라인이라 연결되면 메일 서버에 반영합니다'
+      : 'Offline: the change applies when the server is back';
   String get cancel => _ko ? '취소' : 'Cancel';
   String get statusIdle => _ko ? '대기' : 'Idle';
   String get statusValidating => _ko ? '검증 중' : 'Validating';

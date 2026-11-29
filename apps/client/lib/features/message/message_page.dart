@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/i18n/language_controller.dart';
 import '../../services/browser_launcher.dart';
 import '../../services/mail_api_client.dart';
+import '../../services/offline_queue.dart';
 import '../accounts/account_providers.dart';
 import '../../widgets/app_shell.dart';
 import 'attachment_list.dart';
@@ -123,7 +124,21 @@ class _MessagePageState extends ConsumerState<MessagePage> {
           remoteImages: _showRemoteImages,
         )),
       );
-    } catch (_) {
+    } catch (error) {
+      // Offline: the change waits in the queue and the screen keeps it.
+      if (isMailApiConnectionError(error)) {
+        await container.read(offlineQueueProvider.notifier).queueFlags(PendingFlagChange(
+              accountId: id,
+              messageId: messageId,
+              seen: seen,
+              flagged: flagged,
+            ));
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(ref.read(appStringsProvider).flagQueuedOffline)),
+        );
+        return;
+      }
       if (!mounted) return;
       setState(() {
         if (seen != null && seenVersion == _seenVersion) _seen = _confirmedSeen;

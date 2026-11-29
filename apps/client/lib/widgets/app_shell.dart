@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../core/i18n/language_controller.dart';
 import '../features/accounts/account_providers.dart';
 import '../features/message/failed_sends.dart';
+import '../features/message/outbox.dart';
 import '../features/message/pending_sends.dart';
 import '../services/mail_cache.dart';
 
@@ -112,6 +113,7 @@ class AppShell extends ConsumerWidget {
       body: Column(
         children: [
           const PendingSendsBanner(),
+          const OutboxBanner(),
           const FailedSendsBanner(),
           Expanded(
             child: compact
