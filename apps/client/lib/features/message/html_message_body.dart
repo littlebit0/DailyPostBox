@@ -363,13 +363,19 @@ class _Renderer {
     if (anchorBg != null) style = style.copyWith(backgroundColor: anchorBg);
     final uri = _safeLink(a.attributes['href']);
     if (uri == null) return (style, null);
-    // Image alt text is shown when the image is blocked or fails to load,
-    // so it counts as link text too.
-    final label = [
-      a.text,
-      for (final image in a.querySelectorAll('img')) image.attributes['alt'] ?? '',
-    ].join(' ');
-    final recognizer = TapGestureRecognizer()..onTap = () => onLink(uri, label);
+    // What the link shows, in display order: image alt text appears where
+    // the image is when it is blocked or fails to load.
+    final label = StringBuffer();
+    void collect(dom.Node node) {
+      if (node is dom.Text) {
+        label.write(node.text);
+      } else if (node is dom.Element) {
+        if (node.localName == 'img') label.write(node.attributes['alt'] ?? '');
+        node.nodes.forEach(collect);
+      }
+    }
+    a.nodes.forEach(collect);
+    final recognizer = TapGestureRecognizer()..onTap = () => onLink(uri, label.toString());
     recognizers.add(recognizer);
     return (
       style.copyWith(

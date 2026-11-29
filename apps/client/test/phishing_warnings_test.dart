@@ -78,7 +78,7 @@ void main() {
       home: Scaffold(
         body: HtmlMessageBody(
           html:
-              '<p><a href="https://evil.example/login"><img src="https://images.example/x.png" alt="paypal.com"></a></p>',
+              '<p><a href="https://evil.example/login"><img src="https://images.example/x.png" alt="paypal."><b>com</b></a></p>',
           linkLauncher: (uri) async {
             opened.add(uri);
             return true;
@@ -87,7 +87,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    final link = find.textContaining('paypal.com', findRichText: true);
+    final link = find.textContaining('paypal.', findRichText: true);
     expect(link, findsWidgets);
     await tester.tapAt(tester.getTopLeft(link.first) + const Offset(10, 8));
     await tester.pumpAndSettle();

@@ -27,3 +27,11 @@ test("only earlier mail from the address makes a sender known", () => {
   assert.equal(hasEarlierMail(second, [mail("other@example.com", 1000), second]), false);
   assert.equal(hasEarlierMail(second, [{ ...first, accountId: "a2" }, second]), false);
 });
+
+test("a backdated Date header does not make a later mail count as earlier", () => {
+  const first = { accountId: "a1", from: "help@naver-security.example", receivedAt: new Date(2000), arrivedAt: new Date(2000) };
+  // Arrived later, but claims an older Date.
+  const later = { accountId: "a1", from: "help@naver-security.example", receivedAt: new Date(1000), arrivedAt: new Date(3000) };
+  assert.equal(hasEarlierMail(first, [first, later]), false);
+  assert.equal(hasEarlierMail(later, [first, later]), true);
+});

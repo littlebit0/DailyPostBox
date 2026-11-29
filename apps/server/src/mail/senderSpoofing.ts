@@ -58,7 +58,11 @@ export function spoofWarnings(
   return warnings;
 }
 
-type StoredMail = { accountId: string; from: string; receivedAt: Date };
+// arrivedAt is when the mail server stored it; receivedAt is the sender-set
+// Date header, which a sender can backdate.
+type StoredMail = { accountId: string; from: string; receivedAt: Date; arrivedAt?: Date };
+
+const arrival = (mail: StoredMail) => (mail.arrivedAt ?? mail.receivedAt).getTime();
 
 /**
  * Mail from the same address received before this one. Only earlier mail
@@ -72,7 +76,7 @@ export function hasEarlierMail(message: StoredMail, stored: StoredMail[]): boole
   return stored.some(
     (item) =>
       item.accountId === message.accountId &&
-      item.receivedAt.getTime() < message.receivedAt.getTime() &&
+      arrival(item) < arrival(message) &&
       addressOf(item.from) === address
   );
 }
