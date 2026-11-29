@@ -806,6 +806,9 @@ export async function registerRoutes(
     }
 
     let queued: { id: string; sendAt: Date };
+    // Only the logger outlives this handler: capturing `request` would keep its
+    // body (base64 attachments) alive as long as the queue keeps the entry.
+    const log = request.log;
     try {
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
         try {
@@ -813,7 +816,7 @@ export async function registerRoutes(
         } catch (error) {
           // The mail already went out; a failed contact save must not invite a resend.
           // Log only the error code, never addresses or message content.
-          request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
+          log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
         }
       }, prepare);
     } catch (error) {
