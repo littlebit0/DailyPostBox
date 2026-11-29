@@ -252,10 +252,16 @@ class OfflineQueue extends Notifier<OfflineState> {
     if (id == _sendingId) return false;
     final item = state.outbox.where((entry) => entry.id == id).firstOrNull;
     if (item != null && item.receiptId != null && item.error == null) return false;
-    final before = state.outbox;
+    final index = state.outbox.indexWhere((entry) => entry.id == id);
+    final removed = index < 0 ? null : state.outbox[index];
     if (!await _drop(id)) {
-      // Still on disk: it would come back and be sent after a restart.
-      state = (outbox: before, flags: state.flags);
+      // Still on disk: it would come back and be sent after a restart. Put
+      // back only that item; other changes made meanwhile stay.
+      if (removed != null && !state.outbox.any((entry) => entry.id == id)) {
+        final outbox = [...state.outbox];
+        outbox.insert(index.clamp(0, outbox.length), removed);
+        state = (outbox: outbox, flags: state.flags);
+      }
       throw const OutboxSaveError();
     }
     return true;
@@ -321,9 +327,14 @@ class OfflineQueue extends Notifier<OfflineState> {
 
   Future<void> _flush(MailApiClient client) async {
     await ensureLoaded();
+    // Messages whose change hit a server error this round: their later
+    // changes wait too, so they replay in order next time.
+    final held = <String>{};
     for (final change in [...state.flags]) {
       // Superseded meanwhile by a newer direct change.
       if (!state.flags.contains(change)) continue;
+      final key = '${change.accountId}/${change.messageId}';
+      if (held.contains(key)) continue;
       try {
         await client.setMessageFlags(
           accountId: change.accountId,
@@ -332,7 +343,13 @@ class OfflineQueue extends Notifier<OfflineState> {
           flagged: change.flagged,
         );
       } catch (error) {
-        if (_transient(error)) return;
+        // Unreachable: everything waits. A server or IMAP error only holds
+        // this change; other messages and the outbox still go ahead.
+        if (isMailApiConnectionError(error)) return;
+        if (_transient(error)) {
+          held.add(key);
+          continue;
+        }
         // The message is gone or the change was refused: nothing to apply.
       }
       state = (outbox: state.outbox, flags: [...state.flags]..remove(change));

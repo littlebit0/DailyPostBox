@@ -404,4 +404,42 @@ void main() {
     await expectLater(queue.removeMail(item.id), throwsA(isA<OutboxSaveError>()));
     expect(container.read(offlineQueueProvider).outbox.single.id, item.id);
   });
+
+  test('a flag change failing upstream does not hold back outgoing mail', () async {
+    final container = containerWith(File('${dir.path}/upstream.json'));
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    await queue.queueFlags(
+        const PendingFlagChange(accountId: 'a1', messageId: '9', seen: true));
+    await queue.queueMail(_draft);
+    final api = _Api()
+      ..online = true
+      ..flagStatus = 500;
+    await queue.flush(api);
+    expect(api.sent, ['Hi']);
+    expect(container.read(offlineQueueProvider).flags.length, 1);
+  });
+
+  test('a failed removal puts back only that mail, keeping mail queued meanwhile',
+      () async {
+    final file = File('${dir.path}/partial.json');
+    var calls = 0;
+    // 1: load, 2: first queueMail, 3: the removal (fails), 4: second queueMail.
+    final container = ProviderContainer(overrides: [
+      offlineQueueProvider.overrideWith(() => OfflineQueue(() async {
+            calls++;
+            if (calls == 3) throw const FileSystemException('disk full');
+            return file;
+          })),
+    ]);
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    final first = await queue.queueMail(_draft);
+    final removal = queue.removeMail(first.id);
+    final second = queue.queueMail(_draft);
+    await expectLater(removal, throwsA(isA<OutboxSaveError>()));
+    final kept = await second;
+    expect(container.read(offlineQueueProvider).outbox.map((item) => item.id),
+        unorderedEquals([first.id, kept.id]));
+  });
 }
