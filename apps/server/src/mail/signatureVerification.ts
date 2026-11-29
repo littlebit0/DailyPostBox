@@ -38,7 +38,9 @@ function param(value: string | undefined, name: string): string | undefined {
  * The two parts of a top-level multipart/signed message (RFC 1847): the
  * signed part exactly as sent, and the signature part.
  */
-export function splitSignedMessage(raw: Buffer): { headers: Map<string, string>; signed: Buffer; signature: MimePart } | null {
+export function splitSignedMessage(
+  raw: Buffer
+): { headers: Map<string, string>; signed: Buffer; signature: MimePart; partCount: number } | null {
   const top = splitPart(raw);
   const type = top.headers.get("content-type");
   if (!/^multipart\/signed/i.test(type ?? "")) return null;
@@ -59,7 +61,7 @@ export function splitSignedMessage(raw: Buffer): { headers: Map<string, string>;
     index = next + 1;
   }
   if (parts.length < 2) return null;
-  return { headers: top.headers, signed: parts[0], signature: splitPart(parts[1]) };
+  return { headers: top.headers, signed: parts[0], signature: splitPart(parts[1]), partCount: parts.length };
 }
 
 function decodeBody(part: MimePart): Buffer {
@@ -88,6 +90,9 @@ export async function verifySignedMessage(
   if (!split) return null;
   const protocol = param(split.headers.get("content-type"), "protocol")?.toLowerCase();
   const sender = addressOf(from);
+  // RFC 1847: exactly the signed part and the signature. An extra part would
+  // be displayed as signed without being covered by the signature.
+  if (split.partCount !== 2) return { status: "invalid" };
   try {
     if (protocol === "application/pgp-signature") return await verifyOpenPgp(split, sender, options.now);
     if (protocol === "application/pkcs7-signature" || protocol === "application/x-pkcs7-signature") {
@@ -134,6 +139,23 @@ function certificateEmails(certificate: pkijs.Certificate): string[] {
   return emails.map((email) => email.toLowerCase());
 }
 
+// RFC 8550 §§4.4.2-4.4.4: when present, Key Usage must allow signing and
+// Extended Key Usage must include emailProtection (or any purpose).
+function allowsEmailSigning(certificate: pkijs.Certificate): boolean {
+  const keyUsage = certificate.extensions?.find((extension) => extension.extnID === "2.5.29.15");
+  if (keyUsage) {
+    const bits = new Uint8Array((keyUsage.parsedValue as { valueBlock: { valueHexView: Uint8Array } }).valueBlock.valueHexView);
+    // digitalSignature (0x80) or nonRepudiation (0x40) in the first byte.
+    if (((bits[0] ?? 0) & 0xc0) === 0) return false;
+  }
+  const extendedUsage = certificate.extensions?.find((extension) => extension.extnID === "2.5.29.37");
+  if (extendedUsage) {
+    const purposes = (extendedUsage.parsedValue as pkijs.ExtKeyUsage).keyPurposes;
+    if (!purposes.includes("1.3.6.1.5.5.7.3.4") && !purposes.includes("2.5.29.37.0")) return false;
+  }
+  return true;
+}
+
 const pemToCertificate = (pem: string) =>
   pkijs.Certificate.fromBER(new Uint8Array(Buffer.from(pem.replace(/-----[^-]+-----|\s+/g, ""), "base64")));
 
@@ -146,6 +168,9 @@ async function verifySmime(
   const info = pkijs.ContentInfo.fromBER(new Uint8Array(der));
   if (info.contentType !== pkijs.ContentInfo.SIGNED_DATA) return { status: "invalid" };
   const signedData = new pkijs.SignedData({ schema: info.content });
+  // Detached signature only: with embedded content, PKI.js verifies that
+  // content instead of the displayed part.
+  if (signedData.encapContentInfo.eContent) return { status: "invalid" };
   const data = new Uint8Array(signed).buffer;
   const verify = (checkChain: boolean) =>
     signedData.verify({
@@ -165,5 +190,6 @@ async function verifySmime(
   }
   const chained = await verify(true);
   if (!chained.signatureVerified) return { status: "untrusted", signer: sender };
+  if (!allowsEmailSigning(certificate)) return { status: "untrusted", signer: sender };
   return { status: "verified", signer: sender, keySource: "certificate" };
 }

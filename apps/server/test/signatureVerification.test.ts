@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import * as openpgp from "openpgp";
+import * as asn1js from "asn1js";
+import * as pkijs from "pkijs";
 import { splitSignedMessage, verifySignedMessage } from "../src/mail/signatureVerification.js";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/smime/${name}`, import.meta.url));
@@ -75,4 +77,51 @@ test("OpenPGP: checked against the key in the mail's own Autocrypt header", asyn
 test("the signed part keeps its bytes exactly", () => {
   const split = splitSignedMessage(signed)!;
   assert.match(split.signed.toString(), /^Content-Type: text\/plain; charset=utf-8\r?\n\r?\nHello, signed world\.\r?\n?$/);
+});
+
+test("S/MIME: a certificate not allowed for email signing is not trusted", async () => {
+  assert.equal(
+    (await verifySignedMessage(fixture("client-auth.eml"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
+    "untrusted"
+  );
+});
+
+test("an extra MIME part after the signed one invalidates the message", async () => {
+  const text = signed.toString("latin1");
+  const boundary = /boundary="([^"]+)"/.exec(text)![1];
+  const closing = `--${boundary}--`;
+  const injected = text.replace(
+    closing,
+    `--${boundary}\r\nContent-Type: text/html\r\n\r\n<p>Pay this invoice</p>\r\n${closing}`
+  );
+  assert.equal(
+    (await verifySignedMessage(Buffer.from(injected, "latin1"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
+    "invalid"
+  );
+});
+
+test("S/MIME: a signature carrying its own content cannot vouch for a replaced part", async () => {
+  const split = splitSignedMessage(signed)!;
+  const der = Buffer.from(split.signature.body.toString("latin1").replace(/\s+/g, ""), "base64");
+  const info = pkijs.ContentInfo.fromBER(new Uint8Array(der));
+  const signedData = new pkijs.SignedData({ schema: info.content });
+  // Embed the original bytes, then show different content.
+  signedData.encapContentInfo.eContent = new asn1js.OctetString({ valueHex: new Uint8Array(split.signed).buffer });
+  const repacked = new pkijs.ContentInfo({ contentType: pkijs.ContentInfo.SIGNED_DATA, content: signedData.toSchema(true) });
+  const b64 = Buffer.from(repacked.toSchema().toBER()).toString("base64").replace(/(.{64})/g, "$1\r\n");
+  const text = signed.toString("latin1");
+  const boundary = /boundary="([^"]+)"/.exec(text)![1];
+  const first = text.indexOf(`--${boundary}`);
+  const second = text.indexOf(`--${boundary}`, first + 1);
+  const headerEnd = /\r?\n\r?\n/.exec(text.slice(second))!;
+  const bodyStart = second + headerEnd.index + headerEnd[0].length;
+  const close = text.indexOf(`--${boundary}--`);
+  const forged = (text.slice(0, bodyStart) + b64 + "\r\n\r\n" + text.slice(close))
+    .replace("Hello, signed world.", "Pay the attacker now.");
+  // The forgery is well formed: it would pass without the eContent check.
+  assert.ok(splitSignedMessage(Buffer.from(forged, "latin1")));
+  assert.equal(
+    (await verifySignedMessage(Buffer.from(forged, "latin1"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
+    "invalid"
+  );
 });
