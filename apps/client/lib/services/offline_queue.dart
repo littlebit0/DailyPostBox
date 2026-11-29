@@ -150,6 +150,9 @@ class OfflineQueue extends Notifier<OfflineState> {
   var _seq = 0;
   Future<void>? _flushing;
   String? _sendingId;
+  // Queued but not yet on disk: not sent until saved, so a save failure
+  // (the composer stays open for a retry) never leaves a copy already out.
+  final _unsaved = <String>{};
 
   @override
   OfflineState build() {
@@ -228,8 +231,11 @@ class OfflineQueue extends Notifier<OfflineState> {
       queuedAt: DateTime.now(),
       idempotencyKey: idempotencyKey,
     );
+    _unsaved.add(item.id);
     state = (outbox: [...state.outbox, item], flags: state.flags);
-    if (!await _save()) {
+    final saved = await _save();
+    _unsaved.remove(item.id);
+    if (!saved) {
       state = (
         outbox: [for (final entry in state.outbox) if (entry.id != item.id) entry],
         flags: state.flags,
@@ -358,7 +364,9 @@ class OfflineQueue extends Notifier<OfflineState> {
     for (final snapshot in [...state.outbox]) {
       // Deleted or rewritten while an earlier one was sending: skip it.
       final item = state.outbox.where((entry) => entry.id == snapshot.id).firstOrNull;
-      if (item == null || item.error != null) continue;
+      if (item == null || item.error != null || _unsaved.contains(item.id)) {
+        continue;
+      }
       _sendingId = item.id;
       try {
         var receiptId = item.receiptId;

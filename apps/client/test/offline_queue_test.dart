@@ -442,4 +442,31 @@ void main() {
     expect(container.read(offlineQueueProvider).outbox.map((item) => item.id),
         unorderedEquals([first.id, kept.id]));
   });
+
+  test('a queued mail is not sent before it is on disk', () async {
+    final file = File('${dir.path}/unsaved.json');
+    final gate = Completer<void>();
+    var calls = 0;
+    final container = ProviderContainer(overrides: [
+      offlineQueueProvider.overrideWith(() => OfflineQueue(() async {
+            calls++;
+            // 1: load. 2: the queueMail save waits, then fails.
+            if (calls == 2) {
+              await gate.future;
+              throw const FileSystemException('disk full');
+            }
+            return file;
+          })),
+    ]);
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    await queue.ensureLoaded();
+    final queued = queue.queueMail(_draft);
+    await Future<void>.delayed(Duration.zero);
+    final api = _Api()..online = true;
+    await queue.flush(api);
+    expect(api.sent, isEmpty);
+    gate.complete();
+    await expectLater(queued, throwsA(isA<OutboxSaveError>()));
+  });
 }
