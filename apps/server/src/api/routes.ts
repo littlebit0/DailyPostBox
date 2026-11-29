@@ -26,7 +26,8 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
-import { effectiveMessage, type MailRulesStore } from "../mail/MailRules.js";
+import { effectiveMessage, senderAddress, type MailRulesStore } from "../mail/MailRules.js";
+import { postOneClickUnsubscribe } from "../mail/oneClickUnsubscribe.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
 import {
@@ -167,6 +168,8 @@ export async function registerRoutes(
     snoozes: SnoozeStore;
     /** Screening, sender decisions and rules; missing in older tests. */
     rules?: MailRulesStore;
+    /** One-click unsubscribe POST; tests replace the network call. */
+    oneClickUnsubscribe?: (url: string) => Promise<unknown>;
     validateAccount: (account: MailAccount) => Promise<void>;
     fetchMessageContent: (
       account: MailAccount,
@@ -1047,6 +1050,46 @@ export async function registerRoutes(
     return reply.code(200).send({ id, status });
   });
 
+  const recordUnsubscribe = async (from: string, autoArchive: boolean | undefined) => {
+    if (deps.rules) await deps.rules.unsubscribed(senderAddress(from), autoArchive ?? false);
+  };
+  const unsubscribeOptions = z.object({ autoArchive: z.boolean().optional() }).default({});
+
+  // RFC 8058: one POST to the https URL from the message's own header, made
+  // by the server with SSRF guards (public addresses only, no redirects).
+  app.post("/accounts/:accountId/messages/:messageId/unsubscribe/one-click", async (request, reply) => {
+    const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
+    const { autoArchive } = unsubscribeOptions.parse(request.body ?? {});
+    const account = await deps.accounts.getAccount(params.accountId);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    const { mailbox } = mailboxQuery.parse(request.query);
+    const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
+    if (!message) return reply.code(404).send({ error: "Message not found" });
+    const url = message.unsubscribe?.url;
+    if (!message.unsubscribe?.oneClick || !url) {
+      return reply.code(400).send({ error: "No one-click unsubscribe" });
+    }
+    try {
+      await (deps.oneClickUnsubscribe ?? postOneClickUnsubscribe)(url);
+    } catch (error) {
+      return reply.code(502).send({ error: error instanceof Error ? error.message : "Unsubscribe failed" });
+    }
+    await recordUnsubscribe(message.from, autoArchive);
+    return reply.code(202).send({ ok: true });
+  });
+
+  // URL-only lists open in the browser; the app still remembers the sender.
+  app.put("/unsubscribed", async (request, reply) => {
+    if (!deps.rules) return reply.code(404).send({ error: "Not available" });
+    const body = z.object({
+      address: z.string().min(3).max(320),
+      autoArchive: z.boolean().nullable()
+    }).parse(request.body);
+    return deps.rules.unsubscribed(body.address, body.autoArchive);
+  });
+
   // Sends the mailto: unsubscribe request stored from the message's own
   // List-Unsubscribe header; the client never supplies the recipient.
   app.post(
@@ -1078,6 +1121,7 @@ export async function registerRoutes(
         subject: mailto.subject ?? "unsubscribe",
         text: mailto.body ?? "unsubscribe"
       });
+      await recordUnsubscribe(message.from, unsubscribeOptions.parse(request.body ?? {}).autoArchive);
       return reply.code(202).send({ ok: true });
     }
   );

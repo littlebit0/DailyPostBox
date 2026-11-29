@@ -142,6 +142,17 @@ class AppStrings {
   String unsubscribeConfirmBody(String address) => _ko
       ? '$address 로 수신 거부 메일을 보냅니다.'
       : 'An unsubscribe email will be sent to $address.';
+  String get unsubscribeOneClickBody => _ko
+      ? '이 목록은 원클릭 수신 거부를 지원합니다. 서버가 바로 수신 거부를 요청합니다.'
+      : 'This list supports one-click unsubscribe; the server will send the request now.';
+  String get unsubscribeBrowserBody => _ko
+      ? '수신 거부 페이지를 브라우저로 엽니다.'
+      : 'The unsubscribe page opens in your browser.';
+  String get autoArchiveLater => _ko
+      ? '이 보낸 사람의 이후 메일은 자동으로 보관'
+      : 'Archive later mail from this sender';
+  String get unsubscribedSenders => _ko ? '수신 거부한 보낸 사람' : 'Unsubscribed senders';
+  String get forgetUnsubscribed => _ko ? '목록에서 지우기' : 'Remove from list';
   String get unsubscribeSent =>
       _ko ? '수신 거부 메일을 보냈습니다' : 'Unsubscribe email sent';
   String get unsubscribeFailed =>

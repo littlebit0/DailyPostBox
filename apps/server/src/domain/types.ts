@@ -117,7 +117,7 @@ export interface IncomingMessageSummary {
 export interface ListUnsubscribe {
   url?: string;
   mailto?: { address: string; subject?: string; body?: string };
-  // RFC 8058 one-click is only recorded here; handling it is a later stage.
+  // RFC 8058 one-click: the server POSTs to `url` (see oneClickUnsubscribe.ts).
   oneClick: boolean;
 }
 
