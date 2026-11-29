@@ -282,6 +282,30 @@ class MailApiClient {
     );
   }
 
+  /// Answers a meeting request; the server mails the organizer an iTIP REPLY.
+  Future<void> replyToInvite({
+    required String accountId,
+    required String messageId,
+    required String response,
+  }) async {
+    await _dio.post(
+      '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/invite-reply',
+      data: {'response': response},
+    );
+  }
+
+  /// The invite as a plain event (.ics text) for a calendar app.
+  Future<String> fetchInviteCalendar({
+    required String accountId,
+    required String messageId,
+  }) async {
+    final response = await _dio.get<String>(
+      '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/invite.ics',
+      options: Options(responseType: ResponseType.plain),
+    );
+    return response.data ?? '';
+  }
+
   Future<void> downloadAttachment({
     required String accountId,
     required String messageId,

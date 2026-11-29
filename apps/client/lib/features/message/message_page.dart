@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/i18n/language_controller.dart';
 import '../../services/browser_launcher.dart';
@@ -291,7 +294,12 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                   ),
                 ],
                 const Divider(height: 32),
-                if (item.invite != null) _InviteCard(invite: item.invite!),
+                if (item.invite != null)
+                  _InviteCard(
+                    invite: item.invite!,
+                    accountId: widget.accountId,
+                    messageId: widget.messageId,
+                  ),
                 if (summaryEnabled)
                   _SummaryCard(
                     accountId: accountId,
@@ -484,34 +492,125 @@ Future<void> _unsubscribe(
   }
 }
 
-class _InviteCard extends ConsumerWidget {
-  const _InviteCard({required this.invite});
+/// Hands an .ics file to the system's calendar app. Desktop only: phones
+/// need a calendar plugin and permission (later stage).
+final openCalendarFileProvider = Provider<Future<bool> Function(String ics)?>((ref) {
+  if (!(Platform.isMacOS || Platform.isWindows || Platform.isLinux)) return null;
+  return (ics) async {
+    final dir = await Directory.systemTemp.createTemp('invite_');
+    final file = File('${dir.path}/invite.ics');
+    await file.writeAsString(ics, flush: true);
+    return launchUrl(Uri.file(file.path));
+  };
+});
+
+class _InviteCard extends ConsumerStatefulWidget {
+  const _InviteCard({
+    required this.invite,
+    required this.accountId,
+    required this.messageId,
+  });
 
   final CalendarInvite invite;
+  final String accountId;
+  final String messageId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_InviteCard> createState() => _InviteCardState();
+}
+
+class _InviteCardState extends ConsumerState<_InviteCard> {
+  String? _response;
+  bool _busy = false;
+
+  Future<void> _reply(String response) async {
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    try {
+      await ref.read(mailApiClientProvider).replyToInvite(
+            accountId: widget.accountId,
+            messageId: widget.messageId,
+            response: response,
+          );
+      if (mounted) setState(() => _response = response);
+      messenger.showSnackBar(SnackBar(content: Text(strings.inviteReplied(response))));
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.inviteReplyFailed)));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _addToCalendar(Future<bool> Function(String ics) open) async {
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final ics = await ref.read(mailApiClientProvider).fetchInviteCalendar(
+            accountId: widget.accountId,
+            messageId: widget.messageId,
+          );
+      if (await open(ics)) return;
+    } catch (_) {
+      // Reported below.
+    }
+    messenger.showSnackBar(SnackBar(content: Text(strings.addToCalendarFailed)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final strings = ref.watch(appStringsProvider);
+    final invite = widget.invite;
     final location = invite.location;
     final organizer = invite.organizer;
+    final openCalendar = ref.watch(openCalendarFileProvider);
+    final answerable = invite.method == 'REQUEST' && organizer != null;
     return Card(
       margin: const EdgeInsets.only(bottom: 24),
-      child: ListTile(
-        leading: Icon(invite.cancelled ? Icons.event_busy : Icons.event),
-        title: Text(
-          invite.summary.isEmpty ? strings.calendarInvite : invite.summary,
-          style: invite.cancelled
-              ? const TextStyle(decoration: TextDecoration.lineThrough)
-              : null,
-        ),
-        subtitle: Text([
-          if (invite.cancelled) strings.inviteCancelled,
-          invite.timeLabel,
-          if (invite.recurring) strings.inviteRecurring,
-          if (location != null) location,
-          if (organizer != null) strings.inviteOrganizer(organizer),
-        ].join('\n')),
-        isThreeLine: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ListTile(
+            leading: Icon(invite.cancelled ? Icons.event_busy : Icons.event),
+            title: Text(
+              invite.summary.isEmpty ? strings.calendarInvite : invite.summary,
+              style: invite.cancelled
+                  ? const TextStyle(decoration: TextDecoration.lineThrough)
+                  : null,
+            ),
+            subtitle: Text([
+              if (invite.cancelled) strings.inviteCancelled,
+              invite.timeLabel,
+              if (invite.recurring) strings.inviteRecurring,
+              if (location != null) location,
+              if (organizer != null) strings.inviteOrganizer(organizer),
+            ].join('\n')),
+            isThreeLine: true,
+          ),
+          if (answerable || (openCalendar != null && !invite.cancelled))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (answerable)
+                    for (final response in const ['accepted', 'tentative', 'declined'])
+                      ChoiceChip(
+                        label: Text(strings.inviteResponse(response)),
+                        selected: _response == response,
+                        onSelected: _busy ? null : (_) => _reply(response),
+                      ),
+                  if (openCalendar != null && !invite.cancelled)
+                    TextButton.icon(
+                      onPressed: () => _addToCalendar(openCalendar),
+                      icon: const Icon(Icons.event_available),
+                      label: Text(strings.addToCalendar),
+                    ),
+                ],
+              ),
+            ),
+        ],
       ),
     );
   }

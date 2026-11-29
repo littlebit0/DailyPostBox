@@ -290,6 +290,21 @@ class AppStrings {
   String get messageLoadFailedTitle =>
       _ko ? '메일 본문을 불러오지 못했습니다' : 'Could not open this message';
   String get calendarInvite => _ko ? '일정 초대' : 'Calendar invite';
+  String inviteResponse(String response) => switch (response) {
+        'accepted' => _ko ? '수락' : 'Accept',
+        'tentative' => _ko ? '미정' : 'Maybe',
+        _ => _ko ? '거절' : 'Decline',
+      };
+  String inviteReplied(String response) => switch (response) {
+        'accepted' => _ko ? '수락을 주최자에게 보냈습니다.' : 'Sent your acceptance to the organizer.',
+        'tentative' => _ko ? '미정을 주최자에게 보냈습니다.' : 'Sent "maybe" to the organizer.',
+        _ => _ko ? '거절을 주최자에게 보냈습니다.' : 'Sent your decline to the organizer.',
+      };
+  String get inviteReplyFailed =>
+      _ko ? '응답을 보내지 못했습니다.' : 'Could not send the reply.';
+  String get addToCalendar => _ko ? '캘린더에 추가' : 'Add to calendar';
+  String get addToCalendarFailed =>
+      _ko ? '캘린더 앱에서 열지 못했습니다.' : 'Could not open it in a calendar app.';
   String get inviteRecurring => _ko ? '반복 일정' : 'Recurring event';
   String get inviteCancelled => _ko ? '취소된 일정' : 'Event cancelled';
   String inviteOrganizer(String name) =>

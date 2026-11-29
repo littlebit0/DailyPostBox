@@ -79,6 +79,9 @@ export function mailOptions(
     text: draft.text,
     html: draft.html,
     ...threadingHeaders(draft),
+    ...(draft.calendarReply
+      ? { icalEvent: { method: "REPLY", content: draft.calendarReply } }
+      : {}),
     ...(draft.forwardedAttachments?.length
       ? { attachments: draft.forwardedAttachments }
       : {})

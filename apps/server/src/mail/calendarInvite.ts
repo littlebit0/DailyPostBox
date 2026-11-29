@@ -6,11 +6,19 @@ interface Prop {
   value: string;
 }
 
-/** Parses the first VEVENT of an iCalendar (RFC 5545) body. Returns null when unusable. */
-export function parseCalendarInvite(ics: string): CalendarInvite | null {
+interface FirstEvent {
+  calendarProps: Prop[];
+  eventProps: Prop[];
+  /** Unfolded property lines of the event, as written. */
+  eventLines: string[];
+}
+
+// The first VEVENT's own properties (nested VALARM etc. skipped).
+function readFirstEvent(ics: string): FirstEvent | null {
   const lines = ics.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
   const calendarProps: Prop[] = [];
   const eventProps: Prop[] = [];
+  const eventLines: string[] = [];
   let inEvent = false;
   let seenEvent = false;
   // Depth of components nested below VCALENDAR/VEVENT (VALARM, VTIMEZONE, ...); their properties are skipped.
@@ -39,10 +47,19 @@ export function parseCalendarInvite(ics: string): CalendarInvite | null {
     if (nested > 0) continue;
     const prop = parseLine(line);
     if (!prop) continue;
-    if (inEvent) eventProps.push(prop);
-    else if (!seenEvent) calendarProps.push(prop);
+    if (inEvent) {
+      eventProps.push(prop);
+      eventLines.push(line);
+    } else if (!seenEvent) calendarProps.push(prop);
   }
-  if (!seenEvent) return null;
+  return seenEvent ? { calendarProps, eventProps, eventLines } : null;
+}
+
+/** Parses the first VEVENT of an iCalendar (RFC 5545) body. Returns null when unusable. */
+export function parseCalendarInvite(ics: string): CalendarInvite | null {
+  const event = readFirstEvent(ics);
+  if (!event) return null;
+  const { calendarProps, eventProps } = event;
 
   const find = (name: string) => eventProps.find((p) => p.name === name);
   const dtstart = find("DTSTART");
@@ -183,4 +200,75 @@ function zonedToUtc(local: string, timeZone: string): string | null {
 
 function unescapeText(value: string): string {
   return value.replace(/\\([nN,;\\])/g, (_, c: string) => (c === "n" || c === "N" ? "\n" : c)).trim();
+}
+
+export type InviteResponse = "accepted" | "tentative" | "declined";
+
+/**
+ * iTIP (RFC 5546 §3.2.3) REPLY to a REQUEST: the event's identifying
+ * properties, its organizer and one ATTENDEE (the replying account) with the
+ * chosen PARTSTAT. Null when the invite cannot be answered.
+ */
+export function buildInviteReply(
+  ics: string,
+  attendee: string,
+  response: InviteResponse,
+  now = new Date()
+): { ics: string; organizer: string; summary: string } | null {
+  const event = readFirstEvent(ics);
+  if (!event) return null;
+  const method = event.calendarProps.find((p) => p.name === "METHOD")?.value.trim().toUpperCase();
+  if (method !== "REQUEST") return null;
+  const organizer = event.eventProps.find((p) => p.name === "ORGANIZER");
+  const organizerAddress = organizer?.value.replace(/^mailto:/i, "").trim();
+  const uid = event.eventProps.find((p) => p.name === "UID");
+  if (!organizerAddress || !uid?.value.trim()) return null;
+
+  const keep = new Set(["UID", "RECURRENCE-ID", "SEQUENCE", "ORGANIZER", "SUMMARY"]);
+  const copied = event.eventLines.filter((_, index) => keep.has(event.eventProps[index].name));
+  const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "PRODID:-//DailyPostBox//Invite reply//EN",
+    "VERSION:2.0",
+    "METHOD:REPLY",
+    "BEGIN:VEVENT",
+    ...copied,
+    `ATTENDEE;PARTSTAT=${response.toUpperCase()}:mailto:${attendee}`,
+    `DTSTAMP:${stamp}`,
+    "END:VEVENT",
+    "END:VCALENDAR"
+  ];
+  return {
+    ics: lines.map(fold).join("\r\n") + "\r\n",
+    organizer: organizerAddress,
+    summary: unescapeText(event.eventProps.find((p) => p.name === "SUMMARY")?.value ?? "")
+  };
+}
+
+/** The invite as a plain event (METHOD:PUBLISH), for adding to a calendar app without replying. */
+export function inviteAsPublish(ics: string): string {
+  return /^METHOD:/im.test(ics)
+    ? ics.replace(/^METHOD:[^\r\n]*/im, "METHOD:PUBLISH")
+    : ics.replace(/^BEGIN:VCALENDAR(?=\r?\n)/im, "$&\r\nMETHOD:PUBLISH");
+}
+
+// RFC 5545 §3.1: lines longer than 75 octets are folded, never inside a UTF-8 character.
+function fold(line: string): string {
+  const parts: string[] = [];
+  let current = "";
+  let size = 0;
+  for (const char of line) {
+    const bytes = Buffer.byteLength(char);
+    const limit = parts.length === 0 ? 75 : 74;
+    if (size + bytes > limit) {
+      parts.push(current);
+      current = "";
+      size = 0;
+    }
+    current += char;
+    size += bytes;
+  }
+  parts.push(current);
+  return parts.join("\r\n ");
 }

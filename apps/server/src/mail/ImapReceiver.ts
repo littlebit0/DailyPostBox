@@ -254,11 +254,13 @@ export class ImapReceiver implements MailReceiver {
       const attachments = extractAttachments(message.bodyStructure);
       const thread = toThreadHeaders(message);
       const bodyParts = selectBodyParts(message.bodyStructure);
-      const invite = await this.fetchInvite(
+      const calendar = await this.fetchInvite(
         client,
         providerMessageId,
         message.bodyStructure
       );
+      const invite = calendar?.invite;
+      const inviteSource = calendar?.source;
       let htmlFallback: IncomingMessageContent | null = null;
       let htmlLinks: IncomingMessageLink[] = [];
       let rawHtml: string | undefined;
@@ -289,6 +291,7 @@ export class ImapReceiver implements MailReceiver {
               unsubscribe,
               authenticationFailures,
               invite,
+              inviteSource,
               security
             };
           }
@@ -326,13 +329,14 @@ export class ImapReceiver implements MailReceiver {
             thread,
             authenticationFailures,
             invite,
+            inviteSource,
             security
           };
         }
       }
 
       if (htmlFallback) {
-        return { ...htmlFallback, links: htmlLinks, html: rawHtml, unsubscribe, invite };
+        return { ...htmlFallback, links: htmlLinks, html: rawHtml, unsubscribe, invite, inviteSource };
       }
       // Image-only HTML has no extractable text but still needs html returned.
       if (rawHtml) {
@@ -346,6 +350,7 @@ export class ImapReceiver implements MailReceiver {
           unsubscribe,
           authenticationFailures,
           invite,
+          inviteSource,
           security
         };
       }
@@ -358,6 +363,7 @@ export class ImapReceiver implements MailReceiver {
         unsubscribe,
         authenticationFailures,
         invite,
+        inviteSource,
         security
       };
     } finally {
@@ -541,7 +547,7 @@ export class ImapReceiver implements MailReceiver {
     client: ImapFlow,
     uid: string,
     structure: MessageStructureObject
-  ): Promise<CalendarInvite | undefined> {
+  ): Promise<{ invite: CalendarInvite; source: string } | undefined> {
     const part = findCalendarPart(structure);
     if (!part) return undefined;
     try {
@@ -550,7 +556,9 @@ export class ImapReceiver implements MailReceiver {
         maxBytes: ImapReceiver.maxBodyBytes
       });
       const raw = await readBodyStream(download.content);
-      return parseCalendarInvite(decodeCalendarText(raw, part.parameters?.charset)) ?? undefined;
+      const source = decodeCalendarText(raw, part.parameters?.charset);
+      const invite = parseCalendarInvite(source);
+      return invite ? { invite, source } : undefined;
     } catch {
       return undefined;
     }
