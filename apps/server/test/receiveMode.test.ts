@@ -229,3 +229,51 @@ test("dropping the polling timer keeps an already running watcher", async () => 
     await syncWorker.stop();
   }
 });
+
+test("mail found by the catch-up sync after switching to watching is announced", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = customAccount();
+  await accounts.addAccount(account);
+  const notified: string[] = [];
+  let syncs = 0;
+  const syncWorker = new MailSyncWorker(accounts, {
+    fetchLatestBatches: async (
+      target: MailAccount,
+      _mailbox: string,
+      _limit: unknown,
+      onBatch: (items: unknown[]) => Promise<void>
+    ) => {
+      syncs += 1;
+      if (syncs >= 2) target.incomingCapabilities = capabilities(true);
+      // Arrived between the switching sync and the watcher.
+      if (syncs === 3) {
+        await onBatch([{
+          accountId: account.id, providerMessageId: "51", mailbox: "INBOX",
+          from: "a@example.com", subject: "in between", receivedAt: new Date(),
+          arrivedAt: new Date(Date.now() + 1000), hasAttachments: false
+        }]);
+      }
+      return undefined;
+    },
+    watch: async () => async () => undefined
+  } as unknown as ImapReceiver, {} as Pop3Receiver, {
+    notifyNewMessage: async (_targets, message) => {
+      notified.push(message.providerMessageId);
+    }
+  } as PushNotifier, {
+    mailbox: "INBOX",
+    pop3PollIntervalMs: 60_000,
+    imapReconnectBaseDelayMs: 1,
+    imapReconnectMaxDelayMs: 1,
+    backfillYieldMs: 0
+  });
+  try {
+    await syncWorker.startAccount(account);
+    await syncWorker.syncAccount(account);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(syncs, 3);
+    assert.deepEqual(notified, ["51"]);
+  } finally {
+    await syncWorker.stop();
+  }
+});

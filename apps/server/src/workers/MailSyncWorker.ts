@@ -28,6 +28,9 @@ export class MailSyncWorker {
   private readonly pollingTimers = new Map<string, NodeJS.Timeout>();
   // Watch-to-poll switches in progress; stopAccount() drops them.
   private readonly modeSwitches = new Map<string, object>();
+  // Catch-up syncs right after a switch to watching: the mail they find
+  // arrived before the watcher, so no IDLE event announced it.
+  private readonly announceNextSync = new Set<string>();
   // accountId -> running backfill; stopAccount/stop drop the token to cancel it.
   private readonly backfills = new Map<string, { token: object; done: Promise<void>; saving?: Promise<unknown> }>();
   private readonly syncPromises = new Map<string, Promise<void>>();
@@ -80,6 +83,7 @@ export class MailSyncWorker {
     if (supportsImapIdle(account)) {
       if (!this.stopHandlers.has(account.id)) {
         await this.startImapAccount(account);
+        this.announceNextSync.add(account.id);
         await this.syncAccount(account).catch(() => undefined);
       }
       return;
@@ -126,9 +130,10 @@ export class MailSyncWorker {
     // after the first import is announced here. Older mail a later poll
     // reaches for the first time (beyond a small first import) is history:
     // only mail that reached the server after the account was added counts.
+    const catchUp = this.announceNextSync.delete(account.id);
     const polled = account.lastSyncedAt !== undefined &&
       account.incomingProtocol === "imap" &&
-      !supportsImapIdle(account);
+      (catchUp || !supportsImapIdle(account));
     // Set once a changed UIDVALIDITY dropped the saved mail; the re-import
     // restores mail the user already had, so it announces nothing.
     let recovering = false;
@@ -229,6 +234,7 @@ export class MailSyncWorker {
   async stopAccount(accountId: string): Promise<void> {
     this.pendingStarts.delete(accountId);
     this.modeSwitches.delete(accountId);
+    this.announceNextSync.delete(accountId);
     this.syncPromises.delete(accountId);
     this.syncTokens.delete(accountId);
     const backfill = this.backfills.get(accountId);
@@ -396,7 +402,9 @@ export class MailSyncWorker {
         // raised no IDLE event: sync once more after the current one ends.
         void (async () => {
           await this.syncPromises.get(account.id)?.catch(() => undefined);
-          if (this.stopHandlers.has(account.id)) await this.syncAccount(account);
+          if (!this.stopHandlers.has(account.id)) return;
+          this.announceNextSync.add(account.id);
+          await this.syncAccount(account);
         })().catch(() => undefined);
       }
     } else if (!supportsImapIdle(account) && watching) {
