@@ -656,8 +656,9 @@ class NotificationSettings {
     );
   }
 
+  /// VIPs are left out: they change only through setVip, so saving other
+  /// settings never undoes a VIP another device added.
   Map<String, dynamic> toJson() => {
-        'vips': vips,
         'quietHours': hasQuietHours
             ? {
                 'start': quietStart,

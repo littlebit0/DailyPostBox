@@ -480,7 +480,8 @@ export async function registerRoutes(
 
   const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "use HH:MM");
   const notificationSettingsSchema = z.object({
-    vips: z.array(z.string().max(320)).max(500),
+    // Accepted for compatibility but ignored; see PUT below.
+    vips: z.array(z.string().max(320)).max(500).optional(),
     quietHours: z.object({
       start: hhmm,
       end: hhmm,
@@ -495,9 +496,15 @@ export async function registerRoutes(
     return deps.notifications.getSettings();
   });
 
+  // VIPs change only through /vips: a stale list from another device must
+  // not undo a VIP added meanwhile.
   app.put("/notification-settings", async (request, reply) => {
     if (!deps.notifications) return reply.code(404).send({ error: "Not available" });
-    return deps.notifications.updateSettings(notificationSettingsSchema.parse(request.body));
+    const { vips: _ignored, ...rest } = notificationSettingsSchema.parse(request.body);
+    return deps.notifications.updateSettings({
+      ...rest,
+      vips: deps.notifications.getSettings().vips
+    });
   });
 
   // VIPs are added from a message, so one address at a time avoids

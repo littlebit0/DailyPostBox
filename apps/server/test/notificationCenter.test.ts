@@ -195,3 +195,76 @@ test("settings, VIP and level routes validate and save", async () => {
   assert.equal(off.json().notificationLevel, "off");
   notifications.stop();
 });
+
+test("a pending group is checked again: off or quiet hours stop it", async () => {
+  let current = account();
+  let now = seoul(12);
+  const { push, singles, summaries } = recorder();
+  const center = new NotificationCenter(push, async () => [], async () => current, {
+    groupDelayMs: 10,
+    quietCheckMs: 60_000,
+    now: () => now
+  });
+  await center.updateSettings({ ...defaultNotificationSettings, quietHours: nightQuiet });
+  await center.incoming(current, message("1"));
+  current = account({ notificationLevel: "off" });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(singles.length + summaries.length, 0);
+
+  current = account();
+  await center.incoming(current, message("2"));
+  now = seoul(23, 1); // quiet hours began during the delay
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(singles.length + summaries.length, 0);
+  center.stop();
+});
+
+test("a failing settings file does not crash the server from a timer", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "notify-"));
+  // A file where a directory should be: every write fails.
+  const blocker = join(dir, "blocker");
+  await import("node:fs/promises").then((fs) => fs.writeFile(blocker, "x"));
+  let now = seoul(23, 30);
+  const { push } = recorder();
+  const center = new NotificationCenter(push, async () => [], async () => account(), {
+    filePath: join(blocker, "notification-settings.json"),
+    quietCheckMs: 5,
+    now: () => now
+  });
+  await assert.rejects(center.updateSettings({ ...defaultNotificationSettings, quietHours: nightQuiet }));
+  await center.incoming(account(), message("1")).catch(() => undefined);
+  now = seoul(8);
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  process.off("unhandledRejection", onUnhandled);
+  assert.deepEqual(unhandled, []);
+  center.stop();
+});
+
+test("saving settings keeps VIPs another device added", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  const { push } = recorder();
+  const notifications = new NotificationCenter(push, async () => [], (id) => accounts.getAccount(id));
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    notifications
+  } as never);
+  await app.inject({
+    method: "POST",
+    url: "/notification-settings/vips",
+    payload: { address: "boss@example.com", vip: true }
+  });
+  const saved = await app.inject({
+    method: "PUT",
+    url: "/notification-settings",
+    payload: { vips: [], quietHours: null, showPreview: false }
+  });
+  assert.deepEqual(saved.json().vips, ["boss@example.com"]);
+  assert.equal(saved.json().showPreview, false);
+  notifications.stop();
+});

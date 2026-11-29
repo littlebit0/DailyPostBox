@@ -176,7 +176,10 @@ export class NotificationCenter {
     }
     this.pending.set(account.id, {
       messages: [message],
-      timer: setTimeout(() => void this.flush(account.id), this.options.groupDelayMs ?? 10_000)
+      timer: setTimeout(
+        () => this.background(this.flush(account.id)),
+        this.options.groupDelayMs ?? 10_000
+      )
     });
   }
 
@@ -210,8 +213,24 @@ export class NotificationCenter {
     if (!group) return;
     const account = await this.accountOf(accountId);
     if (!account) return;
-    const [first] = group.messages;
-    await this.deliver(account, group.messages.length === 1 ? first : group.messages.length, false);
+    // Rules may have changed during the delay (level off, quiet hours began).
+    const now = this.now();
+    const deliver: IncomingMessageSummary[] = [];
+    let held = false;
+    for (const message of group.messages) {
+      const decision = decide(account, message, this.settings, now);
+      if (decision === "deliver") deliver.push(message);
+      if (decision === "hold") {
+        this.held.push({ accountId, providerMessageId: message.providerMessageId });
+        held = true;
+      }
+    }
+    if (held) {
+      await this.persist();
+      this.armQuietTimer();
+    }
+    if (deliver.length === 0) return;
+    await this.deliver(account, deliver.length === 1 ? deliver[0] : deliver.length, false);
   }
 
   /** One message alerts on its own; a count becomes one "N new messages" alert. */
@@ -251,11 +270,21 @@ export class NotificationCenter {
     // Checked periodically instead of computing the end instant: time zones
     // and DST make "next 07:00" error-prone, and a minute late is fine.
     this.quietTimer = setInterval(
-      () => void this.releaseHeldIfAwake(),
+      () => this.background(this.releaseHeldIfAwake()),
       this.options.quietCheckMs ?? 60_000
     );
     this.quietTimer.unref?.();
-    void this.releaseHeldIfAwake();
+    this.background(this.releaseHeldIfAwake());
+  }
+
+  // Timer work has no caller to report to: a failed write (disk full) must
+  // be logged, not crash the server through an unhandled rejection.
+  private background(work: Promise<void>): void {
+    work.catch((error: unknown) => {
+      console.warn("notifications:background-failed", {
+        error: error instanceof Error ? error.message : String(error)
+      });
+    });
   }
 
   private async releaseHeldIfAwake(): Promise<void> {

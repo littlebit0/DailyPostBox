@@ -24,14 +24,16 @@ Future<void> saveNotificationSettings(
 ) async {
   final messenger = ScaffoldMessenger.of(context);
   final strings = ref.read(appStringsProvider);
+  // The page may close before the request ends; the container outlives it.
+  final container = ProviderScope.containerOf(context, listen: false);
   try {
-    await save(ref.read(mailApiClientProvider));
+    await save(container.read(mailApiClientProvider));
   } catch (_) {
     messenger.showSnackBar(
       SnackBar(content: Text(strings.notificationSettingsFailed)),
     );
   }
-  ref.invalidate(notificationSettingsProvider);
+  container.invalidate(notificationSettingsProvider);
 }
 
 class NotificationSettingsSection extends ConsumerWidget {
