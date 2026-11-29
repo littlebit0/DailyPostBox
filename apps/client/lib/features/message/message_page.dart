@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -328,7 +329,16 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       cachePaths: [
         MailApiClient.messagePath(accountId: accountId, messageId: messageId),
       ],
-      child: content,
+      // Esc goes back to the list, like the back button.
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () => context.go(
+                mailboxPath,
+                extra: const {'disableTransition': true},
+              ),
+        },
+        child: Focus(autofocus: true, child: content),
+      ),
     );
   }
 

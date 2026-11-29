@@ -146,12 +146,19 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                 children: [
                   DropdownButtonFormField<String>(
                     initialValue: _accountId,
+                    // Long addresses (or large text) shorten instead of
+                    // pushing the field off a phone screen.
+                    isExpanded: true,
                     decoration: InputDecoration(labelText: strings.from),
                     items: [
                       for (final account in items)
                         DropdownMenuItem(
                           value: account.id,
-                          child: Text(account.emailAddress),
+                          child: Text(
+                            account.emailAddress,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                     ],
                     // Forwarded parts are read from the original account's mailbox.

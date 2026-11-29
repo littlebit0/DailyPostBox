@@ -27,24 +27,32 @@ class SettingsPage extends ConsumerWidget {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
+                // The choice sits under the text, so it fits a phone even
+                // at the largest text size.
                 ListTile(
                   leading: const Icon(Icons.language),
                   title: Text(strings.languageSetting),
-                  subtitle: Text(strings.languageDescription),
-                  trailing: SegmentedButton<AppLanguage>(
-                    segments: [
-                      for (final item in AppLanguage.values)
-                        ButtonSegment(
-                          value: item,
-                          label: Text(item.label),
-                        ),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(strings.languageDescription),
+                      const SizedBox(height: 8),
+                      SegmentedButton<AppLanguage>(
+                        segments: [
+                          for (final item in AppLanguage.values)
+                            ButtonSegment(
+                              value: item,
+                              label: Text(item.label),
+                            ),
+                        ],
+                        selected: {language},
+                        onSelectionChanged: (value) {
+                          ref
+                              .read(languageControllerProvider.notifier)
+                              .setLanguage(value.first);
+                        },
+                      ),
                     ],
-                    selected: {language},
-                    onSelectionChanged: (value) {
-                      ref
-                          .read(languageControllerProvider.notifier)
-                          .setLanguage(value.first);
-                    },
                   ),
                 ),
                 SwitchListTile(
