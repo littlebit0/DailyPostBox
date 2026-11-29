@@ -1,0 +1,169 @@
+import { rootCertificates } from "node:tls";
+import { webcrypto } from "node:crypto";
+import * as openpgp from "openpgp";
+import * as pkijs from "pkijs";
+import type { SignatureCheck } from "../domain/types.js";
+
+pkijs.setEngine("node", new pkijs.CryptoEngine({ name: "node", crypto: webcrypto as unknown as Crypto }));
+
+interface MimePart {
+  headers: Map<string, string>;
+  body: Buffer;
+}
+
+// Header names lower-cased, folded lines joined.
+function parseHeaders(block: string): Map<string, string> {
+  const headers = new Map<string, string>();
+  for (const line of block.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    if (colon > 0) headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+  }
+  return headers;
+}
+
+function splitPart(raw: Buffer): MimePart {
+  const text = raw.toString("latin1");
+  const end = text.search(/\r?\n\r?\n/);
+  if (end < 0) return { headers: parseHeaders(text), body: Buffer.alloc(0) };
+  const gap = /\r?\n\r?\n/.exec(text.slice(end))![0].length;
+  return { headers: parseHeaders(text.slice(0, end)), body: raw.subarray(end + gap) };
+}
+
+function param(value: string | undefined, name: string): string | undefined {
+  const match = new RegExp(`(?:^|;)\\s*${name}\\s*=\\s*(?:"([^"]*)"|([^;\\s]+))`, "i").exec(value ?? "");
+  return match ? (match[1] ?? match[2]) : undefined;
+}
+
+/**
+ * The two parts of a top-level multipart/signed message (RFC 1847): the
+ * signed part exactly as sent, and the signature part.
+ */
+export function splitSignedMessage(raw: Buffer): { headers: Map<string, string>; signed: Buffer; signature: MimePart } | null {
+  const top = splitPart(raw);
+  const type = top.headers.get("content-type");
+  if (!/^multipart\/signed/i.test(type ?? "")) return null;
+  const boundary = param(type, "boundary");
+  if (!boundary) return null;
+  const body = top.body.toString("latin1");
+  const delimiter = `--${boundary}`;
+  const parts: Buffer[] = [];
+  let index = body.indexOf(delimiter);
+  while (index >= 0) {
+    const start = body.indexOf("\n", index) + 1;
+    if (start <= 0 || body.startsWith(`${delimiter}--`, index)) break;
+    const next = body.indexOf(`\n${delimiter}`, start);
+    if (next < 0) break;
+    // The line break before a delimiter belongs to the delimiter (RFC 2046).
+    const end = body[next - 1] === "\r" ? next - 1 : next;
+    parts.push(top.body.subarray(start, end));
+    index = next + 1;
+  }
+  if (parts.length < 2) return null;
+  return { headers: top.headers, signed: parts[0], signature: splitPart(parts[1]) };
+}
+
+function decodeBody(part: MimePart): Buffer {
+  const encoding = part.headers.get("content-transfer-encoding")?.toLowerCase();
+  return encoding === "base64"
+    ? Buffer.from(part.body.toString("latin1").replace(/\s+/g, ""), "base64")
+    : part.body;
+}
+
+const addressOf = (from: string) =>
+  (/<([^>]+)>/.exec(from)?.[1] ?? from).trim().toLowerCase();
+
+/**
+ * Checks the signature of a signed message. OpenPGP keys come only from the
+ * message's own Autocrypt header (no key server lookups), so a good OpenPGP
+ * signature proves the mail was not changed, not who owns the key. S/MIME
+ * certificates must chain to [trustedRoots] (the system roots by default).
+ * Null when the message is not a multipart/signed message.
+ */
+export async function verifySignedMessage(
+  raw: Buffer,
+  from: string,
+  options: { trustedRoots?: readonly string[]; now?: Date } = {}
+): Promise<SignatureCheck | null> {
+  const split = splitSignedMessage(raw);
+  if (!split) return null;
+  const protocol = param(split.headers.get("content-type"), "protocol")?.toLowerCase();
+  const sender = addressOf(from);
+  try {
+    if (protocol === "application/pgp-signature") return await verifyOpenPgp(split, sender, options.now);
+    if (protocol === "application/pkcs7-signature" || protocol === "application/x-pkcs7-signature") {
+      return await verifySmime(split.signed, decodeBody(split.signature), sender, options);
+    }
+    return { status: "unsupported" };
+  } catch {
+    // A signature that cannot even be parsed does not vouch for anything.
+    return { status: "invalid" };
+  }
+}
+
+async function verifyOpenPgp(
+  split: NonNullable<ReturnType<typeof splitSignedMessage>>,
+  sender: string,
+  now = new Date()
+): Promise<SignatureCheck> {
+  const autocrypt = split.headers.get("autocrypt");
+  const addr = param(autocrypt, "addr")?.toLowerCase();
+  const keydata = /keydata\s*=\s*([A-Za-z0-9+/=\s]+)$/i.exec(autocrypt ?? "")?.[1];
+  if (!autocrypt || !keydata || addr !== sender) return { status: "unknown_signer" };
+  const key = await openpgp.readKey({ binaryKey: Buffer.from(keydata.replace(/\s+/g, ""), "base64") });
+  const signature = await openpgp.readSignature({ armoredSignature: split.signature.body.toString("utf8") });
+  const message = await openpgp.createMessage({ binary: split.signed });
+  const result = await openpgp.verify({ message, signature, verificationKeys: key, date: now });
+  try {
+    await result.signatures[0]?.verified;
+  } catch {
+    return { status: "invalid" };
+  }
+  if (!result.signatures[0]) return { status: "invalid" };
+  return { status: "verified", signer: sender, keySource: "autocrypt" };
+}
+
+function certificateEmails(certificate: pkijs.Certificate): string[] {
+  const emails: string[] = [];
+  for (const attribute of certificate.subject.typesAndValues) {
+    // emailAddress (PKCS #9) in the subject name.
+    if (attribute.type === "1.2.840.113549.1.9.1") emails.push(String(attribute.value.valueBlock.value));
+  }
+  const san = certificate.extensions?.find((extension) => extension.extnID === "2.5.29.17");
+  const names = (san?.parsedValue as pkijs.AltName | undefined)?.altNames ?? [];
+  for (const name of names) if (name.type === 1) emails.push(String(name.value));
+  return emails.map((email) => email.toLowerCase());
+}
+
+const pemToCertificate = (pem: string) =>
+  pkijs.Certificate.fromBER(new Uint8Array(Buffer.from(pem.replace(/-----[^-]+-----|\s+/g, ""), "base64")));
+
+async function verifySmime(
+  signed: Buffer,
+  der: Buffer,
+  sender: string,
+  options: { trustedRoots?: readonly string[]; now?: Date }
+): Promise<SignatureCheck> {
+  const info = pkijs.ContentInfo.fromBER(new Uint8Array(der));
+  if (info.contentType !== pkijs.ContentInfo.SIGNED_DATA) return { status: "invalid" };
+  const signedData = new pkijs.SignedData({ schema: info.content });
+  const data = new Uint8Array(signed).buffer;
+  const verify = (checkChain: boolean) =>
+    signedData.verify({
+      signer: 0,
+      data,
+      checkChain,
+      checkDate: options.now ?? new Date(),
+      trustedCerts: checkChain ? (options.trustedRoots ?? rootCertificates).map(pemToCertificate) : [],
+      extendedMode: true
+    }).catch((error: unknown) => error as pkijs.SignedDataVerifyResult);
+
+  const plain = await verify(false);
+  if (!plain.signatureVerified) return { status: "invalid" };
+  const certificate = plain.signerCertificate;
+  if (!certificate || !certificateEmails(certificate).includes(sender)) {
+    return { status: "mismatch", signer: certificate ? certificateEmails(certificate)[0] : undefined };
+  }
+  const chained = await verify(true);
+  if (!chained.signatureVerified) return { status: "untrusted", signer: sender };
+  return { status: "verified", signer: sender, keySource: "certificate" };
+}

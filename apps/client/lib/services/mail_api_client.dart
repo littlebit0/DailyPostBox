@@ -657,6 +657,8 @@ class MessageDetail {
     required this.links,
     required this.receivedAtLabel,
     this.signed = false,
+    this.signatureStatus,
+    this.signatureSigner,
     this.encrypted = false,
     this.invite,
     this.authenticationFailures = const [],
@@ -703,6 +705,11 @@ class MessageDetail {
   final List<String> authenticationFailures;
   final String receivedAtLabel;
   final bool signed;
+
+  /// Server's signature check (verified, invalid, mismatch, untrusted,
+  /// unknown_signer, unsupported); null when it could not check.
+  final String? signatureStatus;
+  final String? signatureSigner;
   final bool encrypted;
   final String? unsubscribeUrl;
   final String? unsubscribeMailto;
@@ -731,6 +738,10 @@ class MessageDetail {
           .toList(growable: false),
       receivedAtLabel: _formatReceivedAt(json['receivedAt'] as String?),
       signed: (json['security'] as Map?)?['signed'] != null,
+      signatureStatus:
+          ((json['security'] as Map?)?['signature'] as Map?)?['status'] as String?,
+      signatureSigner:
+          ((json['security'] as Map?)?['signature'] as Map?)?['signer'] as String?,
       encrypted: (json['security'] as Map?)?['encrypted'] != null,
       invite: json['invite'] is Map<String, dynamic>
           ? CalendarInvite.fromJson(json['invite'] as Map<String, dynamic>)

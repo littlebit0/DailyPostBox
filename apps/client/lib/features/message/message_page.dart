@@ -270,8 +270,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 Text(item.receivedAtLabel),
                 if (item.signed)
                   _SecurityStatus(
-                    Icons.verified_outlined,
-                    strings.signedMailStatus,
+                    switch (item.signatureStatus) {
+                      'verified' => Icons.verified,
+                      'invalid' || 'mismatch' => Icons.gpp_bad_outlined,
+                      _ => Icons.verified_outlined,
+                    },
+                    strings.signatureStatus(
+                        item.signatureStatus, item.signatureSigner),
                   ),
                 if (item.encrypted)
                   _SecurityStatus(

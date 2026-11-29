@@ -143,7 +143,22 @@ export interface IncomingMessageContent {
 export interface MessageSecurity {
   signed: "smime" | "openpgp" | null;
   encrypted: "smime" | "openpgp" | null;
+  /** True only when [signature] is "verified". */
   verified: boolean;
+  signature?: SignatureCheck;
+}
+
+/** Outcome of checking a signed message's signature. */
+export interface SignatureCheck {
+  // verified: signature good (S/MIME: certificate of the sender, chained to a
+  // trusted root; OpenPGP: key from the mail's own Autocrypt header).
+  // invalid: the content was changed or the signature is broken.
+  // mismatch: the signing certificate is someone other than the sender.
+  // untrusted: good signature, certificate not chained to a trusted root.
+  // unknown_signer: no key to check an OpenPGP signature with.
+  status: "verified" | "invalid" | "mismatch" | "untrusted" | "unknown_signer" | "unsupported";
+  signer?: string;
+  keySource?: "autocrypt" | "certificate";
 }
 
 export interface IncomingMessageAttachment {
