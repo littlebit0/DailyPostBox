@@ -90,7 +90,9 @@ class PendingFlagChange {
   static PendingFlagChange? fromJson(Object? json) {
     if (json is! Map ||
         json['accountId'] is! String ||
-        json['messageId'] is! String) return null;
+        json['messageId'] is! String) {
+      return null;
+    }
     return PendingFlagChange(
       accountId: json['accountId'] as String,
       messageId: json['messageId'] as String,
