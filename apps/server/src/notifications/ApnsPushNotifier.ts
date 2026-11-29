@@ -27,7 +27,9 @@ export class ApnsPushNotifier implements PushNotifier {
     private readonly config: ApnsConfig,
     private readonly removeTarget: (target: PushTarget) => Promise<void>,
     private readonly openSession: (origin: string) => ClientHttp2Session = connect,
-    private readonly wait: (ms: number) => Promise<void> = delay
+    private readonly wait: (ms: number) => Promise<void> = delay,
+    /** Called once per device a push is sent to (cost measurement). */
+    private readonly onDelivery?: () => void
   ) {
     this.key = createPrivateKey(config.privateKeyPem);
   }
@@ -48,6 +50,7 @@ export class ApnsPushNotifier implements PushNotifier {
   // Never rejects: transport errors, timeouts, throttling and APNs outages
   // are retried a bounded number of times on a fresh connection.
   private async deliver(target: PushTarget, body: string): Promise<void> {
+    this.onDelivery?.();
     for (let attempt = 0; ; attempt += 1) {
       let result: { status: number; reason?: string };
       try {

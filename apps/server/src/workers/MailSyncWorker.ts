@@ -46,10 +46,12 @@ export class MailSyncWorker {
     private readonly options: MailSyncWorkerOptions
   ) {}
 
-  /** Accounts with a live IMAP watcher and accounts polled on a timer. */
+  /** Accounts with a connected IMAP watcher (not ones waiting to reconnect) and accounts polled on a timer. */
   activity(): { watching: number; polling: number } {
-    return { watching: this.stopHandlers.size, polling: this.pollingTimers.size };
+    return { watching: this.connectedWatchers.size, polling: this.pollingTimers.size };
   }
+
+  private readonly connectedWatchers = new Set<string>();
 
   async start(): Promise<void> {
     const activeAccounts = await this.accounts.listActiveAccounts();
@@ -273,6 +275,7 @@ export class MailSyncWorker {
         this.options.imapReconnectMaxDelayMs
       );
 
+      this.connectedWatchers.delete(account.id);
       if (this.options.metrics) this.options.metrics.imapReconnects += 1;
       console.warn("imap:watch-reconnect", {
         accountId: account.id,
@@ -305,6 +308,7 @@ export class MailSyncWorker {
         );
         reconnectDelay = this.options.imapReconnectBaseDelayMs;
         if (this.options.metrics) this.options.metrics.imapConnects += 1;
+        if (!stopped) this.connectedWatchers.add(account.id);
         if (account.incomingCapabilities) {
           await this.accounts.updateAccount(account).catch(() => undefined);
         }
@@ -324,6 +328,7 @@ export class MailSyncWorker {
 
     const stopWatching = async (): Promise<void> => {
       stopped = true;
+      this.connectedWatchers.delete(account.id);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
       await activeStop?.().catch(() => undefined);
@@ -360,7 +365,7 @@ export class MailSyncWorker {
     const isNew = await this.accounts.saveIncomingMessage(message);
     if (!notify || !isNew || account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
-    if (this.options.metrics && targets.length > 0) this.options.metrics.pushNotifications += 1;
+    if (this.options.metrics && targets.length > 0) this.options.metrics.newMailNotifications += 1;
     // Push delivery must never block or tear down the IMAP watcher.
     void this.push.notifyNewMessage(targets, message).catch((error: unknown) => {
       console.warn("push:notify-failed", {

@@ -16,7 +16,8 @@ test("metrics report counts and memory to this device only", async () => {
   const metrics = new ServerMetrics();
   metrics.imapConnects = 2;
   metrics.imapReconnects = 1;
-  metrics.pushNotifications = 3;
+  metrics.newMailNotifications = 3;
+  metrics.pushDeliveries = 5;
   const app = Fastify();
   await registerRoutes(app, {
     accounts, metrics, syncActivity: () => ({ watching: 1, polling: 0 }),
@@ -33,11 +34,49 @@ test("metrics report counts and memory to this device only", async () => {
   const body = response.json();
   assert.equal(body.accounts, 1);
   assert.deepEqual(body.imap, { watching: 1, polling: 0, connects: 2, reconnects: 1 });
-  assert.equal(body.pushNotifications, 3);
+  assert.equal(body.newMailNotifications, 3);
+  assert.equal(body.pushDeliveries, 5);
   assert.ok(body.memory.rssBytes > 0);
   // Counts only: nothing about the accounts themselves.
   assert.doesNotMatch(response.body, /u@example\.test|secret-value/);
 
   const remote = await app.inject({ url: "/metrics", remoteAddress: "203.0.113.5" });
   assert.equal(remote.statusCode, 403);
+});
+
+test("watching counts only connected watchers, not ones waiting to reconnect", async () => {
+  const { MailSyncWorker } = await import("../src/workers/MailSyncWorker.js");
+  const repository = new InMemoryAccountRepository();
+  const now = new Date();
+  const account = {
+    id: "a1", userId: "demo-user", providerId: "naver", emailAddress: "u@example.test",
+    authMode: "app-password", incomingProtocol: "imap", encryptedSecretRef: "x",
+    lastSyncedAt: now, createdAt: now, updatedAt: now
+  } as never;
+  await repository.addAccount(account);
+  let fail: ((error: Error) => void) | undefined;
+  let watches = 0;
+  const imap = {
+    watch: async (_a: unknown, _m: string, _on: unknown, onError: (error: Error) => void) => {
+      watches += 1;
+      if (watches > 1) throw new Error("still down");
+      fail = onError;
+      return async () => undefined;
+    },
+    fetchLatestBatches: async () => ({ messages: [], uidValidity: "1", highestUid: 0 })
+  };
+  const worker = new MailSyncWorker(repository, imap as never, {} as never, {} as never, {
+    mailbox: "INBOX", pop3PollIntervalMs: 60_000, imapReconnectBaseDelayMs: 10_000,
+    imapReconnectMaxDelayMs: 10_000, backfillYieldMs: 0, metrics: new ServerMetrics()
+  });
+  try {
+    await worker.startAccount(account);
+    assert.equal(worker.activity().watching, 1);
+    fail?.(new Error("connection lost"));
+    // Waiting out the reconnect delay: not a live connection.
+    assert.equal(worker.activity().watching, 0);
+  } finally {
+    await worker.stop();
+  }
+  assert.equal(worker.activity().watching, 0);
 });

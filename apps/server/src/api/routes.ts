@@ -234,7 +234,8 @@ export async function registerRoutes(
         connects: metrics?.imapConnects ?? 0,
         reconnects: metrics?.imapReconnects ?? 0
       },
-      pushNotifications: metrics?.pushNotifications ?? 0,
+      newMailNotifications: metrics?.newMailNotifications ?? 0,
+      pushDeliveries: metrics?.pushDeliveries ?? 0,
       aiCalls: metrics?.aiCalls ?? 0,
       sends: metrics?.sends ?? 0
     };
@@ -803,8 +804,9 @@ export async function registerRoutes(
 
     let queued: { id: string; sendAt: Date };
     try {
-      if (deps.metrics) deps.metrics.sends += 1;
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
+        // Counted when SMTP accepted it: not for cancelled, refused or failed sends.
+        if (deps.metrics) deps.metrics.sends += 1;
         try {
           await deps.accounts.recordSentRecipients(account.id, result.accepted, new Date());
         } catch (error) {

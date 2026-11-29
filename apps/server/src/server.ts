@@ -45,9 +45,9 @@ const tokenRevoker = new OAuthTokenRevoker(secrets);
 const imap = new ImapReceiver(secrets, oauthTokens);
 const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
+const metrics = new ServerMetrics();
 const push = createPushNotifier();
 
-const metrics = new ServerMetrics();
 const worker = new MailSyncWorker(accounts, imap, pop3, push, {
   metrics,
   mailbox: "INBOX",
@@ -203,6 +203,11 @@ function createPushNotifier(): PushNotifier {
       topic: env.APNS_TOPIC,
       production: env.APNS_PRODUCTION === "true"
     },
-    (target) => accounts.deletePushTarget(target)
+    (target) => accounts.deletePushTarget(target),
+    undefined,
+    undefined,
+    () => {
+      metrics.pushDeliveries += 1;
+    }
   );
 }
