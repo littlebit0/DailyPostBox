@@ -26,6 +26,7 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
+import { isValidTimeZone, type NotificationCenter } from "../notifications/NotificationCenter.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
 import {
@@ -153,6 +154,8 @@ export async function registerRoutes(
     sendQueue?: SendQueue;
     accounts: AccountRepository;
     snoozes: SnoozeStore;
+    /** Missing in tests that do not cover notification rules. */
+    notifications?: NotificationCenter;
     validateAccount: (account: MailAccount) => Promise<void>;
     fetchMessageContent: (
       account: MailAccount,
@@ -296,6 +299,7 @@ export async function registerRoutes(
       : "skipped";
     await deps.accounts.deleteAccount(params.id);
     await deps.snoozes.removeAccount(params.id);
+    await deps.notifications?.forgetAccount(params.id);
     return { revoke };
   });
 
@@ -319,14 +323,22 @@ export async function registerRoutes(
 
   app.patch("/accounts/:id/notifications", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = z.object({ enabled: z.boolean() }).parse(request.body);
+    const body = z.object({
+      enabled: z.boolean().optional(),
+      level: z.enum(["all", "vip", "off"]).optional()
+    }).refine((value) => value.enabled !== undefined || value.level !== undefined, {
+      message: "enabled or level is required."
+    }).parse(request.body);
     const account = await deps.accounts.getAccount(params.id);
 
     if (!account || account.userId !== demoUserId) {
       return reply.code(404).send({ error: "Account not found" });
     }
 
-    account.notificationsEnabled = body.enabled;
+    // The old switch maps onto the level; both stay consistent for older clients.
+    const level = body.level ?? (body.enabled ? "all" : "off");
+    account.notificationLevel = level;
+    account.notificationsEnabled = level !== "off";
     account.updatedAt = new Date();
     await deps.accounts.updateAccount(account);
 
@@ -464,6 +476,43 @@ export async function registerRoutes(
         receivedAt: message.receivedAt.toISOString(),
         ...flagState(message)
       }));
+  });
+
+  const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "use HH:MM");
+  const notificationSettingsSchema = z.object({
+    vips: z.array(z.string().max(320)).max(500),
+    quietHours: z.object({
+      start: hhmm,
+      end: hhmm,
+      timeZone: z.string().max(64).refine(isValidTimeZone, "unknown time zone"),
+      weekends: z.boolean()
+    }).nullable(),
+    showPreview: z.boolean()
+  });
+
+  app.get("/notification-settings", async (_request, reply) => {
+    if (!deps.notifications) return reply.code(404).send({ error: "Not available" });
+    return deps.notifications.getSettings();
+  });
+
+  app.put("/notification-settings", async (request, reply) => {
+    if (!deps.notifications) return reply.code(404).send({ error: "Not available" });
+    return deps.notifications.updateSettings(notificationSettingsSchema.parse(request.body));
+  });
+
+  // VIPs are added from a message, so one address at a time avoids
+  // overwriting a list another device changed meanwhile.
+  app.post("/notification-settings/vips", async (request, reply) => {
+    if (!deps.notifications) return reply.code(404).send({ error: "Not available" });
+    const { address, vip } = z.object({
+      address: z.string().min(3).max(320),
+      vip: z.boolean()
+    }).parse(request.body);
+    const settings = deps.notifications.getSettings();
+    const normalized = address.trim().toLowerCase();
+    const vips = settings.vips.filter((item) => item !== normalized);
+    if (vip) vips.push(normalized);
+    return deps.notifications.updateSettings({ ...settings, vips });
   });
 
   app.get("/accounts/:id/search", async (request, reply) => {

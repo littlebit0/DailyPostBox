@@ -232,6 +232,31 @@ class AppStrings {
   String get accountMessages => _ko ? '계정별 메일' : 'Account Mail';
   String get syncNow => _ko ? '동기화' : 'Sync';
   String get validateConnection => _ko ? '연결 테스트' : 'Test connection';
+  String notificationLevel(String level) => switch (level) {
+        'vip' => _ko ? 'VIP만' : 'VIPs only',
+        'off' => _ko ? '끔' : 'Off',
+        _ => _ko ? '모두' : 'All',
+      };
+  String get notificationRules => _ko ? '알림 규칙' : 'Notification rules';
+  String get notificationPreview => _ko ? '알림에 보낸 사람·제목 표시' : 'Show sender and subject';
+  String get notificationPreviewDescription => _ko
+      ? '끄면 잠금 화면 알림에 "새 메일"만 보입니다.'
+      : 'When off, lock-screen alerts only say "new mail".';
+  String get quietHours => _ko ? '방해 금지 시간' : 'Quiet hours';
+  String get quietHoursDescription => _ko
+      ? '이 시간에 온 메일은 끝난 뒤 한 번에 알려줍니다.'
+      : 'Mail arriving then is announced once afterwards.';
+  String get quietHoursRange => _ko ? '시작 · 끝' : 'Start · end';
+  String get quietWeekends => _ko ? '주말 내내 방해 금지' : 'Quiet all weekend';
+  String get vipSenders => _ko ? 'VIP 보낸 사람' : 'VIP senders';
+  String get vipSendersEmpty => _ko
+      ? '메일 화면에서 보낸 사람을 VIP로 지정하세요. "VIP만" 계정은 이들의 메일만 알립니다.'
+      : 'Mark senders as VIP from a message. "VIPs only" accounts alert only for them.';
+  String removeVip(String address) => _ko ? '$address VIP 해제' : 'Remove VIP $address';
+  String get markVip => _ko ? 'VIP로 지정' : 'Mark sender as VIP';
+  String get unmarkVip => _ko ? 'VIP 해제' : 'Remove sender from VIPs';
+  String get notificationSettingsFailed =>
+      _ko ? '알림 설정을 저장하지 못했습니다.' : 'Could not save notification settings.';
   String get accountNotifications =>
       _ko ? '이 계정의 새 메일 알림' : 'New mail notifications for this account';
   String get deleteAccount => _ko ? '삭제' : 'Delete';

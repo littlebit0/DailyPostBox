@@ -419,6 +419,38 @@ class MailApiClient {
     );
   }
 
+  Future<void> setAccountNotificationLevel(String accountId, String level) async {
+    await _dio.patch(
+      '/accounts/$accountId/notifications',
+      data: {'level': level},
+    );
+  }
+
+  Future<NotificationSettings> fetchNotificationSettings() async {
+    final response =
+        await _dio.get<Map<String, dynamic>>('/notification-settings');
+    return NotificationSettings.fromJson(response.data ?? const {});
+  }
+
+  Future<NotificationSettings> saveNotificationSettings(
+    NotificationSettings settings,
+  ) async {
+    final response = await _dio.put<Map<String, dynamic>>(
+      '/notification-settings',
+      data: settings.toJson(),
+    );
+    return NotificationSettings.fromJson(response.data ?? const {});
+  }
+
+  /// Adds or removes one VIP sender without overwriting the rest of the list.
+  Future<NotificationSettings> setVip(String address, bool vip) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/notification-settings/vips',
+      data: {'address': address, 'vip': vip},
+    );
+    return NotificationSettings.fromJson(response.data ?? const {});
+  }
+
   /// Returns the OAuth revoke outcome: revoked, skipped, unsupported or failed.
   Future<String> deleteAccount(String accountId) async {
     final response = await _dio.delete('/accounts/$accountId');
@@ -588,6 +620,71 @@ class OAuthSessionStatus {
       emailAddress: json['emailAddress'] as String?,
     );
   }
+}
+
+/// Server-side notification rules shared by every device of the user.
+class NotificationSettings {
+  const NotificationSettings({
+    this.vips = const [],
+    this.quietStart,
+    this.quietEnd,
+    this.timeZone = 'Asia/Seoul',
+    this.quietWeekends = false,
+    this.showPreview = true,
+  });
+
+  final List<String> vips;
+
+  /// "HH:MM"; both null when there are no quiet hours.
+  final String? quietStart;
+  final String? quietEnd;
+  final String timeZone;
+  final bool quietWeekends;
+  final bool showPreview;
+
+  bool get hasQuietHours => quietStart != null && quietEnd != null;
+
+  factory NotificationSettings.fromJson(Map<String, dynamic> json) {
+    final quiet = json['quietHours'] as Map<String, dynamic>?;
+    return NotificationSettings(
+      vips: [for (final item in json['vips'] as List? ?? const []) item as String],
+      quietStart: quiet?['start'] as String?,
+      quietEnd: quiet?['end'] as String?,
+      timeZone: quiet?['timeZone'] as String? ?? 'Asia/Seoul',
+      quietWeekends: quiet?['weekends'] as bool? ?? false,
+      showPreview: json['showPreview'] as bool? ?? true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'vips': vips,
+        'quietHours': hasQuietHours
+            ? {
+                'start': quietStart,
+                'end': quietEnd,
+                'timeZone': timeZone,
+                'weekends': quietWeekends,
+              }
+            : null,
+        'showPreview': showPreview,
+      };
+
+  NotificationSettings copyWith({
+    List<String>? vips,
+    String? quietStart,
+    String? quietEnd,
+    bool clearQuiet = false,
+    bool? quietWeekends,
+    bool? showPreview,
+  }) =>
+      NotificationSettings(
+        vips: vips ?? this.vips,
+        quietStart: clearQuiet ? null : quietStart ?? this.quietStart,
+        quietEnd: clearQuiet ? null : quietEnd ?? this.quietEnd,
+        timeZone: timeZone,
+        quietWeekends: quietWeekends ?? this.quietWeekends,
+        showPreview: showPreview ?? this.showPreview,
+      );
 }
 
 class MailSummary {
@@ -910,6 +1007,7 @@ class MailAccountSummary {
     this.idleSupported,
     this.capabilitiesCheckedAtLabel = '',
     this.notificationsEnabled = true,
+    this.notificationLevel = 'all',
   });
 
   final String id;
@@ -926,6 +1024,9 @@ class MailAccountSummary {
   // Server is still filling thread metadata for older messages.
   final bool threadBackfilling;
   final bool notificationsEnabled;
+
+  /// all, vip (VIP senders only) or off.
+  final String notificationLevel;
 
   /// Null until the server has logged in and read the IMAP capabilities.
   final bool? idleSupported;
@@ -957,6 +1058,8 @@ class MailAccountSummary {
         capabilities?['checkedAt'] as String?,
       ),
       notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
+      notificationLevel: json['notificationLevel'] as String? ??
+          ((json['notificationsEnabled'] as bool? ?? true) ? 'all' : 'off'),
     );
   }
 }

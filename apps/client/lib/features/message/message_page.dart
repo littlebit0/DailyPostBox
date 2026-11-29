@@ -7,6 +7,7 @@ import '../../services/browser_launcher.dart';
 import '../../services/mail_api_client.dart';
 import '../accounts/account_providers.dart';
 import '../../widgets/app_shell.dart';
+import '../settings/notification_settings_section.dart';
 import 'attachment_list.dart';
 import 'html_message_body.dart';
 import 'linked_message_body.dart';
@@ -203,6 +204,22 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 ),
               ),
             ],
+            if (message.value case final item?)
+              if (ref.watch(notificationSettingsProvider).valueOrNull
+                  case final rules?)
+                Builder(builder: (context) {
+                  final address = vipAddress(item.sender);
+                  final vip = rules.vips.contains(address);
+                  return IconButton(
+                    tooltip: vip ? strings.unmarkVip : strings.markVip,
+                    onPressed: () => saveNotificationSettings(
+                      ref,
+                      context,
+                      (client) => client.setVip(address, !vip),
+                    ),
+                    icon: Icon(vip ? Icons.person_remove_alt_1 : Icons.person_add_alt_1),
+                  );
+                }),
             if (message.value case final item?) ...[
               IconButton(
                 tooltip: strings.reply,

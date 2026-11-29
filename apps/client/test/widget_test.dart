@@ -2272,6 +2272,11 @@ class _FlagApi extends MailApiClient {
     );
   }
 
+  // No real server in tests: default rules, so no request stays pending.
+  @override
+  Future<NotificationSettings> fetchNotificationSettings() async =>
+      const NotificationSettings();
+
   @override
   Future<void> setMessageFlags({
     required String accountId,
