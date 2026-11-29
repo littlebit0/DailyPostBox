@@ -26,6 +26,8 @@ export class MailSyncWorker {
   private static readonly backfillBatch = 50;
   private readonly stopHandlers = new Map<string, () => Promise<void>>();
   private readonly pollingTimers = new Map<string, NodeJS.Timeout>();
+  // Watch-to-poll switches in progress; stopAccount() drops them.
+  private readonly modeSwitches = new Map<string, object>();
   // accountId -> running backfill; stopAccount/stop drop the token to cancel it.
   private readonly backfills = new Map<string, { token: object; done: Promise<void>; saving?: Promise<unknown> }>();
   private readonly syncPromises = new Map<string, Promise<void>>();
@@ -70,6 +72,11 @@ export class MailSyncWorker {
     const stillWanted = this.pendingStarts.get(account.id) === start;
     if (stillWanted) this.pendingStarts.delete(account.id);
     if (!stillWanted || this.pollingTimers.has(account.id)) {
+      return;
+    }
+    // The first sync's login may have shown IDLE support: watch right away.
+    if (supportsImapIdle(account)) {
+      if (!this.stopHandlers.has(account.id)) await this.startImapAccount(account);
       return;
     }
 
@@ -216,6 +223,7 @@ export class MailSyncWorker {
 
   async stopAccount(accountId: string): Promise<void> {
     this.pendingStarts.delete(accountId);
+    this.modeSwitches.delete(accountId);
     this.syncPromises.delete(accountId);
     this.syncTokens.delete(accountId);
     const backfill = this.backfills.get(accountId);
@@ -376,12 +384,18 @@ export class MailSyncWorker {
     if (supportsImapIdle(account) && polling) {
       clearInterval(this.pollingTimers.get(account.id));
       this.pollingTimers.delete(account.id);
-      await this.startImapAccount(account);
+      // A watcher may already run (e.g. started by a re-validation).
+      if (!watching) await this.startImapAccount(account);
     } else if (!supportsImapIdle(account) && watching) {
+      // stopAccount() during the logout below cancels the switch.
+      const token = {};
+      this.modeSwitches.set(account.id, token);
       const stop = this.stopHandlers.get(account.id);
       this.stopHandlers.delete(account.id);
       await stop?.().catch(() => undefined);
-      this.startImapPolling(account);
+      if (this.modeSwitches.get(account.id) !== token) return;
+      this.modeSwitches.delete(account.id);
+      if (!this.pollingTimers.has(account.id)) this.startImapPolling(account);
     }
   }
 

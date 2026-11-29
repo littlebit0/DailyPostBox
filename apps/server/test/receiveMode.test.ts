@@ -130,3 +130,93 @@ test("the poll interval can be set to 1, 5 or 15 minutes", async () => {
   const list = await app.inject({ url: "/accounts" });
   assert.equal(list.json()[0].receiveMode, "poll");
 });
+
+test("IDLE found by the first sync starts a watcher, not a polling timer", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = customAccount();
+  await accounts.addAccount(account);
+  let watches = 0;
+  let syncs = 0;
+  const syncWorker = worker(accounts, {
+    fetchLatestBatches: async (target: MailAccount) => {
+      syncs += 1;
+      target.incomingCapabilities = capabilities(true);
+      return undefined;
+    },
+    watch: async () => {
+      watches += 1;
+      return async () => undefined;
+    }
+  }, 10);
+  try {
+    await syncWorker.startAccount(account);
+    assert.equal(watches, 1);
+    const before = syncs;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // No 10 ms polling timer was installed.
+    assert.equal(syncs, before);
+  } finally {
+    await syncWorker.stop();
+  }
+});
+
+test("an account stopped during a watch-to-poll switch gets no polling timer", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = { ...customAccount(), providerId: "naver" as const, connectionOverride: undefined };
+  await accounts.addAccount(account);
+  let releaseLogout: () => void = () => undefined;
+  let syncs = 0;
+  const syncWorker = worker(accounts, {
+    fetchLatestBatches: async () => {
+      syncs += 1;
+      return undefined;
+    },
+    watch: async (target: MailAccount) => {
+      target.incomingCapabilities = capabilities(false);
+      return () => new Promise<void>((resolve) => {
+        releaseLogout = resolve;
+      });
+    }
+  }, 10);
+  try {
+    void syncWorker.startAccount(account);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await syncWorker.stopAccount(account.id);
+    releaseLogout();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const after = syncs;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(syncs, after);
+  } finally {
+    await syncWorker.stop();
+  }
+});
+
+test("dropping the polling timer keeps an already running watcher", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = customAccount();
+  await accounts.addAccount(account);
+  let watches = 0;
+  let measured = false;
+  const syncWorker = worker(accounts, {
+    fetchLatestBatches: async (target: MailAccount) => {
+      if (measured) target.incomingCapabilities = capabilities(true);
+      return undefined;
+    },
+    watch: async () => {
+      watches += 1;
+      return async () => undefined;
+    }
+  });
+  try {
+    await syncWorker.startAccount(account); // polled: no IDLE known yet
+    measured = true;
+    account.incomingCapabilities = capabilities(true);
+    // A re-validation resumes the account: a watcher starts beside the timer.
+    await syncWorker.startAccount(account);
+    await syncWorker.syncAccount(account);
+    assert.equal(watches, 1);
+  } finally {
+    await syncWorker.stop();
+  }
+});
