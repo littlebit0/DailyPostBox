@@ -53,7 +53,12 @@ class ComposePage extends ConsumerStatefulWidget {
 class _ComposePageState extends ConsumerState<ComposePage> {
   final _toAddresses = <String>[];
   final _toController = TextEditingController();
+  final _ccAddresses = <String>[];
   final _ccController = TextEditingController();
+  final _bccAddresses = <String>[];
+  final _bccController = TextEditingController();
+  // Cc/Bcc stay folded away until used.
+  bool _showCopies = false;
   final _subjectController = TextEditingController();
   final _bodyController = TextEditingController();
   String? _accountId;
@@ -73,20 +78,25 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       _toController.text = draft.to;
       commitRecipientText(_toAddresses, _toController);
       _ccController.text = draft.cc;
+      commitRecipientText(_ccAddresses, _ccController);
+      _bccController.text = draft.bcc;
+      commitRecipientText(_bccAddresses, _bccController);
       _subjectController.text = draft.subject;
       _bodyController.text = draft.body;
     } else if (reply != null) {
       _toAddresses.addAll(reply.to);
-      _ccController.text = reply.cc.join(', ');
+      _ccAddresses.addAll(reply.cc);
       _subjectController.text = reply.subject;
       _bodyController.text = reply.body;
     }
+    _showCopies = _ccAddresses.isNotEmpty || _bccAddresses.isNotEmpty;
   }
 
   @override
   void dispose() {
     _toController.dispose();
     _ccController.dispose();
+    _bccController.dispose();
     _subjectController.dispose();
     _bodyController.dispose();
     super.dispose();
@@ -170,13 +180,31 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                     addresses: _toAddresses,
                     controller: _toController,
                   ),
-                  if (_ccController.text.isNotEmpty) ...[
+                  if (_showCopies) ...[
                     const SizedBox(height: 12),
-                    TextField(
+                    RecipientField(
+                      label: strings.cc,
+                      errorText: strings.invalidRecipient,
+                      suggest: ref.read(mailApiClientProvider).suggestContacts,
+                      addresses: _ccAddresses,
                       controller: _ccController,
-                      decoration: InputDecoration(labelText: strings.cc),
                     ),
-                  ],
+                    const SizedBox(height: 12),
+                    RecipientField(
+                      label: strings.bcc,
+                      errorText: strings.invalidRecipient,
+                      suggest: ref.read(mailApiClientProvider).suggestContacts,
+                      addresses: _bccAddresses,
+                      controller: _bccController,
+                    ),
+                  ] else
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton(
+                        onPressed: () => setState(() => _showCopies = true),
+                        child: Text(strings.addCcBcc),
+                      ),
+                    ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: _subjectController,
@@ -303,9 +331,20 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     void report(String message) =>
         messenger.showSnackBar(SnackBar(content: Text(message)));
 
-    if (commitRecipientText(_toAddresses, _toController)) setState(() {});
+    // Text still in the fields counts as typed addresses.
+    final typed = [
+      commitRecipientText(_toAddresses, _toController),
+      commitRecipientText(_ccAddresses, _ccController),
+      commitRecipientText(_bccAddresses, _bccController),
+    ];
+    if (typed.contains(true)) setState(() {});
     final to = List<String>.unmodifiable(_toAddresses);
-    if (to.isEmpty || hasInvalidRecipient(to)) {
+    final cc = List<String>.unmodifiable(_ccAddresses);
+    final bcc = List<String>.unmodifiable(_bccAddresses);
+    if (to.isEmpty ||
+        hasInvalidRecipient(to) ||
+        hasInvalidRecipient(cc) ||
+        hasInvalidRecipient(bcc)) {
       report(to.isEmpty ? strings.recipientRequired : strings.invalidRecipient);
       return;
     }
@@ -326,7 +365,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       receipt = await client.sendMail(
         accountId: accountId,
         to: to,
-        cc: _addresses(_ccController.text),
+        cc: cc,
+        bcc: bcc,
         subject: _subjectController.text,
         body: _bodyController.text,
         delaySeconds: delay,
@@ -381,12 +421,6 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       context.go('/accounts/$accountId/mail');
     }
   }
-
-  List<String> _addresses(String value) => value
-      .split(',')
-      .map((item) => item.trim())
-      .where((item) => item.isNotEmpty)
-      .toList();
 }
 
 /// Polls the queued send after the undo window; on failure offers to reopen the draft.
