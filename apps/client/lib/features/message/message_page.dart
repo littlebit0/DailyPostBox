@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,6 +7,7 @@ import '../../core/i18n/language_controller.dart';
 import '../../services/browser_launcher.dart';
 import '../../services/mail_api_client.dart';
 import '../accounts/account_providers.dart';
+import '../accounts/folder_page.dart';
 import '../../widgets/app_shell.dart';
 import 'attachment_list.dart';
 import 'html_message_body.dart';
@@ -17,6 +19,7 @@ typedef MessageRequest = ({
   String messageId,
   String accountId,
   bool remoteImages,
+  String? mailbox,
 });
 
 // autoDispose: a failed /features check is retried the next time a message opens.
@@ -39,6 +42,7 @@ final messageProvider = FutureProvider.family<MessageDetail, MessageRequest>((
         accountId: request.accountId,
         messageId: request.messageId,
         remoteImages: request.remoteImages,
+        mailbox: request.mailbox,
       );
 });
 
@@ -47,10 +51,14 @@ class MessagePage extends ConsumerStatefulWidget {
     super.key,
     required this.messageId,
     required this.accountId,
+    this.mailbox,
   });
 
   final String messageId;
   final String accountId;
+
+  /// Folder other than INBOX the message was opened from; null for INBOX.
+  final String? mailbox;
 
   @override
   ConsumerState<MessagePage> createState() => _MessagePageState();
@@ -64,7 +72,8 @@ class _MessagePageState extends ConsumerState<MessagePage> {
   void didUpdateWidget(MessagePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.messageId != widget.messageId ||
-        oldWidget.accountId != widget.accountId) {
+        oldWidget.accountId != widget.accountId ||
+        oldWidget.mailbox != widget.mailbox) {
       _showRemoteImages = false;
     }
   }
@@ -76,6 +85,12 @@ class _MessagePageState extends ConsumerState<MessagePage> {
 
   String get messageId => widget.messageId;
   String get accountId => widget.accountId;
+  String? get mailbox => isOtherMailbox(widget.mailbox) ? widget.mailbox : null;
+
+  // Where the back button and a finished move return to.
+  String get _listLocation => mailbox == null
+      ? '/accounts/$accountId/mail'
+      : folderLocation(accountId, mailbox!);
 
   // Last server-confirmed values (null = as loaded); failures roll back to these.
   bool? _confirmedSeen;
@@ -109,6 +124,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
               messageId: messageId,
               seen: seen,
               flagged: flagged,
+              mailbox: mailbox,
             ),
       );
       _queue = run.catchError((_) {});
@@ -116,11 +132,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       if (seen != null) _confirmedSeen = seen;
       if (flagged != null) _confirmedFlagged = flagged;
       container.invalidate(accountMessagesProvider(id));
+      if (mailbox != null) container.invalidate(folderMessagesProvider);
       container.invalidate(
         messageProvider((
           messageId: messageId,
           accountId: id,
           remoteImages: _showRemoteImages,
+          mailbox: mailbox,
         )),
       );
     } catch (_) {
@@ -142,7 +160,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     final item = value.valueOrNull;
     if (item == null || _autoMarked) return;
     _autoMarked = true;
-    if (!item.seen) _setFlags(seen: true);
+    if (!item.seen && ref.read(markReadOnOpenProvider)) _setFlags(seen: true);
   }
 
   @override
@@ -151,8 +169,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       messageId: messageId,
       accountId: accountId,
       remoteImages: _showRemoteImages,
+      mailbox: mailbox,
     );
     final message = ref.watch(messageProvider(request));
+    final folders = ref.watch(mailboxesProvider(accountId)).valueOrNull;
+    final currentRole = mailbox == null
+        ? 'inbox'
+        : folders?.where((item) => item.path == mailbox).firstOrNull?.role;
     final detail = message.valueOrNull;
     if (!_autoMarked && detail != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -163,7 +186,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     final flagged = _flagged ?? detail?.flagged ?? false;
     final strings = ref.watch(appStringsProvider);
     final summaryEnabled = ref.watch(aiSummaryEnabledProvider).value == true;
-    final mailboxPath = '/accounts/$accountId/mail';
+    final mailboxPath = _listLocation;
 
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -202,6 +225,40 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                       : Icons.drafts_outlined,
                 ),
               ),
+              // Only IMAP accounts list folders; POP3 has nowhere to move mail.
+              if (folders != null) ...[
+                if (currentRole != 'archive' && currentRole != 'all')
+                  IconButton(
+                    tooltip: strings.archiveMessage,
+                    onPressed: () => _move('archive'),
+                    icon: const Icon(Icons.archive_outlined),
+                  ),
+                if (currentRole == 'trash')
+                  IconButton(
+                    tooltip: strings.deleteForever,
+                    onPressed: () => _move('delete'),
+                    icon: const Icon(Icons.delete_forever_outlined),
+                  )
+                else
+                  IconButton(
+                    tooltip: strings.trashMessage,
+                    onPressed: () => _move('trash'),
+                    icon: const Icon(Icons.delete_outline),
+                  ),
+                PopupMenuButton<String>(
+                  tooltip: strings.moveToFolder,
+                  icon: const Icon(Icons.drive_file_move_outlined),
+                  onSelected: (path) => _move('move', destination: path),
+                  itemBuilder: (context) => [
+                    for (final folder in folders)
+                      if (folder.path != (mailbox ?? 'INBOX'))
+                        PopupMenuItem(
+                          value: folder.path,
+                          child: Text(strings.mailboxLabel(folder)),
+                        ),
+                  ],
+                ),
+              ],
             ],
             if (message.value case final item?) ...[
               IconButton(
@@ -223,34 +280,36 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 icon: const Icon(Icons.forward),
               ),
             ],
-            PopupMenuButton<String>(
-              tooltip: strings.snooze,
-              icon: const Icon(Icons.snooze),
-              onSelected: (choice) =>
-                  widget._snooze(context, ref, strings, choice, accountId),
-              itemBuilder: (context) {
-                final now = DateTime.now();
-                return [
-                  if (snoozeTonight(now).isAfter(now))
+            // Snooze hides stored INBOX mail only.
+            if (mailbox == null)
+              PopupMenuButton<String>(
+                tooltip: strings.snooze,
+                icon: const Icon(Icons.snooze),
+                onSelected: (choice) =>
+                    widget._snooze(context, ref, strings, choice, accountId),
+                itemBuilder: (context) {
+                  final now = DateTime.now();
+                  return [
+                    if (snoozeTonight(now).isAfter(now))
+                      PopupMenuItem(
+                        value: 'tonight',
+                        child: Text(strings.snoozeTonight),
+                      ),
                     PopupMenuItem(
-                      value: 'tonight',
-                      child: Text(strings.snoozeTonight),
+                      value: 'tomorrow',
+                      child: Text(strings.snoozeTomorrow),
                     ),
-                  PopupMenuItem(
-                    value: 'tomorrow',
-                    child: Text(strings.snoozeTomorrow),
-                  ),
-                  PopupMenuItem(
-                    value: 'nextWeek',
-                    child: Text(strings.snoozeNextWeek),
-                  ),
-                  PopupMenuItem(
-                    value: 'custom',
-                    child: Text(strings.snoozeCustom),
-                  ),
-                ];
-              },
-            ),
+                    PopupMenuItem(
+                      value: 'nextWeek',
+                      child: Text(strings.snoozeNextWeek),
+                    ),
+                    PopupMenuItem(
+                      value: 'custom',
+                      child: Text(strings.snoozeCustom),
+                    ),
+                  ];
+                },
+              ),
           ],
         ),
         Expanded(
@@ -296,6 +355,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                   _SummaryCard(
                     accountId: accountId,
                     messageId: messageId,
+                    mailbox: mailbox,
                     strings: strings,
                   ),
                 if (item.remoteImageCount > 0 && !_showRemoteImages)
@@ -311,6 +371,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                   AttachmentList(
                     accountId: accountId,
                     messageId: messageId,
+                    mailbox: mailbox,
                     attachments: item.attachments,
                   ),
               ],
@@ -324,12 +385,76 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     );
 
     return AppShell(
-      selectedDestinationId: AppShell.accountDestinationId(accountId),
+      selectedDestinationId: mailbox == null
+          ? AppShell.accountDestinationId(accountId)
+          : AppShell.folderDestinationId(accountId, mailbox!),
+      // Other folders are never cached, so only INBOX mail can be offline.
       cachePaths: [
-        MailApiClient.messagePath(accountId: accountId, messageId: messageId),
+        if (mailbox == null)
+          MailApiClient.messagePath(accountId: accountId, messageId: messageId),
       ],
       child: content,
     );
+  }
+
+  Future<void> _move(String action, {String? destination}) async {
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    final router = GoRouter.of(context);
+    // The container outlives this page, so it is safe to use after the await.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final back = _listLocation;
+    if (action == 'delete') {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(strings.deleteForeverTitle),
+          content: Text(strings.deleteForeverBody),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(strings.cancel),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(strings.deleteForever),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    try {
+      final to = await container.read(mailApiClientProvider).moveMessage(
+            accountId: accountId,
+            messageId: messageId,
+            action: action,
+            mailbox: mailbox,
+            destination: destination,
+          );
+      container.invalidate(accountMessagesProvider(accountId));
+      container.invalidate(folderMessagesProvider);
+      final folder = container
+          .read(mailboxesProvider(accountId))
+          .valueOrNull
+          ?.where((item) => item.path == to)
+          .firstOrNull;
+      messenger.showSnackBar(SnackBar(
+        content: Text(to == null
+            ? strings.messageDeleted
+            : strings
+                .movedTo(folder == null ? to : strings.mailboxLabel(folder))),
+      ));
+      router.go(back, extra: const {'disableTransition': true});
+    } catch (error) {
+      final data = error is DioException ? error.response?.data : null;
+      final code = data is Map ? data['code'] : null;
+      messenger.showSnackBar(SnackBar(
+        content: Text(code == 'no_mailbox' && action != 'move'
+            ? strings.noMailboxFor(action)
+            : strings.moveFailed),
+      ));
+    }
   }
 
   void _reply(
@@ -543,10 +668,12 @@ class _SummaryCard extends ConsumerStatefulWidget {
     required this.accountId,
     required this.messageId,
     required this.strings,
+    this.mailbox,
   });
 
   final String accountId;
   final String messageId;
+  final String? mailbox;
   final AppStrings strings;
 
   @override
@@ -569,6 +696,7 @@ class _SummaryCardState extends ConsumerState<_SummaryCard> {
           .summarizeMessage(
             accountId: widget.accountId,
             messageId: widget.messageId,
+            mailbox: widget.mailbox,
           );
       if (mounted) setState(() => _summary = text);
     } catch (_) {
