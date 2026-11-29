@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -267,5 +268,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(Image), findsOneWidget);
     expect(find.text('photo.png'), findsNWidgets(2));
+  });
+
+  test('opened copies older than a day are removed, newer ones and others kept', () async {
+    final temp = await Directory.systemTemp.createTemp('cleanup_test_');
+    addTearDown(() => temp.delete(recursive: true));
+    final old = await Directory('${temp.path}/${openedCopyPrefix}old').create();
+    final fresh = await Directory('${temp.path}/${openedCopyPrefix}fresh').create();
+    final other = await Directory('${temp.path}/something_else').create();
+    await removeOldOpenedCopies(
+      temp,
+      maxAge: Duration.zero,
+      now: DateTime.now().add(const Duration(seconds: 5)),
+    );
+    expect(old.existsSync(), isFalse);
+    expect(fresh.existsSync(), isFalse);
+    expect(other.existsSync(), isTrue);
+    final kept = await Directory('${temp.path}/${openedCopyPrefix}kept').create();
+    await removeOldOpenedCopies(temp);
+    expect(kept.existsSync(), isTrue);
   });
 }

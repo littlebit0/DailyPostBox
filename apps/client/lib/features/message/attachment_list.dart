@@ -8,6 +8,33 @@ import '../../core/i18n/language_controller.dart';
 import '../../services/browser_launcher.dart';
 import '../../services/mail_api_client.dart';
 
+const openedCopyPrefix = 'attachment_open_';
+
+/// Copies handed to the default app cannot be deleted right away (the app
+/// may still be reading them), so ones older than a day go on the next open.
+Future<void> removeOldOpenedCopies(
+  Directory temp, {
+  Duration maxAge = const Duration(days: 1),
+  DateTime? now,
+}) async {
+  final cutoff = (now ?? DateTime.now()).subtract(maxAge);
+  try {
+    await for (final entry in temp.list(followLinks: false)) {
+      if (entry is! Directory ||
+          !entry.uri.pathSegments.reversed
+              .firstWhere((part) => part.isNotEmpty, orElse: () => '')
+              .startsWith(openedCopyPrefix)) {
+        continue;
+      }
+      if ((await entry.stat()).modified.isBefore(cutoff)) {
+        await entry.delete(recursive: true);
+      }
+    }
+  } catch (_) {
+    // Best effort: a copy that cannot be removed now is tried next time.
+  }
+}
+
 class AttachmentList extends ConsumerWidget {
   const AttachmentList({
     super.key,
@@ -123,8 +150,10 @@ class AttachmentList extends ConsumerWidget {
   ) async {
     final strings = ref.read(appStringsProvider);
     final messenger = ScaffoldMessenger.of(context);
+    await removeOldOpenedCopies(Directory.systemTemp);
+    Directory? dir;
     try {
-      final dir = await Directory.systemTemp.createTemp('attachment_open_');
+      dir = await Directory.systemTemp.createTemp(openedCopyPrefix);
       // Only the base name: a crafted filename must not escape the temp dir.
       final name = attachment.filename.split(RegExp(r'[/\\]')).last;
       final path = '${dir.path}/${name.isEmpty ? 'attachment' : name}';
@@ -136,6 +165,8 @@ class AttachmentList extends ConsumerWidget {
           );
       if (!await openLocalFile(path)) throw StateError('no app');
     } catch (_) {
+      // Nothing opened it, so the copy can go now.
+      await dir?.delete(recursive: true).catchError((_) => dir!);
       messenger.showSnackBar(
         SnackBar(content: Text(strings.attachmentOpenFailed)),
       );
