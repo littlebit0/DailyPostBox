@@ -11,6 +11,7 @@ import 'failed_sends.dart';
 import 'pending_sends.dart';
 import 'recipient_field.dart';
 import 'reply_draft.dart';
+import 'templates.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 
 final composeAccountsProvider = FutureProvider<List<MailAccountSummary>>((ref) {
@@ -112,6 +113,22 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           ),
           title: Text(strings.compose),
           actions: [
+            PopupMenuButton<Object>(
+              tooltip: strings.templates,
+              icon: const Icon(Icons.text_snippet_outlined),
+              onSelected: (choice) => choice is MailTemplate
+                  ? _insertTemplate(choice)
+                  : _saveAsTemplate(),
+              itemBuilder: (context) => [
+                for (final template in ref.read(templatesProvider))
+                  PopupMenuItem<Object>(value: template, child: Text(template.name)),
+                if (ref.read(templatesProvider).isNotEmpty) const PopupMenuDivider(),
+                PopupMenuItem<Object>(
+                  value: 'save',
+                  child: Text(strings.saveAsTemplate),
+                ),
+              ],
+            ),
             IconButton(
               tooltip: strings.send,
               onPressed: _sending ? null : _send,
@@ -265,8 +282,77 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     );
   }
 
-  String _signatureOf(List<MailAccountSummary> items, String? accountId) =>
-      items.where((a) => a.id == accountId).firstOrNull?.signature ?? '';
+  // Replies and forwards follow the account's "replies" choice.
+  String _signatureOf(List<MailAccountSummary> items, String? accountId) {
+    final account = items.where((a) => a.id == accountId).firstOrNull;
+    if (account == null) return '';
+    final wanted = widget.reply != null
+        ? account.signatureForReplies
+        : account.signatureForNew;
+    return wanted ? account.signature : '';
+  }
+
+  void _insertTemplate(MailTemplate template) {
+    final applied = applyTemplate(
+      template,
+      subject: _subjectController.text,
+      body: _bodyController.text,
+    );
+    setState(() {
+      _subjectController.text = applied.subject;
+      _bodyController.value = TextEditingValue(
+        text: applied.body,
+        // Cursor right after the inserted text, before signature and quote.
+        selection: TextSelection.collapsed(offset: template.body.length),
+      );
+    });
+  }
+
+  /// Saves what the user wrote (without the signature or a reply quote).
+  Future<void> _saveAsTemplate() async {
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    var body = _bodyController.text;
+    final quote = widget.initialDraft == null ? widget.reply?.body ?? '' : '';
+    if (quote.isNotEmpty && body.endsWith(quote)) {
+      body = body.substring(0, body.length - quote.length);
+    }
+    final block = _signatureSeparator + _signature;
+    if (_signature.isNotEmpty && body.endsWith(block)) {
+      body = body.substring(0, body.length - block.length);
+    }
+    final name = TextEditingController(text: _subjectController.text.trim());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(strings.saveAsTemplate),
+        content: TextField(
+          controller: name,
+          autofocus: true,
+          decoration: InputDecoration(labelText: strings.templateName),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(strings.save),
+          ),
+        ],
+      ),
+    );
+    final label = name.text.trim();
+    name.dispose();
+    if (confirmed != true || label.isEmpty) return;
+    await ref.read(templatesProvider.notifier).save(MailTemplate(
+          name: label,
+          subject: _subjectController.text,
+          body: body.trimRight(),
+        ));
+    messenger.showSnackBar(SnackBar(content: Text(strings.templateSaved(label))));
+  }
 
   void _useSignatureOf(List<MailAccountSummary> items, String? accountId) {
     final next = _signatureOf(items, accountId);

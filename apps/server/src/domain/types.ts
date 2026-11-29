@@ -48,6 +48,8 @@ export interface MailAccount {
   emailAddress: string;
   displayName?: string;
   signature?: string;
+  /** Where the signature goes; missing means both, as before the option. */
+  signatureUse?: { newMail: boolean; replies: boolean };
   authMode: AuthMode;
   incomingProtocol: MailProtocol;
   encryptedSecretRef: string;

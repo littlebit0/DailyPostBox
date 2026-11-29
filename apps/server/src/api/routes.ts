@@ -301,7 +301,11 @@ export async function registerRoutes(
 
   app.put("/accounts/:id/signature", async (request, reply) => {
     const params = z.object({ id: z.string() }).parse(request.params);
-    const body = z.object({ signature: z.string().max(2000) }).parse(request.body);
+    const body = z.object({
+      signature: z.string().max(2000),
+      useForNew: z.boolean().optional(),
+      useForReplies: z.boolean().optional()
+    }).parse(request.body);
     const account = await deps.accounts.getAccount(params.id);
 
     if (!account || account.userId !== demoUserId) {
@@ -310,6 +314,12 @@ export async function registerRoutes(
 
     const signature = body.signature.trim();
     account.signature = signature || undefined;
+    if (body.useForNew !== undefined || body.useForReplies !== undefined) {
+      account.signatureUse = {
+        newMail: body.useForNew ?? account.signatureUse?.newMail ?? true,
+        replies: body.useForReplies ?? account.signatureUse?.replies ?? true
+      };
+    }
     account.updatedAt = new Date();
     await deps.accounts.updateAccount(account);
 

@@ -8,6 +8,7 @@ import '../../services/push_service.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 import '../../widgets/app_shell.dart';
+import '../message/templates.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -72,6 +73,29 @@ class SettingsPage extends ConsumerWidget {
                       }
                     },
                   ),
+                ),
+                ExpansionTile(
+                  leading: const Icon(Icons.text_snippet_outlined),
+                  title: Text(strings.templates),
+                  children: [
+                    if (ref.watch(templatesProvider).isEmpty)
+                      ListTile(title: Text(strings.noTemplates)),
+                    for (final template in ref.watch(templatesProvider))
+                      ListTile(
+                        title: Text(template.name),
+                        subtitle: Text(
+                          template.subject.isEmpty ? template.body : template.subject,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: IconButton(
+                          tooltip: strings.deleteTemplate(template.name),
+                          onPressed: () =>
+                              ref.read(templatesProvider.notifier).remove(template.name),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                      ),
+                  ],
                 ),
                 ListTile(
                   leading: const Icon(Icons.notifications_active_outlined),

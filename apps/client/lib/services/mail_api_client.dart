@@ -397,10 +397,16 @@ class MailApiClient {
   Future<void> updateAccountSignature({
     required String accountId,
     required String signature,
+    bool? useForNew,
+    bool? useForReplies,
   }) async {
     await _dio.put(
       '/accounts/$accountId/signature',
-      data: {'signature': signature},
+      data: {
+        'signature': signature,
+        if (useForNew != null) 'useForNew': useForNew,
+        if (useForReplies != null) 'useForReplies': useForReplies,
+      },
     );
   }
 
@@ -906,6 +912,8 @@ class MailAccountSummary {
     required this.initialSync,
     required this.lastSyncedAtLabel,
     this.signature = '',
+    this.signatureForNew = true,
+    this.signatureForReplies = true,
     this.threadBackfilling = false,
     this.idleSupported,
     this.capabilitiesCheckedAtLabel = '',
@@ -916,6 +924,10 @@ class MailAccountSummary {
   final String providerId;
   final String emailAddress;
   final String signature;
+
+  /// Whether the signature goes into new mail / replies and forwards.
+  final bool signatureForNew;
+  final bool signatureForReplies;
   final String incomingProtocol;
   final String authMode;
   final String syncStatus;
@@ -951,6 +963,8 @@ class MailAccountSummary {
           : null,
       lastSyncedAtLabel: _formatReceivedAt(json['lastSyncedAt'] as String?),
       signature: json['signature'] as String? ?? '',
+      signatureForNew: (json['signatureUse'] as Map?)?['newMail'] as bool? ?? true,
+      signatureForReplies: (json['signatureUse'] as Map?)?['replies'] as bool? ?? true,
       threadBackfilling: json['threadBackfill'] == 'running',
       idleSupported: capabilities?['idle'] as bool?,
       capabilitiesCheckedAtLabel: _formatReceivedAt(
