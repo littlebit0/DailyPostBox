@@ -22,6 +22,8 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
+import { MailRulesStore } from "./mail/MailRules.js";
+import { applyRoleOverrides, targetMailbox } from "./mail/mailboxes.js";
 
 const app = Fastify({
   logger: true
@@ -46,7 +48,24 @@ const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
 const push = createPushNotifier();
 
+const rules = new MailRulesStore(
+  localDataPath ? join(dirname(localDataPath), "mail-rules.json") : undefined
+);
+await rules.load();
+
 const worker = new MailSyncWorker(accounts, imap, pop3, push, {
+  rules,
+  // A rule's "move": archive/trash resolve through the folder roles, like the
+  // move route; the stored copy goes once the server moved it.
+  moveMessage: async (account, message, target) => {
+    const mailboxes = applyRoleOverrides(await imap.listMailboxes(account), account.mailboxRoles);
+    const destination = target === "archive" || target === "trash"
+      ? targetMailbox(mailboxes, target)
+      : mailboxes.find((item) => item.path === target);
+    if (!destination || destination.path === message.mailbox) return;
+    await imap.moveMessage(account, message.mailbox, message.providerMessageId, destination.path);
+    await accounts.deleteMessage(account.id, message.providerMessageId);
+  },
   mailbox: "INBOX",
   pop3PollIntervalMs: 60_000,
   imapReconnectBaseDelayMs: 1_000,
@@ -85,6 +104,7 @@ await registerRoutes(app, {
   sendQueue,
   accounts,
   snoozes,
+  rules,
   revokeOAuthTokens: (account) => tokenRevoker.revoke(account),
   validateAccount: async (account) => {
     if (account.incomingProtocol === "imap") {

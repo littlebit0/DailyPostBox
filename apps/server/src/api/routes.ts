@@ -26,6 +26,7 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
+import { effectiveMessage, type MailRulesStore } from "../mail/MailRules.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
 import {
@@ -164,6 +165,8 @@ export async function registerRoutes(
     sendQueue?: SendQueue;
     accounts: AccountRepository;
     snoozes: SnoozeStore;
+    /** Screening, sender decisions and rules; missing in older tests. */
+    rules?: MailRulesStore;
     validateAccount: (account: MailAccount) => Promise<void>;
     fetchMessageContent: (
       account: MailAccount,
@@ -230,7 +233,17 @@ export async function registerRoutes(
     return updated;
   }
   // Hides pending snoozes and floats woken messages to the top.
-  const visibleMessages = (messages: IncomingMessageSummary[]) => messages
+  // Blocked senders are hidden; later sender decisions override what was
+  // decided when the mail arrived (category, screening).
+  const applyDecisions = (messages: IncomingMessageSummary[]) => {
+    const settings = deps.rules?.get();
+    if (!settings) return messages;
+    return messages.flatMap((message) => {
+      const shown = effectiveMessage(settings, message);
+      return shown ? [shown] : [];
+    });
+  };
+  const visibleMessages = (messages: IncomingMessageSummary[]) => applyDecisions(messages)
     .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
     .sort((a, b) =>
       deps.snoozes.sortTime(b.accountId, b.providerMessageId, b.receivedAt) -
@@ -586,6 +599,42 @@ export async function registerRoutes(
     account.updatedAt = new Date();
     await deps.accounts.updateAccount(account);
     return accountMailboxes(account);
+  });
+
+  const ruleSchema = z.object({
+    id: z.string().max(64).default(""),
+    field: z.enum(["from", "subject"]),
+    contains: z.string().trim().min(1).max(200),
+    category: z.enum(["person", "notification", "newsletter"]).optional(),
+    markRead: z.boolean().optional(),
+    moveTo: z.string().min(1).max(1000).optional()
+  }).refine((rule) => rule.category || rule.markRead || rule.moveTo, {
+    message: "A rule needs at least one action."
+  });
+
+  app.get("/mail-rules", async (_request, reply) => {
+    if (!deps.rules) return reply.code(404).send({ error: "Not available" });
+    return deps.rules.get();
+  });
+
+  app.put("/mail-rules", async (request, reply) => {
+    if (!deps.rules) return reply.code(404).send({ error: "Not available" });
+    const body = z.object({
+      screening: z.boolean().optional(),
+      muteNewsletters: z.boolean().optional(),
+      rules: z.array(ruleSchema).max(100).optional()
+    }).parse(request.body);
+    return deps.rules.update(body);
+  });
+
+  // Allow, block or classify one sender; null forgets the decision.
+  app.put("/senders", async (request, reply) => {
+    if (!deps.rules) return reply.code(404).send({ error: "Not available" });
+    const body = z.object({
+      address: z.string().min(3).max(320),
+      decision: z.enum(["allow", "block", "person", "notification", "newsletter"]).nullable()
+    }).parse(request.body);
+    return deps.rules.decide(body.address, body.decision);
   });
 
   app.get("/accounts/:id/search", async (request, reply) => {

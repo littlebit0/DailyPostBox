@@ -506,6 +506,8 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               ('person', strings.categoryPerson),
               ('notification', strings.categoryNotification),
               ('newsletter', strings.categoryNewsletter),
+              if ((messages.valueOrNull ?? const <MailSummary>[]).any((m) => m.screening))
+                ('screening', strings.categoryScreening),
             ])
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),

@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import Fastify from "fastify";
+import type { IncomingMessageSummary, MailAccount } from "../src/domain/types.js";
+import type { ImapReceiver } from "../src/mail/ImapReceiver.js";
+import type { Pop3Receiver } from "../src/mail/Pop3Receiver.js";
+import type { PushNotifier } from "../src/notifications/PushNotifier.js";
+import { registerRoutes } from "../src/api/routes.js";
+import {
+  MailRulesStore,
+  applyRules,
+  defaultMailRules,
+  effectiveMessage
+} from "../src/mail/MailRules.js";
+import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
+import { MailSyncWorker } from "../src/workers/MailSyncWorker.js";
+import { SnoozeStore } from "../src/workers/SnoozeStore.js";
+
+const created = new Date(Date.UTC(2026, 0, 1));
+const later = new Date(Date.UTC(2026, 0, 2));
+const message = (id: string, from: string, extra: Partial<IncomingMessageSummary> = {}): IncomingMessageSummary => ({
+  accountId: "a1",
+  providerMessageId: id,
+  mailbox: "INBOX",
+  from,
+  subject: `subject ${id}`,
+  receivedAt: later,
+  arrivedAt: later,
+  hasAttachments: false,
+  category: "person",
+  ...extra
+});
+const account = (): MailAccount => ({
+  id: "a1",
+  userId: "demo-user",
+  providerId: "naver",
+  emailAddress: "me@example.com",
+  authMode: "app-password",
+  incomingProtocol: "imap",
+  encryptedSecretRef: "s",
+  createdAt: created,
+  updatedAt: created
+});
+
+test("screening holds mail from senders never seen before", () => {
+  const settings = { ...defaultMailRules, screening: true };
+  const fresh = applyRules(settings, message("1", "new@example.com"), false);
+  assert.equal(fresh.message.screening, true);
+  assert.equal(fresh.notify, false);
+  assert.equal(applyRules(settings, message("2", "old@example.com"), true).message.screening, undefined);
+  // Decided senders skip screening.
+  const allowed = applyRules({ ...settings, senders: { "new@example.com": "allow" } }, message("3", "New <NEW@example.com>"), false);
+  assert.equal(allowed.message.screening, undefined);
+  assert.equal(allowed.notify, true);
+});
+
+test("rules classify, mark read and move; newsletters stay quiet", () => {
+  const settings = {
+    ...defaultMailRules,
+    rules: [
+      { id: "r1", field: "subject" as const, contains: "invoice", category: "notification" as const, markRead: true },
+      { id: "r2", field: "from" as const, contains: "@news.example", moveTo: "archive" }
+    ]
+  };
+  const invoice = applyRules(settings, message("1", "bill@shop.example", { subject: "Your INVOICE" }), true);
+  assert.equal(invoice.message.category, "notification");
+  assert.equal(invoice.markRead, true);
+  assert.equal(invoice.notify, false);
+  assert.equal(applyRules(settings, message("2", "a@news.example"), true).moveTo, "archive");
+  assert.equal(applyRules(defaultMailRules, message("3", "x@y", { category: "newsletter" }), true).notify, false);
+});
+
+test("later sender decisions change how stored mail shows", () => {
+  const settings = { ...defaultMailRules, senders: { "spam@x.example": "block" as const, "boss@x.example": "newsletter" as const } };
+  assert.equal(effectiveMessage(settings, message("1", "spam@x.example")), null);
+  assert.equal(effectiveMessage(settings, message("2", "boss@x.example", { screening: true }))?.category, "newsletter");
+  assert.equal(effectiveMessage(settings, message("2", "boss@x.example", { screening: true }))?.screening, undefined);
+});
+
+test("the worker screens, runs rule actions and notifies only what is left", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  await accounts.saveIncomingMessage(message("0", "known@example.com"));
+  const store = new MailRulesStore(undefined);
+  await store.update({
+    screening: true,
+    rules: [{ id: "", field: "from", contains: "@ads.example", moveTo: "trash" }]
+  });
+  const notified: string[] = [];
+  const moved: Array<[string, string]> = [];
+  const worker = new MailSyncWorker(
+    accounts,
+    {
+      fetchLatestBatches: async (_a: MailAccount, _m: string, _l: unknown, onBatch: (items: IncomingMessageSummary[]) => Promise<void>) => {
+        await onBatch([
+          message("1", "known@example.com"),
+          message("2", "stranger@example.com"),
+          message("3", "deal@ads.example")
+        ]);
+        return undefined;
+      }
+    } as unknown as ImapReceiver,
+    {} as Pop3Receiver,
+    { notifyNewMessage: async (_t, item) => { notified.push(item.providerMessageId); } } as PushNotifier,
+    {
+      mailbox: "INBOX",
+      pop3PollIntervalMs: 60_000,
+      imapReconnectBaseDelayMs: 1,
+      imapReconnectMaxDelayMs: 1,
+      backfillYieldMs: 0,
+      rules: store,
+      moveMessage: async (_account, item, target) => {
+        moved.push([item.providerMessageId, target]);
+      }
+    }
+  );
+  // Polled custom-style account so the sync announces new mail.
+  const polledAccount = { ...account(), providerId: "custom" as const, lastSyncedAt: created };
+  await accounts.updateAccount(polledAccount);
+  await worker.syncAccount(polledAccount);
+  await worker.stop();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stored = await accounts.listInbox("demo-user");
+  assert.equal(stored.find((item) => item.providerMessageId === "2")?.screening, true);
+  assert.deepEqual(moved, [["3", "trash"]]);
+  assert.deepEqual(notified, ["1"]);
+});
+
+test("routes save rules and sender decisions; blocked mail leaves the list", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  await accounts.saveIncomingMessage(message("1", "spam@x.example"));
+  await accounts.saveIncomingMessage(message("2", "friend@x.example", { screening: true }));
+  const store = new MailRulesStore(undefined);
+  const app = Fastify();
+  await registerRoutes(app, { accounts, snoozes: new SnoozeStore(undefined, () => undefined), rules: store } as never);
+
+  const noAction = await app.inject({
+    method: "PUT",
+    url: "/mail-rules",
+    payload: { rules: [{ field: "from", contains: "x" }] }
+  });
+  assert.notEqual(noAction.statusCode, 200);
+  const saved = await app.inject({
+    method: "PUT",
+    url: "/mail-rules",
+    payload: { screening: true, rules: [{ field: "subject", contains: "sale", category: "newsletter" }] }
+  });
+  assert.equal(saved.json().screening, true);
+  assert.ok(saved.json().rules[0].id);
+
+  await app.inject({ method: "PUT", url: "/senders", payload: { address: "spam@x.example", decision: "block" } });
+  await app.inject({ method: "PUT", url: "/senders", payload: { address: "Friend@X.example", decision: "allow" } });
+  const list = (await app.inject({ url: "/accounts/a1/messages" })).json();
+  assert.deepEqual(list.map((item: { id: string; screening?: boolean }) => [item.id, item.screening ?? false]), [["2", false]]);
+});

@@ -7,6 +7,12 @@ import type {
 import type { Pop3Receiver } from "../mail/Pop3Receiver.js";
 import type { PushNotifier } from "../notifications/PushNotifier.js";
 import type { AccountRepository, MessageChanges } from "./AccountRepository.js";
+import {
+  applyRules,
+  senderAddress,
+  type MailRulesSettings,
+  type RuleOutcome
+} from "../mail/MailRules.js";
 import { supportsImapIdle } from "../providers/resolveConnectionSettings.js";
 import {
   applySyncFailure,
@@ -20,6 +26,10 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  /** Screening, sender decisions and user rules for new mail. */
+  rules?: { get(): MailRulesSettings };
+  /** Moves a stored message for a rule ("archive", "trash" or a folder path). */
+  moveMessage?: (account: MailAccount, message: IncomingMessageSummary, target: string) => Promise<void>;
   /** Wait after an IDLE flag/expunge event before reconciling (default 2000). */
   reconcileDelayMs?: number;
 }
@@ -416,10 +426,27 @@ export class MailSyncWorker {
 
   private async handleIncoming(
     account: MailAccount,
-    message: IncomingMessageSummary,
+    arrived: IncomingMessageSummary,
     notify = true
   ): Promise<void> {
+    let message = arrived;
+    let outcome: RuleOutcome | undefined;
+    const rules = this.options.rules?.get();
+    // Only mail that reached the server after the account was added: the
+    // first import of older mail must not screen every past sender.
+    if (rules && (arrived.arrivedAt ?? arrived.receivedAt) >= account.createdAt) {
+      const address = senderAddress(arrived.from);
+      const knownSender = (await this.accounts.listInbox(account.userId)).some(
+        (item) => item.accountId === account.id &&
+          item.providerMessageId !== arrived.providerMessageId &&
+          senderAddress(item.from) === address
+      );
+      outcome = applyRules(rules, arrived, knownSender);
+      message = outcome.message;
+    }
     const isNew = await this.accounts.saveIncomingMessage(message);
+    if (isNew && outcome) await this.runRuleActions(account, message, outcome);
+    if (outcome && !outcome.notify) return;
     if (!notify || !isNew || account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
     // Push delivery must never block or tear down the IMAP watcher.
@@ -429,6 +456,29 @@ export class MailSyncWorker {
         error: error instanceof Error ? error.message : String(error)
       });
     });
+  }
+
+  // Rule actions run on the mail server; a failure leaves the message as is.
+  private async runRuleActions(
+    account: MailAccount,
+    message: IncomingMessageSummary,
+    outcome: RuleOutcome
+  ): Promise<void> {
+    try {
+      if (outcome.moveTo && this.options.moveMessage) {
+        await this.options.moveMessage(account, message, outcome.moveTo);
+        return;
+      }
+      if (outcome.markRead && typeof this.imap.setFlags === "function") {
+        await this.imap.setFlags(account, message.mailbox, message.providerMessageId, { seen: true });
+        await this.accounts.updateMessageFlags(account.id, message.providerMessageId, { seen: true });
+      }
+    } catch (error) {
+      console.warn("rules:action-failed", {
+        accountId: account.id,
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
   }
 
   /** Resolves when the account's background backfill (if any) has ended. */

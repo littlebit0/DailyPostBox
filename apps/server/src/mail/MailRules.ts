@@ -1,0 +1,154 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { IncomingMessageSummary } from "../domain/types.js";
+import type { MessageCategory } from "./classifyMessage.js";
+
+export type SenderDecision = "allow" | "block" | MessageCategory;
+
+export interface MailRule {
+  id: string;
+  field: "from" | "subject";
+  /** Case-insensitive substring. */
+  contains: string;
+  category?: MessageCategory;
+  markRead?: boolean;
+  /** "archive", "trash", or a folder path. */
+  moveTo?: string;
+}
+
+export interface MailRulesSettings {
+  /** New senders wait in "screening" until allowed, blocked or classified. */
+  screening: boolean;
+  /** Newsletters are stored and listed but raise no notification. */
+  muteNewsletters: boolean;
+  rules: MailRule[];
+  /** Lowercased address -> the user's decision. */
+  senders: Record<string, SenderDecision>;
+}
+
+export const defaultMailRules: MailRulesSettings = {
+  screening: false,
+  muteNewsletters: true,
+  rules: [],
+  senders: {}
+};
+
+export interface RuleOutcome {
+  message: IncomingMessageSummary;
+  notify: boolean;
+  markRead: boolean;
+  moveTo?: string;
+}
+
+/** The address inside "Name <a@b.c>", lowercased; the whole value otherwise. */
+export function senderAddress(from: string): string {
+  const match = /<([^<>\s]+@[^<>\s]+)>/.exec(from);
+  return (match?.[1] ?? from.split(",")[0]).trim().toLowerCase();
+}
+
+/**
+ * Decides, for one newly arrived message, its category, whether it alerts,
+ * and what the user's rules do with it. [knownSender] tells whether mail
+ * from this address was stored before (then it is not "new").
+ */
+export function applyRules(
+  settings: MailRulesSettings,
+  message: IncomingMessageSummary,
+  knownSender: boolean
+): RuleOutcome {
+  const address = senderAddress(message.from);
+  const decision = settings.senders[address];
+  let result: IncomingMessageSummary = { ...message };
+  let markRead = false;
+  let moveTo: string | undefined;
+
+  // Blocked senders are hidden at list time; their mail never alerts.
+  if (decision === "block") return { message: result, notify: false, markRead: false };
+  if (decision && decision !== "allow") result.category = decision;
+  if (settings.screening && !decision && !knownSender) {
+    result = { ...result, screening: true };
+  }
+
+  for (const rule of settings.rules) {
+    const haystack = (rule.field === "from" ? message.from : message.subject).toLowerCase();
+    if (!rule.contains || !haystack.includes(rule.contains.toLowerCase())) continue;
+    if (rule.category) result.category = rule.category;
+    if (rule.markRead) markRead = true;
+    if (rule.moveTo && !moveTo) moveTo = rule.moveTo;
+  }
+
+  const notify = !result.screening && !markRead && !moveTo &&
+    !(settings.muteNewsletters && result.category === "newsletter");
+  return { message: result, notify, markRead, moveTo };
+}
+
+/** Saved screening decisions and rules (`mail-rules.json`). */
+export class MailRulesStore {
+  private settings: MailRulesSettings = structuredClone(defaultMailRules);
+  private writeChain: Promise<void> = Promise.resolve();
+
+  constructor(private readonly filePath: string | undefined) {}
+
+  async load(): Promise<void> {
+    if (!this.filePath) return;
+    try {
+      const saved = JSON.parse(await readFile(this.filePath, "utf8")) as Partial<MailRulesSettings>;
+      this.settings = { ...structuredClone(defaultMailRules), ...saved };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+
+  get(): MailRulesSettings {
+    return structuredClone(this.settings);
+  }
+
+  async update(change: Partial<Omit<MailRulesSettings, "senders">>): Promise<MailRulesSettings> {
+    this.settings = {
+      ...this.settings,
+      ...change,
+      rules: (change.rules ?? this.settings.rules).map((rule) => ({ ...rule, id: rule.id || randomUUID() }))
+    };
+    await this.persist();
+    return this.get();
+  }
+
+  async decide(address: string, decision: SenderDecision | null): Promise<MailRulesSettings> {
+    const senders = { ...this.settings.senders };
+    const key = address.trim().toLowerCase();
+    if (decision === null) delete senders[key];
+    else senders[key] = decision;
+    this.settings = { ...this.settings, senders };
+    await this.persist();
+    return this.get();
+  }
+
+  private persist(): Promise<void> {
+    const filePath = this.filePath;
+    if (!filePath) return Promise.resolve();
+    const snapshot = JSON.stringify(this.settings, null, 2);
+    this.writeChain = this.writeChain.catch(() => undefined).then(async () => {
+      await mkdir(dirname(filePath), { recursive: true });
+      const temp = `${filePath}.tmp`;
+      await writeFile(temp, snapshot, { mode: 0o600 });
+      await rename(temp, filePath);
+    });
+    return this.writeChain;
+  }
+}
+
+/**
+ * How a stored message shows now: the user's later decisions about its
+ * sender win over what was decided when it arrived. Null: hidden (blocked).
+ */
+export function effectiveMessage<T extends IncomingMessageSummary>(
+  settings: MailRulesSettings,
+  message: T
+): T | null {
+  const decision = settings.senders[senderAddress(message.from)];
+  if (decision === "block") return null;
+  if (!decision) return message;
+  const { screening: _screening, ...rest } = message;
+  return (decision === "allow" ? rest : { ...rest, category: decision }) as T;
+}

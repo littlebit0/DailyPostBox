@@ -391,6 +391,32 @@ class MailApiClient {
         .toList();
   }
 
+  Future<MailRules> fetchMailRules() async {
+    final response = await _dio.get<Map<String, dynamic>>('/mail-rules');
+    return MailRules.fromJson(response.data ?? const {});
+  }
+
+  Future<MailRules> saveMailRules({
+    bool? screening,
+    bool? muteNewsletters,
+    List<MailRule>? rules,
+  }) async {
+    final response = await _dio.put<Map<String, dynamic>>(
+      '/mail-rules',
+      data: {
+        if (screening != null) 'screening': screening,
+        if (muteNewsletters != null) 'muteNewsletters': muteNewsletters,
+        if (rules != null) 'rules': [for (final rule in rules) rule.toJson()],
+      },
+    );
+    return MailRules.fromJson(response.data ?? const {});
+  }
+
+  /// allow, block, person, notification or newsletter; null forgets it.
+  Future<void> decideSender(String address, String? decision) async {
+    await _dio.put('/senders', data: {'address': address, 'decision': decision});
+  }
+
   Future<void> addAccount({
     required String providerId,
     required String emailAddress,
@@ -636,6 +662,73 @@ class MailApiClient {
   }
 }
 
+class MailRule {
+  const MailRule({
+    this.id = '',
+    required this.field,
+    required this.contains,
+    this.category,
+    this.markRead = false,
+    this.moveTo,
+  });
+
+  final String id;
+
+  /// from or subject.
+  final String field;
+  final String contains;
+  final String? category;
+  final bool markRead;
+
+  /// archive, trash or a folder path.
+  final String? moveTo;
+
+  factory MailRule.fromJson(Map<String, dynamic> json) => MailRule(
+        id: json['id'] as String? ?? '',
+        field: json['field'] as String? ?? 'from',
+        contains: json['contains'] as String? ?? '',
+        category: json['category'] as String?,
+        markRead: json['markRead'] as bool? ?? false,
+        moveTo: json['moveTo'] as String?,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'field': field,
+        'contains': contains,
+        if (category != null) 'category': category,
+        if (markRead) 'markRead': true,
+        if (moveTo != null) 'moveTo': moveTo,
+      };
+}
+
+class MailRules {
+  const MailRules({
+    this.screening = false,
+    this.muteNewsletters = true,
+    this.rules = const [],
+    this.senders = const {},
+  });
+
+  final bool screening;
+  final bool muteNewsletters;
+  final List<MailRule> rules;
+  final Map<String, String> senders;
+
+  factory MailRules.fromJson(Map<String, dynamic> json) => MailRules(
+        screening: json['screening'] as bool? ?? false,
+        muteNewsletters: json['muteNewsletters'] as bool? ?? true,
+        rules: [
+          for (final item in json['rules'] as List? ?? const [])
+            MailRule.fromJson(item as Map<String, dynamic>),
+        ],
+        senders: {
+          for (final entry in (json['senders'] as Map? ?? const {}).entries)
+            entry.key as String: entry.value as String,
+        },
+      );
+}
+
 class OAuthStartResult {
   const OAuthStartResult({
     required this.state,
@@ -713,7 +806,11 @@ class MailSummary {
     this.threadId,
     this.threadCount = 1,
     this.flagged = false,
+    this.screening = false,
   });
+
+  /// From a new sender waiting in "screening".
+  final bool screening;
 
   /// Null until the server has classified the message.
   final String? category;
@@ -739,15 +836,21 @@ class MailSummary {
       threadCount: json['threadCount'] as int? ?? 1,
       unread: !(json['seen'] as bool? ?? false),
       flagged: json['flagged'] as bool? ?? false,
+      screening: json['screening'] as bool? ?? false,
     );
   }
 }
 
 /// Unclassified mail (null category) shows only under "All".
-List<MailSummary> filterByCategory(List<MailSummary> items, String? category) =>
-    category == null
-    ? items
-    : items.where((m) => m.category == category).toList();
+/// "screening" shows only mail from new senders waiting for a decision;
+/// every other tab leaves those out until the sender is allowed.
+List<MailSummary> filterByCategory(List<MailSummary> items, String? category) {
+  if (category == 'screening') return items.where((m) => m.screening).toList();
+  final decided = items.where((m) => !m.screening);
+  return category == null
+      ? decided.toList()
+      : decided.where((m) => m.category == category).toList();
+}
 
 /// Keeps the first (newest) message of each thread. Mail without a thread id
 /// stays as its own row.

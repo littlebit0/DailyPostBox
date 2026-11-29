@@ -356,6 +356,36 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get categoryScreening => _ko ? '심사 대기' : 'Screening';
+  String get senderDecision => _ko ? '보낸 사람 처리' : 'Sender';
+  String senderDecisionLabel(String decision) => switch (decision) {
+        'allow' => _ko ? '허용' : 'Allow',
+        'block' => _ko ? '차단(목록·알림에서 숨김)' : 'Block (hide from lists and alerts)',
+        'person' => _ko ? '사람으로 분류' : 'Classify as person',
+        'notification' => _ko ? '알림으로 분류' : 'Classify as notification',
+        'newsletter' => _ko ? '뉴스레터로 분류' : 'Classify as newsletter',
+        _ => decision,
+      };
+  String get senderDecided => _ko ? '보낸 사람 처리를 저장했습니다' : 'Saved for this sender';
+  String get mailRules => _ko ? '메일 규칙' : 'Mail rules';
+  String get screeningSetting => _ko ? '새 발신자 심사' : 'Screen new senders';
+  String get screeningDescription => _ko
+      ? '처음 보는 보낸 사람의 메일은 "심사 대기"에 모으고 알리지 않습니다.'
+      : 'Mail from first-time senders waits in "Screening" without alerts.';
+  String get muteNewsletters => _ko ? '뉴스레터는 알리지 않기' : 'No alerts for newsletters';
+  String get addRule => _ko ? '규칙 추가' : 'Add rule';
+  String get ruleFieldFrom => _ko ? '보낸 사람에' : 'Sender contains';
+  String get ruleFieldSubject => _ko ? '제목에' : 'Subject contains';
+  String get ruleContains => _ko ? '포함된 글자' : 'Text';
+  String get ruleCategory => _ko ? '분류' : 'Category';
+  String get ruleMarkRead => _ko ? '읽음으로 표시' : 'Mark as read';
+  String get ruleMove => _ko ? '이동' : 'Move to';
+  String get ruleNone => _ko ? '그대로' : 'Keep';
+  String ruleSummary(String field, String contains, List<String> actions) => _ko
+      ? '${field == 'from' ? '보낸 사람' : '제목'}에 "$contains" → ${actions.join(', ')}'
+      : '${field == 'from' ? 'Sender' : 'Subject'} has "$contains" → ${actions.join(', ')}';
+  String get deleteRule => _ko ? '규칙 삭제' : 'Delete rule';
+  String get rulesSaveFailed => _ko ? '규칙을 저장하지 못했습니다' : 'Could not save the rules';
   String get cancel => _ko ? '취소' : 'Cancel';
   String get statusIdle => _ko ? '대기' : 'Idle';
   String get statusValidating => _ko ? '검증 중' : 'Validating';
