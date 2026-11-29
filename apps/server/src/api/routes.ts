@@ -149,6 +149,8 @@ export async function registerRoutes(
   app: FastifyInstance,
   deps: {
     revokeOAuthTokens?: (account: MailAccount) => Promise<RevokeResult>;
+    /** How saved passwords and tokens are kept; only the development store exists so far. */
+    credentialStorage?: "development" | "encrypted";
     sender: MailSender;
     sendQueue?: SendQueue;
     accounts: AccountRepository;
@@ -296,7 +298,37 @@ export async function registerRoutes(
       : "skipped";
     await deps.accounts.deleteAccount(params.id);
     await deps.snoozes.removeAccount(params.id);
+    sendQueue.removeAccount(params.id);
     return { revoke };
+  });
+
+  // What the server keeps for one account, counted from the stores
+  // themselves so the "my data" screen matches what is really there.
+  app.get("/accounts/:id/stored-data", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const account = await deps.accounts.getAccount(params.id);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    const [messages, recipients] = await Promise.all([
+      deps.accounts.listInbox(demoUserId),
+      deps.accounts.listSentRecipients(demoUserId)
+    ]);
+    return {
+      credential: account.authMode,
+      credentialStorage: deps.credentialStorage ?? "development",
+      // Summaries only: bodies and attachments are fetched from the mail
+      // server when opened and not kept.
+      storedMessages: messages.filter((message) => message.accountId === account.id).length,
+      storedFields: ["from", "subject", "snippet", "receivedAt", "flags", "threadHeaders", "unsubscribe"],
+      bodiesStored: false,
+      sentRecipients: recipients.filter((item) => item.accountId === account.id).length,
+      snoozes: deps.snoozes.countAccount(account.id),
+      queuedSends: sendQueue.countAccount(account.id),
+      // Sent to the AI provider only when the user asks for a summary.
+      aiSummary: deps.summarizer?.enabled ?? false,
+      retention: "until_account_deleted"
+    };
   });
 
   app.put("/accounts/:id/signature", async (request, reply) => {

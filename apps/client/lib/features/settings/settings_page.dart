@@ -8,6 +8,7 @@ import '../../services/push_service.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 import '../../widgets/app_shell.dart';
+import 'my_data_page.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -71,6 +72,14 @@ class SettingsPage extends ConsumerWidget {
                         ref.read(undoSendDelayProvider.notifier).state = value;
                       }
                     },
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.shield_outlined),
+                  title: Text(strings.myData),
+                  subtitle: Text(strings.myDataDescription),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => const MyDataPage()),
                   ),
                 ),
                 ListTile(

@@ -159,6 +159,27 @@ export class SendQueue {
     return entry.status;
   }
 
+  /** Sends of this account still held in memory (waiting, or kept after an attempt). */
+  countAccount(accountId: string): number {
+    return [...this.entries.values()].filter((entry) => entry.accountId === accountId).length;
+  }
+
+  /**
+   * Drops an account's queued mail when the account is deleted: waiting sends
+   * are cancelled, and settled ones lose their kept draft. A send already
+   * talking to SMTP cannot be stopped; its entry expires as usual.
+   */
+  removeAccount(accountId: string): void {
+    for (const [id, entry] of this.entries) {
+      if (entry.accountId !== accountId) continue;
+      if (entry.status === "sending") continue;
+      clearTimeout(entry.timer);
+      entry.status = "cancelled";
+      entry.settled = true;
+      this.entries.delete(id);
+    }
+  }
+
   /** Send everything still waiting (server shutdown). */
   async flush(): Promise<void> {
     await Promise.all([...this.entries.values()].map((entry) => entry.run()));
