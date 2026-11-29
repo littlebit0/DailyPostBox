@@ -36,6 +36,12 @@ final messageProvider = FutureProvider.family<MessageDetail, MessageRequest>((
   ref,
   request,
 ) {
+  // Once a queued flag change reaches the server, the fetched state is old.
+  ref.listen(
+    offlineQueueProvider.select((queue) => pendingFlagsFor(
+        queue.flags, request.accountId, request.messageId)),
+    (previous, next) => ref.invalidateSelf(),
+  );
   return ref
       .watch(mailApiClientProvider)
       .fetchAccountMessage(
@@ -184,8 +190,11 @@ class _MessagePageState extends ConsumerState<MessagePage> {
         if (mounted) _markReadOnOpen(message);
       });
     }
-    final seen = _seen ?? detail?.seen ?? false;
-    final flagged = _flagged ?? detail?.flagged ?? false;
+    // A change still queued offline wins over the fetched (older) state.
+    final pending = pendingFlagsFor(
+        ref.watch(offlineQueueProvider).flags, widget.accountId, widget.messageId);
+    final seen = _seen ?? pending.seen ?? detail?.seen ?? false;
+    final flagged = _flagged ?? pending.flagged ?? detail?.flagged ?? false;
     final strings = ref.watch(appStringsProvider);
     final summaryEnabled = ref.watch(aiSummaryEnabledProvider).value == true;
     final mailboxPath = '/accounts/$accountId/mail';

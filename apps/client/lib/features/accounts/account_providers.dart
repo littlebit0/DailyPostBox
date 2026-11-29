@@ -1,13 +1,14 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/mail_api_client.dart';
+import '../../services/offline_queue.dart';
 
 final accountsProvider = FutureProvider<List<MailAccountSummary>>((ref) {
   return ref.watch(mailApiClientProvider).fetchAccounts();
 });
 
 final accountMessagesProvider =
-    FutureProvider.family<List<MailSummary>, String>((ref, accountId) {
+    FutureProvider.family<List<MailSummary>, String>((ref, accountId) async {
   // A list fetched mid-sync is partial, so fetch it again once the account's
   // sync finishes, whichever screen (or the Dock badge) loaded it.
   ref.listen<AsyncValue<List<MailAccountSummary>>>(accountsProvider, (
@@ -28,7 +29,20 @@ final accountMessagesProvider =
       ref.invalidateSelf();
     }
   });
-  return ref.watch(mailApiClientProvider).fetchAccountMessages(accountId);
+  // Reload when a queued flag change is added or reaches the server.
+  ref.listen<String>(
+    offlineQueueProvider.select((queue) => [
+          for (final change in queue.flags)
+            if (change.accountId == accountId) change.toJson(),
+        ].toString()),
+    (previous, next) => ref.invalidateSelf(),
+  );
+  final messages =
+      await ref.watch(mailApiClientProvider).fetchAccountMessages(accountId);
+  // Changes made offline show until they reach the server. The queue is
+  // loaded at startup; not awaited, so a slow disk never holds the list.
+  return withPendingFlags(
+      messages, ref.read(offlineQueueProvider).flags, accountId);
 });
 
 const _syncingStatuses = {'syncing', 'validating'};

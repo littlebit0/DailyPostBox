@@ -15,6 +15,7 @@ class OutboxItem {
     required this.draft,
     required this.queuedAt,
     this.error,
+    this.receiptId,
   });
 
   final String id;
@@ -24,13 +25,21 @@ class OutboxItem {
   /// Set when the server refused it (not just unreachable): kept for the user.
   final String? error;
 
+  /// The server's id once it accepted the send: from then on only its
+  /// outcome is checked, so a restart never submits the mail again.
+  final String? receiptId;
+
   OutboxItem failed(String reason) =>
       OutboxItem(id: id, draft: draft, queuedAt: queuedAt, error: reason);
+
+  OutboxItem accepted(String receipt) =>
+      OutboxItem(id: id, draft: draft, queuedAt: queuedAt, receiptId: receipt);
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'queuedAt': queuedAt.toIso8601String(),
         if (error != null) 'error': error,
+        if (receiptId != null) 'receiptId': receiptId,
         'draft': {
           'accountId': draft.accountId,
           'to': draft.to,
@@ -51,6 +60,7 @@ class OutboxItem {
       queuedAt: DateTime.tryParse(json['queuedAt'] as String? ?? '') ??
           DateTime.now(),
       error: json['error'] as String?,
+      receiptId: json['receiptId'] as String?,
       draft: ComposeDraft(
         accountId: draft['accountId'] as String,
         to: draft['to'] as String? ?? '',
@@ -156,7 +166,12 @@ class OfflineQueue extends Notifier<OfflineState> {
 
   Future<void> ensureLoaded() => _loading ??= _load();
 
-  Future<void> _save() async {
+  // Writes run one after another: two at once would share the temp file.
+  Future<void> _saving = Future.value();
+
+  Future<void> _save() => _saving = _saving.then((_) => _write());
+
+  Future<void> _write() async {
     try {
       final file = await _storage();
       await file.parent.create(recursive: true);
@@ -279,7 +294,9 @@ class OfflineQueue extends Notifier<OfflineState> {
       if (item == null || item.error != null) continue;
       _sendingId = item.id;
       try {
-        final receipt = await client.sendMail(
+        var receiptId = item.receiptId;
+        if (receiptId == null) {
+          final receipt = await client.sendMail(
           accountId: item.draft.accountId,
           to: [
             for (final address in item.draft.to.split(','))
@@ -295,10 +312,21 @@ class OfflineQueue extends Notifier<OfflineState> {
           delaySeconds: 0,
           inReplyTo: item.draft.inReplyTo,
           references: item.draft.references,
-        );
+          );
+          receiptId = receipt.id;
+          // Saved before waiting: closing the app now must not resend it.
+          state = (
+            outbox: [
+              for (final entry in state.outbox)
+                entry.id == item.id ? entry.accepted(receipt.id) : entry,
+            ],
+            flags: state.flags,
+          );
+          await _save();
+        }
         // Accepted is not delivered: the server sends asynchronously, so wait
         // for the outcome and keep the draft if SMTP refused it.
-        final outcome = await _outcome(client, receipt.id);
+        final outcome = await _outcome(client, receiptId);
         _sendingId = null;
         if (outcome.status == 'failed') {
           _markFailed(item.id, outcome.error ?? 'failed');
@@ -339,6 +367,45 @@ Future<SendOutcome> _outcome(MailApiClient client, String id) async {
     await Future<void>.delayed(const Duration(seconds: 2));
   }
   return const SendOutcome(status: 'sent');
+}
+
+/// The latest queued value of each flag for one message; null where
+/// nothing is queued.
+({bool? seen, bool? flagged}) pendingFlagsFor(
+    List<PendingFlagChange> flags, String accountId, String messageId) {
+  bool? seen;
+  bool? flagged;
+  for (final change in flags) {
+    if (change.accountId != accountId || change.messageId != messageId) continue;
+    seen = change.seen ?? seen;
+    flagged = change.flagged ?? flagged;
+  }
+  return (seen: seen, flagged: flagged);
+}
+
+/// [messages] as they will be once the queued flag changes reach the server.
+List<MailSummary> withPendingFlags(List<MailSummary> messages,
+    List<PendingFlagChange> flags, String accountId) {
+  if (!flags.any((change) => change.accountId == accountId)) return messages;
+  return [
+    for (final message in messages)
+      if (pendingFlagsFor(flags, accountId, message.id) case final pending
+          when pending.seen != null || pending.flagged != null)
+        MailSummary(
+          id: message.id,
+          sender: message.sender,
+          subject: message.subject,
+          snippet: message.snippet,
+          receivedAtLabel: message.receivedAtLabel,
+          unread: pending.seen == null ? message.unread : !pending.seen!,
+          category: message.category,
+          threadId: message.threadId,
+          threadCount: message.threadCount,
+          flagged: pending.flagged ?? message.flagged,
+        )
+      else
+        message,
+  ];
 }
 
 final offlineQueueProvider =

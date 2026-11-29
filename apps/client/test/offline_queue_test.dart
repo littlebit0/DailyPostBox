@@ -22,6 +22,7 @@ class _Api extends MailApiClient {
   _Api() : super(baseUrl: 'http://127.0.0.1:1');
 
   bool online = false;
+  Completer<void>? holdOutcome;
   bool refuse = false;
   String outcome = 'sent';
   int flagStatus = 200;
@@ -55,8 +56,10 @@ class _Api extends MailApiClient {
   }
 
   @override
-  Future<SendOutcome> fetchSendOutcome(String id) async =>
-      SendOutcome(status: outcome, error: outcome == 'failed' ? 'SMTP auth' : null);
+  Future<SendOutcome> fetchSendOutcome(String id) async {
+    await holdOutcome?.future;
+    return SendOutcome(status: outcome, error: outcome == 'failed' ? 'SMTP auth' : null);
+  }
 
   @override
   Future<void> setMessageFlags({
@@ -238,5 +241,49 @@ void main() {
     api.flagStatus = 404;
     await queue.flush(api);
     expect(container.read(offlineQueueProvider).flags, isEmpty);
+  });
+
+  test('a mail the server accepted is not sent again after a restart', () async {
+    final file = File('${dir.path}/receipt.json');
+    final first = containerWith(file);
+    final queue = first.read(offlineQueueProvider.notifier);
+    await queue.queueMail(_draft);
+    final api = _Api()
+      ..online = true
+      ..holdOutcome = Completer<void>();
+    unawaited(queue.flush(api));
+    // Accepted, the app closes while the outcome is still unknown.
+    while (first.read(offlineQueueProvider).outbox.single.receiptId == null) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    first.dispose();
+
+    final second = containerWith(file);
+    addTearDown(second.dispose);
+    final again = _Api()..online = true;
+    await second.read(offlineQueueProvider.notifier).flush(again);
+    expect(again.sent, isEmpty);
+    expect(second.read(offlineQueueProvider).outbox, isEmpty);
+  });
+
+  test('queued flag changes show on fetched messages until sent', () {
+    const message = MailSummary(
+      id: '9',
+      sender: 's',
+      subject: 'x',
+      snippet: '',
+      receivedAtLabel: 'now',
+      unread: true,
+    );
+    const flags = [
+      PendingFlagChange(accountId: 'a1', messageId: '9', seen: true),
+      PendingFlagChange(accountId: 'a1', messageId: '9', flagged: true),
+      PendingFlagChange(accountId: 'a2', messageId: '9', seen: false),
+    ];
+    final shown = withPendingFlags(const [message], flags, 'a1').single;
+    expect(shown.unread, isFalse);
+    expect(shown.flagged, isTrue);
+    expect(withPendingFlags(const [message], flags, 'a3').single, same(message));
   });
 }
