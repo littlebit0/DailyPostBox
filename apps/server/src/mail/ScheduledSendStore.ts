@@ -42,6 +42,7 @@ export class ScheduledSendStore {
   private readonly entries = new Map<string, ScheduledSend>();
   private readonly timers = new Map<string, unknown>();
   private writeChain: Promise<void> = Promise.resolve();
+  private readonly inFlight = new Set<Promise<void>>();
   /** Sends one due entry; set by the routes, which own the send pipeline. */
   onDue: (entry: ScheduledSend) => Promise<void> = async () => {
     throw new Error("Scheduled sending is not ready.");
@@ -97,12 +98,23 @@ export class ScheduledSendStore {
       createdAt: new Date(this.clock.now()).toISOString()
     };
     this.entries.set(entry.id, entry);
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      // A request that reported failure must not become a live schedule
+      // with the next successful write.
+      this.entries.delete(entry.id);
+      throw error;
+    }
     this.arm(entry);
     return entry;
   }
 
-  /** Moves the time (a failed entry is scheduled again) and/or replaces the draft. */
+  /**
+   * Replaces the draft and/or moves the time. Only a new time schedules a
+   * failed entry again: editing its text must not send it right away (it
+   * may already have gone out).
+   */
   async update(
     id: string,
     change: { sendAt?: Date; draft?: OutgoingMessageDraft }
@@ -111,10 +123,12 @@ export class ScheduledSendStore {
     if (!entry || entry.status === "sending") return undefined;
     if (change.sendAt) entry.sendAt = change.sendAt.toISOString();
     if (change.draft) entry.draft = change.draft;
-    entry.status = "scheduled";
-    entry.error = undefined;
+    if (change.sendAt) {
+      entry.status = "scheduled";
+      entry.error = undefined;
+    }
     await this.persist();
-    this.arm(entry);
+    if (entry.status === "scheduled") this.arm(entry);
     return entry;
   }
 
@@ -137,8 +151,11 @@ export class ScheduledSendStore {
     await this.persist();
   }
 
-  stop(): void {
+  /** Stops future sends and waits for one being sent (and its state write). */
+  async stop(): Promise<void> {
     for (const id of [...this.timers.keys()]) this.disarm(id);
+    await Promise.all([...this.inFlight]);
+    await this.writeChain.catch(() => undefined);
   }
 
   private arm(entry: ScheduledSend): void {
@@ -150,7 +167,9 @@ export class ScheduledSendStore {
         this.arm(entry); // long wait: re-armed in steps
         return;
       }
-      void this.fire(entry.id);
+      const sending = this.fire(entry.id);
+      this.inFlight.add(sending);
+      void sending.finally(() => this.inFlight.delete(sending));
     }, Math.min(wait, maxTimerMs)));
   }
 

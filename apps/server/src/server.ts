@@ -74,6 +74,7 @@ await snoozes.load();
 const scheduled = new ScheduledSendStore(
   localDataPath ? join(dirname(localDataPath), "scheduled-sends.json") : undefined
 );
+// Graceful restarts wait for a scheduled mail being sent right now.
 app.addHook("onClose", async () => scheduled.stop());
 
 const sendQueue = new SendQueue(sender, (error) =>

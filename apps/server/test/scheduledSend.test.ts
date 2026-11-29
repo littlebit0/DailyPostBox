@@ -99,7 +99,7 @@ test("scheduled mail survives a restart; one cut off mid-send is not sent twice"
   const start = Date.UTC(2026, 0, 1);
   const first = new ScheduledSendStore(filePath, fakeClock(start).clock);
   await first.add("a1", draft("tomorrow"), new Date(start + 24 * 60 * 60_000));
-  first.stop();
+  await first.stop();
   const saved = JSON.parse(await readFile(filePath, "utf8"));
   assert.equal(saved[0].draft.subject, "tomorrow");
   assert.equal((await stat(filePath)).mode & 0o777, 0o600);
@@ -182,5 +182,63 @@ test("schedule, list, edit and cancel through the API", async () => {
   const cancelled = await server.inject({ method: "DELETE", url: `/mail/scheduled/${id}` });
   assert.equal(cancelled.statusCode, 204);
   assert.deepEqual((await server.inject({ url: "/mail/scheduled" })).json(), []);
-  scheduled.stop();
+  await scheduled.stop();
+});
+
+test("editing a failed mail's text does not send it; a new time does", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(undefined, clock);
+  let fail = true;
+  let sends = 0;
+  store.onDue = async () => {
+    sends += 1;
+    if (fail) throw new Error("SMTP down");
+  };
+  const entry = await store.add("a1", draft(), new Date(start + 60_000));
+  await advance(60_000);
+  fail = false;
+  await store.update(entry.id, { draft: draft("fixed") });
+  await advance(60_000);
+  assert.equal(sends, 1);
+  assert.equal(store.get(entry.id)?.status, "failed");
+  await store.update(entry.id, { sendAt: new Date(start + 10 * 60_000) });
+  await advance(10 * 60_000);
+  assert.equal(sends, 2);
+  assert.equal(store.get(entry.id), undefined);
+});
+
+test("a schedule whose save failed is not kept for a later write", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scheduled-"));
+  const blocker = join(dir, "blocker");
+  await writeFile(blocker, "x");
+  // The data folder is a file: every write fails.
+  const store = new ScheduledSendStore(join(blocker, "scheduled-sends.json"), fakeClock(Date.UTC(2026, 0, 1)).clock);
+  await assert.rejects(store.add("a1", draft(), new Date(Date.UTC(2026, 0, 2))));
+  assert.equal(store.list(new Set(["a1"])).length, 0);
+});
+
+test("stopping waits for a mail being sent right now", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(undefined, clock);
+  let finish: () => void = () => undefined;
+  let done = false;
+  store.onDue = () => new Promise<void>((resolve) => {
+    finish = () => {
+      done = true;
+      resolve();
+    };
+  });
+  await store.add("a1", draft(), new Date(start + 60_000));
+  await advance(60_000);
+  let stopped = false;
+  const stopping = store.stop().then(() => {
+    stopped = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(stopped, false);
+  finish();
+  await stopping;
+  assert.equal(done, true);
 });
