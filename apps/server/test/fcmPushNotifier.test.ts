@@ -147,3 +147,24 @@ test("running apps receive new-mail events over SSE, local only", async () => {
     await app.close();
   }
 });
+
+test("server shutdown ends open event streams instead of waiting for clients", async () => {
+  const events = new EventStreamNotifier();
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts: new InMemoryAccountRepository(),
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    events
+  } as never);
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  const { port } = app.server.address() as { port: number };
+  const response = await fetch(`http://127.0.0.1:${port}/events`);
+  const reader = response.body!.getReader();
+  await reader.read();
+  const closed = await Promise.race([
+    app.close().then(() => "closed"),
+    new Promise((resolve) => setTimeout(() => resolve("timeout"), 2_000))
+  ]);
+  assert.equal(closed, "closed");
+  assert.equal(events.subscriberCount, 0);
+});

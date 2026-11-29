@@ -854,6 +854,13 @@ export async function registerRoutes(
     }
   );
 
+  // Open event streams; ended before shutdown so a connected app cannot keep
+  // app.close() waiting forever.
+  const openStreams = new Set<() => void>();
+  app.addHook("preClose", async () => {
+    for (const end of [...openStreams]) end();
+  });
+
   // Server-sent events: one "new-mail" event per alert while the app is open.
   // Carries sender and subject, so it shares the local-only mail gate.
   app.get("/events", async (request, reply) => {
@@ -874,10 +881,14 @@ export async function registerRoutes(
     });
     // Comments keep idle proxies and the client's receive timeout from closing it.
     const keepAlive = setInterval(() => reply.raw.write(": ping\n\n"), 25_000);
-    request.raw.once("close", () => {
+    const end = () => {
+      if (!openStreams.delete(end)) return;
       clearInterval(keepAlive);
       unsubscribe();
-    });
+      reply.raw.end();
+    };
+    openStreams.add(end);
+    request.raw.once("close", end);
   });
 
   app.post("/devices/push-token", async (request, reply) => {

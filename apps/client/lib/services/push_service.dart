@@ -4,9 +4,11 @@ import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/app_router.dart';
 import '../features/accounts/account_providers.dart';
@@ -74,20 +76,55 @@ Stream<MailEvent> parseMailEvents(Stream<List<int>> bytes) async* {
 
 class PushService {
   static const _channel = MethodChannel('dailypostbox/push');
-  final _openRequests = StreamController<OpenMessageRequest>.broadcast();
+  // Single-subscription on purpose: a tap that arrives before the router
+  // listens (cold start) is buffered instead of dropped.
+  final _openRequests = StreamController<OpenMessageRequest>();
+  final _tokenRefreshes = StreamController<String>.broadcast();
   final _notifications = FlutterLocalNotificationsPlugin();
   bool _localReady = false;
   bool _firebaseReady = false;
-  OpenMessageRequest? _launchRequest;
+  OpenMessageRequest? _lastOpen;
+  DateTime _lastOpenAt = DateTime(0);
 
-  /// Tapped notifications, while the app runs.
+  // The same tap can arrive twice on a cold start (native call and launch
+  // cache); one push is enough.
+  void _addOpen(OpenMessageRequest? request) {
+    if (request == null) return;
+    final now = DateTime.now();
+    if (request == _lastOpen && now.difference(_lastOpenAt) < const Duration(seconds: 3)) {
+      return;
+    }
+    _lastOpen = request;
+    _lastOpenAt = now;
+    _openRequests.add(request);
+  }
+
+  @visibleForTesting
+  void debugOpen(OpenMessageRequest request) => _addOpen(request);
+
+  /// Tapped notifications; listen once (the app root does).
   Stream<OpenMessageRequest> get openRequests => _openRequests.stream;
 
-  /// The notification that launched the app, if any; read once.
-  OpenMessageRequest? takeLaunchRequest() {
-    final request = _launchRequest;
-    _launchRequest = null;
-    return request;
+  /// New FCM tokens after a rotation, to register again with the server.
+  Stream<String> get tokenRefreshes => _tokenRefreshes.stream;
+
+  static const _registeredKey = 'push_registered';
+
+  /// Whether the user turned push on for this device (settings "register").
+  Future<bool> isRegistered() async {
+    try {
+      return (await SharedPreferences.getInstance()).getBool(_registeredKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> markRegistered() async {
+    try {
+      await (await SharedPreferences.getInstance()).setBool(_registeredKey, true);
+    } catch (_) {
+      // Only token refresh depends on it; registration itself succeeded.
+    }
   }
 
   Future<void> initialize() async {
@@ -96,10 +133,10 @@ class PushService {
         _channel.setMethodCallHandler((call) async {
           if (call.method != 'openMessage') return;
           final request = openRequestFrom(call.arguments as Map? ?? const {});
-          if (request != null) _openRequests.add(request);
+          _addOpen(request);
         });
         final launch = await _channel.invokeMethod<Map<Object?, Object?>>('takeLaunchMessage');
-        if (launch != null) _launchRequest = openRequestFrom(launch);
+        if (launch != null) _addOpen(openRequestFrom(launch));
       }
       if (Platform.isAndroid || Platform.isWindows) await _initLocalNotifications();
       if (Platform.isAndroid) await _initFirebase();
@@ -196,13 +233,13 @@ class PushService {
         final payload = response.payload;
         if (payload == null) return;
         final request = openRequestFrom(jsonDecode(payload) as Map<String, dynamic>);
-        if (request != null) _openRequests.add(request);
+        _addOpen(request);
       },
     );
     final launch = await _notifications.getNotificationAppLaunchDetails();
     final payload = launch?.notificationResponse?.payload;
     if (launch?.didNotificationLaunchApp == true && payload != null) {
-      _launchRequest ??= openRequestFrom(jsonDecode(payload) as Map<String, dynamic>);
+      _addOpen(openRequestFrom(jsonDecode(payload) as Map<String, dynamic>));
     }
     _localReady = true;
   }
@@ -211,12 +248,14 @@ class PushService {
     // Reads google-services.json; without it Android push stays off.
     await Firebase.initializeApp();
     _firebaseReady = true;
+    // ignore: deprecated_member_use
+    FirebaseMessaging.instance.onTokenRefresh.listen(_tokenRefreshes.add);
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
       final request = openRequestFrom(message.data);
-      if (request != null) _openRequests.add(request);
+      _addOpen(request);
     });
     final initial = await FirebaseMessaging.instance.getInitialMessage();
-    if (initial != null) _launchRequest ??= openRequestFrom(initial.data);
+    if (initial != null) _addOpen(openRequestFrom(initial.data));
     // Android shows no notification for a message arriving in the foreground.
     FirebaseMessaging.onMessage.listen((message) {
       final request = openRequestFrom(message.data);
@@ -253,16 +292,28 @@ String androidChannelId(String accountId) {
 final pushWiringProvider = Provider<void>((ref) {
   final push = ref.watch(pushServiceProvider);
   final router = ref.watch(appRouterProvider);
-  void open(OpenMessageRequest request) => router.go(
+  // push, not go: a composer underneath keeps its unsent text.
+  void open(OpenMessageRequest request) => router.push(
         '/accounts/${request.accountId}/messages/${Uri.encodeComponent(request.messageId)}',
       );
-  final launch = push.takeLaunchRequest();
-  if (launch != null) scheduleMicrotask(() => open(launch));
   final subscription = push.openRequests.listen(open);
+  // A rotated FCM token is sent again only for devices the user registered.
+  final refreshes = push.tokenRefreshes.listen((token) async {
+    if (!await push.isRegistered()) return;
+    try {
+      await ref.read(mailApiClientProvider).registerPushToken(
+            platform: push.platformName,
+            token: token,
+          );
+    } catch (_) {
+      // The next rotation or a manual registration tries again.
+    }
+  });
   var active = true;
   ref.onDispose(() {
     active = false;
     subscription.cancel();
+    refreshes.cancel();
   });
   unawaited(push.listenForMail(
     ref.read(mailApiClientProvider).openMailEvents,

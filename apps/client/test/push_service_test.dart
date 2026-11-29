@@ -38,4 +38,19 @@ void main() {
     expect(androidChannelId('a.b@c'), 'mail_a_b_c');
     expect(androidChannelId('x' * 80).length, 'mail_'.length + 60);
   });
+
+  test('taps before the router listens are kept; a repeated tap opens once', () async {
+    final push = PushService();
+    push.debugOpen((accountId: 'a1', messageId: '1'));
+    push.debugOpen((accountId: 'a1', messageId: '1'));
+    push.debugOpen((accountId: 'a1', messageId: '2'));
+    final opened = <OpenMessageRequest>[];
+    final subscription = push.openRequests.listen(opened.add);
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, [
+      (accountId: 'a1', messageId: '1'),
+      (accountId: 'a1', messageId: '2'),
+    ]);
+    await subscription.cancel();
+  });
 }

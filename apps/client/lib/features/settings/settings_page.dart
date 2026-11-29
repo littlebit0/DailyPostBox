@@ -106,6 +106,7 @@ Future<void> _registerDevice(BuildContext context, WidgetRef ref) async {
           platform: push.platformName,
           token: token,
         );
+    await push.markRegistered();
     report(strings.pushRegistered);
   } on PlatformException catch (error) {
     report(error.code == 'permission-denied'
