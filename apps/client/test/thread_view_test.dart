@@ -45,6 +45,23 @@ final _thread = [
   _mail('3'),
 ];
 
+class _FlagApi extends MailApiClient {
+  _FlagApi() : super(baseUrl: 'http://127.0.0.1:1');
+
+  final marked = <(String, String?)>[];
+
+  @override
+  Future<void> setMessageFlags({
+    required String accountId,
+    required String messageId,
+    bool? seen,
+    bool? flagged,
+    String? mailbox,
+  }) async {
+    if (seen == true) marked.add((messageId, mailbox));
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -62,11 +79,13 @@ void main() {
   testWidgets('a conversation shows my reply from Sent and opens it from Sent',
       (tester) async {
     final requests = <MessageRequest>[];
+    final api = _FlagApi();
     await tester.binding.setSurfaceSize(const Size(1400, 1000));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          mailApiClientProvider.overrideWithValue(api),
           accountsProvider.overrideWith((ref) async => const [_account]),
           providersProvider.overrideWith((ref) async => const []),
           mailboxesProvider.overrideWith((ref, id) async => const []),
@@ -97,6 +116,8 @@ void main() {
     expect(find.text('body 2'), findsOneWidget);
     expect(find.text('body 1'), findsNothing);
     expect(find.textContaining('내 답장'), findsOneWidget);
+    // The unread message shown open counts as read, like opening it.
+    expect(api.marked, [('2', null)]);
 
     await tester.tap(find.textContaining('내 답장'));
     await tester.pumpAndSettle();

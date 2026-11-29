@@ -72,6 +72,7 @@ class _ThreadPageState extends ConsumerState<ThreadPage> {
                     return _ThreadMessage(
                       accountId: accountId,
                       message: message,
+                      threadId: widget.threadId,
                       expanded: expanded.contains(key),
                       onToggle: () => setState(() {
                         if (!expanded.remove(key)) expanded.add(key);
@@ -91,21 +92,58 @@ class _ThreadPageState extends ConsumerState<ThreadPage> {
   }
 }
 
-class _ThreadMessage extends ConsumerWidget {
+class _ThreadMessage extends ConsumerStatefulWidget {
   const _ThreadMessage({
     required this.accountId,
     required this.message,
     required this.expanded,
     required this.onToggle,
+    required this.threadId,
   });
 
+  final String threadId;
   final String accountId;
   final MailSummary message;
   final bool expanded;
   final VoidCallback onToggle;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_ThreadMessage> createState() => _ThreadMessageState();
+}
+
+class _ThreadMessageState extends ConsumerState<_ThreadMessage> {
+  bool _marked = false;
+
+  // Reading a body here counts as opening it, like MessagePage does.
+  void _markRead(String accountId, MailSummary message, String threadId) {
+    if (_marked || !message.unread || !ref.read(markReadOnOpenProvider)) return;
+    _marked = true;
+    final container = ProviderScope.containerOf(context, listen: false);
+    container
+        .read(mailApiClientProvider)
+        .setMessageFlags(
+          accountId: accountId,
+          messageId: message.id,
+          seen: true,
+          mailbox: isOtherMailbox(message.mailbox) ? message.mailbox : null,
+        )
+        .then((_) {
+      container.invalidate(accountMessagesProvider(accountId));
+      container.invalidate(
+        threadMessagesProvider((accountId: accountId, threadId: threadId)),
+      );
+    }).catchError((Object _) {
+      // Stays unread; opening the full message tries again.
+      _marked = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accountId = widget.accountId;
+    final message = widget.message;
+    final expanded = widget.expanded;
+    final onToggle = widget.onToggle;
     final strings = ref.watch(appStringsProvider);
     final sent = isOtherMailbox(message.mailbox);
     final header = ListTile(
@@ -142,7 +180,12 @@ class _ThreadMessage extends ConsumerWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(72, 0, 16, 8),
           child: detail.when(
-            data: (item) => LinkedMessageBody(body: item.body, links: item.links),
+            data: (item) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _markRead(accountId, message, widget.threadId);
+              });
+              return LinkedMessageBody(body: item.body, links: item.links);
+            },
             loading: () => const LinearProgressIndicator(),
             // The row still opens the full message, which can retry.
             error: (error, stackTrace) => Text(strings.messageLoadFailedTitle),

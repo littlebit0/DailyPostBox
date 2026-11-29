@@ -395,7 +395,8 @@ export class ImapReceiver implements MailReceiver {
   /**
    * Messages in [mailbox] (the Sent folder) that answer any of [messageIds],
    * by In-Reply-To or References, for showing the user's own replies in a
-   * conversation. Capped: a long thread searches its newest ids only.
+   * conversation. Capped: a long thread searches its newest 20 ids (pass
+   * them newest first).
    */
   async findReplies(
     account: MailAccount,
@@ -403,7 +404,8 @@ export class ImapReceiver implements MailReceiver {
     messageIds: string[],
     limit = 50
   ): Promise<IncomingMessageSummary[]> {
-    const ids = [...new Set(messageIds)].slice(-20);
+    // Callers pass newest first; the newest 20 are the likeliest parents.
+    const ids = [...new Set(messageIds)].slice(0, 20);
     if (ids.length === 0) return [];
     return this.withConnectedClient(account, async (client) => {
       await client.mailboxOpen(mailbox, { readOnly: true });

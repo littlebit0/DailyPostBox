@@ -466,6 +466,8 @@ test("a conversation includes the user's replies from Sent, read live", async ()
     [["1", "INBOX"], ["7", "Sent Messages"], ["2", "INBOX"]]
   );
   assert.equal(asked[0][0], "Sent Messages");
+  // Newest first, so the cap in findReplies keeps the latest parents.
+  assert.deepEqual(asked[0].slice(1), ["<b@x>", "<root@x>"]);
 
   // Remote clients keep the stored conversation only.
   const remote = await app.inject({

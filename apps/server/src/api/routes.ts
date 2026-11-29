@@ -538,7 +538,13 @@ export async function registerRoutes(
       const sentFolder = (await accountMailboxes(account)).find((item) => item.role === "sent");
       if (!sentFolder) return [];
       const known = new Set(thread.map((item) => item.messageId).filter(Boolean));
-      const replies = await deps.findReplies(account, sentFolder.path, [...known] as string[]);
+      // Newest first, so a cap on the search keeps the latest messages (the
+      // ones a recent reply answers).
+      const newestIds = [...thread]
+        .sort((a, b) => b.receivedAt.getTime() - a.receivedAt.getTime())
+        .map((item) => item.messageId)
+        .filter((id): id is string => Boolean(id));
+      const replies = await deps.findReplies(account, sentFolder.path, newestIds);
       // Threaded together with the stored mail, so a reply that only names
       // its parent (In-Reply-To) still finds the conversation's root.
       return withThreadInfo([...thread, ...replies]).filter((item) =>
