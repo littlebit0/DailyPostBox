@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -22,6 +23,9 @@ class _Api extends MailApiClient {
 
   bool online = false;
   bool refuse = false;
+  String outcome = 'sent';
+  int flagStatus = 200;
+  Completer<void>? holdSend;
   final sent = <String>[];
   final flags = <bool?>[];
 
@@ -45,13 +49,14 @@ class _Api extends MailApiClient {
         type: DioExceptionType.badResponse,
       );
     }
+    await holdSend?.future;
     sent.add(subject);
     return const SendReceipt('s1', Duration.zero);
   }
 
   @override
   Future<SendOutcome> fetchSendOutcome(String id) async =>
-      const SendOutcome(status: 'sent');
+      SendOutcome(status: outcome, error: outcome == 'failed' ? 'SMTP auth' : null);
 
   @override
   Future<void> setMessageFlags({
@@ -61,6 +66,13 @@ class _Api extends MailApiClient {
     bool? flagged,
   }) async {
     if (!online) throw _offline();
+    if (flagStatus != 200) {
+      throw DioException(
+        requestOptions: RequestOptions(),
+        response: Response(requestOptions: RequestOptions(), statusCode: flagStatus),
+        type: DioExceptionType.badResponse,
+      );
+    }
     flags.add(seen);
   }
 }
@@ -176,5 +188,55 @@ void main() {
     expect(container.read(offlineQueueProvider).outbox.single.draft.to,
         'x@example.com');
     expect(find.text('보낼 편지함 1통'), findsOneWidget);
+  });
+
+  test('SMTP refusing an accepted send keeps the draft with the reason', () async {
+    final container = containerWith(File('${dir.path}/smtp.json'));
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    await queue.queueMail(_draft);
+    final api = _Api()
+      ..online = true
+      ..outcome = 'failed';
+    await queue.flush(api);
+    expect(container.read(offlineQueueProvider).outbox.single.error, 'SMTP auth');
+  });
+
+  test('overlapping flushes send once; a mail being sent cannot be removed', () async {
+    final container = containerWith(File('${dir.path}/once.json'));
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    final item = await queue.queueMail(_draft);
+    final api = _Api()
+      ..online = true
+      ..holdSend = Completer<void>();
+    final first = queue.flush(api);
+    final second = queue.flush(api);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(await queue.removeMail(item.id), isFalse);
+    api.holdSend!.complete();
+    await Future.wait([first, second]);
+    expect(api.sent, ['Hi']);
+  });
+
+  test('a newer direct change supersedes a queued one; 5xx keeps the change', () async {
+    final container = containerWith(File('${dir.path}/flags.json'));
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    await queue.queueFlags(const PendingFlagChange(
+        accountId: 'a1', messageId: '9', seen: true, flagged: true));
+    await queue.supersede('a1', '9', flagged: true);
+    final left = container.read(offlineQueueProvider).flags.single;
+    expect(left.seen, isTrue);
+    expect(left.flagged, isNull);
+
+    final api = _Api()
+      ..online = true
+      ..flagStatus = 503;
+    await queue.flush(api);
+    expect(container.read(offlineQueueProvider).flags.length, 1);
+    api.flagStatus = 404;
+    await queue.flush(api);
+    expect(container.read(offlineQueueProvider).flags, isEmpty);
   });
 }

@@ -116,6 +116,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       await run;
       if (seen != null) _confirmedSeen = seen;
       if (flagged != null) _confirmedFlagged = flagged;
+      // This newer change won; an older offline one must not replay over it.
+      await container.read(offlineQueueProvider.notifier).supersede(
+            id,
+            messageId,
+            seen: seen != null,
+            flagged: flagged != null,
+          );
       container.invalidate(accountMessagesProvider(id));
       container.invalidate(
         messageProvider((

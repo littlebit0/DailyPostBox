@@ -87,15 +87,29 @@ class _OutboxDialog extends ConsumerWidget {
                       tooltip: strings.outboxRewrite,
                       onPressed: () async {
                         final router = GoRouter.of(context);
-                        Navigator.of(context).pop();
-                        await queue.removeMail(item.id);
+                        final messenger = ScaffoldMessenger.of(context);
+                        final navigator = Navigator.of(context);
+                        if (!await queue.removeMail(item.id)) {
+                          messenger.showSnackBar(
+                            SnackBar(content: Text(strings.outboxSendingNow)),
+                          );
+                          return;
+                        }
+                        navigator.pop();
                         router.push('/compose/recover', extra: item.draft);
                       },
                       icon: const Icon(Icons.edit_outlined),
                     ),
                     IconButton(
                       tooltip: strings.outboxDelete,
-                      onPressed: () => queue.removeMail(item.id),
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        if (!await queue.removeMail(item.id)) {
+                          messenger.showSnackBar(
+                            SnackBar(content: Text(strings.outboxSendingNow)),
+                          );
+                        }
+                      },
                       icon: const Icon(Icons.delete_outline),
                     ),
                   ],

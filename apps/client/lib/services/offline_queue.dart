@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -117,6 +118,8 @@ class OfflineQueue extends Notifier<OfflineState> {
   // changes made after the first.
   Future<void>? _loading;
   var _seq = 0;
+  Future<void>? _flushing;
+  String? _sendingId;
 
   @override
   OfflineState build() {
@@ -157,10 +160,17 @@ class OfflineQueue extends Notifier<OfflineState> {
     try {
       final file = await _storage();
       await file.parent.create(recursive: true);
-      await file.writeAsString(jsonEncode({
-        'outbox': [for (final item in state.outbox) item.toJson()],
-        'flags': [for (final item in state.flags) item.toJson()],
-      }));
+      // Write beside it, then rename: a crash mid-write keeps the last
+      // complete queue instead of an empty or broken file.
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(
+        jsonEncode({
+          'outbox': [for (final item in state.outbox) item.toJson()],
+          'flags': [for (final item in state.flags) item.toJson()],
+        }),
+        flush: true,
+      );
+      await temp.rename(file.path);
     } catch (_) {
       // Still queued for this run.
     }
@@ -184,22 +194,71 @@ class OfflineQueue extends Notifier<OfflineState> {
     await _save();
   }
 
-  Future<void> removeMail(String id) async {
+  /// false while that mail is being sent: it can no longer be held back.
+  Future<bool> removeMail(String id) async {
+    if (id == _sendingId) return false;
     state = (
       outbox: [
         for (final item in state.outbox)
-          if (item.id != id) item
+          if (item.id != id) item,
       ],
-      flags: state.flags
+      flags: state.flags,
     );
+    await _save();
+    return true;
+  }
+
+  /// A newer change sent directly wins over older queued ones for the same
+  /// message and field, so a replay never undoes it.
+  Future<void> supersede(
+    String accountId,
+    String messageId, {
+    bool seen = false,
+    bool flagged = false,
+  }) async {
+    await ensureLoaded();
+    var changed = false;
+    final kept = <PendingFlagChange>[];
+    for (final change in state.flags) {
+      if (change.accountId != accountId || change.messageId != messageId) {
+        kept.add(change);
+        continue;
+      }
+      final rest = PendingFlagChange(
+        accountId: accountId,
+        messageId: messageId,
+        seen: seen ? null : change.seen,
+        flagged: flagged ? null : change.flagged,
+      );
+      if (rest.seen != change.seen || rest.flagged != change.flagged) changed = true;
+      if (rest.seen != null || rest.flagged != null) {
+        kept.add(rest.seen == change.seen && rest.flagged == change.flagged ? change : rest);
+      }
+    }
+    if (!changed) return;
+    state = (outbox: state.outbox, flags: kept);
     await _save();
   }
 
   /// Sends what is queued, oldest first. Stops at the first unreachable
-  /// call (still offline); a refused mail is kept with its error.
-  Future<void> flush(MailApiClient client) async {
+  /// call (still offline); a refused mail is kept with its error. One flush
+  /// at a time for automatic and "try now" callers: overlapping flushes
+  /// would send the same mail twice.
+  Future<void> flush(MailApiClient client) =>
+      _flushing ??= _flush(client).whenComplete(() => _flushing = null);
+
+  // Server or upstream trouble (5xx, 429): try again later.
+  static bool _transient(Object error) {
+    if (isMailApiConnectionError(error)) return true;
+    final status = error is DioException ? error.response?.statusCode ?? 0 : 0;
+    return status >= 500 || status == 429;
+  }
+
+  Future<void> _flush(MailApiClient client) async {
     await ensureLoaded();
     for (final change in [...state.flags]) {
+      // Superseded meanwhile by a newer direct change.
+      if (!state.flags.contains(change)) continue;
       try {
         await client.setMessageFlags(
           accountId: change.accountId,
@@ -208,16 +267,19 @@ class OfflineQueue extends Notifier<OfflineState> {
           flagged: change.flagged,
         );
       } catch (error) {
-        if (isMailApiConnectionError(error)) return;
-        // The message is gone or the server refused: nothing left to apply.
+        if (_transient(error)) return;
+        // The message is gone or the change was refused: nothing to apply.
       }
       state = (outbox: state.outbox, flags: [...state.flags]..remove(change));
       await _save();
     }
-    for (final item in [...state.outbox]) {
-      if (item.error != null) continue;
+    for (final snapshot in [...state.outbox]) {
+      // Deleted or rewritten while an earlier one was sending: skip it.
+      final item = state.outbox.where((entry) => entry.id == snapshot.id).firstOrNull;
+      if (item == null || item.error != null) continue;
+      _sendingId = item.id;
       try {
-        await client.sendMail(
+        final receipt = await client.sendMail(
           accountId: item.draft.accountId,
           to: [
             for (final address in item.draft.to.split(','))
@@ -234,20 +296,49 @@ class OfflineQueue extends Notifier<OfflineState> {
           inReplyTo: item.draft.inReplyTo,
           references: item.draft.references,
         );
-        await removeMail(item.id);
+        // Accepted is not delivered: the server sends asynchronously, so wait
+        // for the outcome and keep the draft if SMTP refused it.
+        final outcome = await _outcome(client, receipt.id);
+        _sendingId = null;
+        if (outcome.status == 'failed') {
+          _markFailed(item.id, outcome.error ?? 'failed');
+          await _save();
+        } else {
+          await removeMail(item.id);
+        }
       } catch (error) {
-        if (isMailApiConnectionError(error)) return;
-        state = (
-          outbox: [
-            for (final entry in state.outbox)
-              entry.id == item.id ? entry.failed(error.toString()) : entry,
-          ],
-          flags: state.flags,
-        );
+        _sendingId = null;
+        if (_transient(error)) return;
+        _markFailed(item.id, error.toString());
         await _save();
       }
     }
   }
+
+  void _markFailed(String id, String reason) {
+    state = (
+      outbox: [
+        for (final entry in state.outbox) entry.id == id ? entry.failed(reason) : entry,
+      ],
+      flags: state.flags,
+    );
+  }
+}
+
+/// Polls a queued send until the server reports it sent or failed. After
+/// about a minute without an answer it is assumed sent: the server keeps
+/// trying on its own, and resending could duplicate it.
+Future<SendOutcome> _outcome(MailApiClient client, String id) async {
+  for (var attempt = 0; attempt < 30; attempt++) {
+    try {
+      final outcome = await client.fetchSendOutcome(id);
+      if (outcome.status != 'pending' && outcome.status != 'sending') return outcome;
+    } catch (_) {
+      // Unreachable for a moment: ask again.
+    }
+    await Future<void>.delayed(const Duration(seconds: 2));
+  }
+  return const SendOutcome(status: 'sent');
 }
 
 final offlineQueueProvider =

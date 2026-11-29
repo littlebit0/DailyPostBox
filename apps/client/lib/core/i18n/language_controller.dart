@@ -364,6 +364,8 @@ class AppStrings {
   String get outboxRetryNow => _ko ? '지금 다시 시도' : 'Try now';
   String get outboxRewrite => _ko ? '다시 쓰기' : 'Rewrite';
   String get outboxDelete => _ko ? '삭제' : 'Delete';
+  String get outboxSendingNow =>
+      _ko ? '지금 보내는 중이라 바꿀 수 없습니다' : 'It is being sent right now';
   String get flagQueuedOffline => _ko
       ? '오프라인이라 연결되면 메일 서버에 반영합니다'
       : 'Offline: the change applies when the server is back';
