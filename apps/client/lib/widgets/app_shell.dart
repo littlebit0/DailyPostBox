@@ -19,6 +19,7 @@ class AppShell extends ConsumerWidget {
 
   static const managementDestinationId = 'account-management';
   static const settingsDestinationId = 'settings';
+  static const replyLaterDestinationId = 'reply-later';
 
   static String accountDestinationId(String accountId) =>
       'mail-account:$accountId';
@@ -51,6 +52,12 @@ class AppShell extends ConsumerWidget {
           icon: Icons.mail_outline,
           path: '/accounts/${account.id}/mail',
         ),
+      _Destination(
+        id: replyLaterDestinationId,
+        label: strings.replyLater,
+        icon: Icons.bookmark_outline,
+        path: '/reply-later',
+      ),
       _Destination(
         id: settingsDestinationId,
         label: strings.settings,

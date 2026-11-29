@@ -1,0 +1,166 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:daily_postbox/core/app_router.dart';
+import 'package:daily_postbox/features/accounts/accounts_page.dart';
+import 'package:daily_postbox/features/message/compose_page.dart';
+import 'package:daily_postbox/features/message/message_page.dart';
+import 'package:daily_postbox/main.dart';
+import 'package:daily_postbox/services/mail_api_client.dart';
+
+const _account = MailAccountSummary(
+  id: 'account-1',
+  providerId: 'naver',
+  emailAddress: 'me@example.com',
+  incomingProtocol: 'imap',
+  authMode: 'app-password',
+  syncStatus: 'idle',
+  syncError: null,
+  initialSync: InitialSyncOption.recommended,
+  lastSyncedAtLabel: 'now',
+);
+
+class _Api extends MailApiClient {
+  _Api() : super(baseUrl: 'http://127.0.0.1:1');
+
+  final marks = <bool>[];
+  final followUpDaysSent = <int?>[];
+  final cancelled = <String>[];
+  List<FollowUpItem> followUps = [
+    FollowUpItem(
+        id: 'f1',
+        subject: 'Plan',
+        to: const ['boss@example.com'],
+        dueAt: DateTime(2026, 12, 3, 9)),
+  ];
+
+  @override
+  Future<void> setReplyLater({
+    required String accountId,
+    required String messageId,
+    required bool marked,
+  }) async {
+    marks.add(marked);
+  }
+
+  @override
+  Future<List<ReplyLaterItem>> fetchReplyLater() async => const [
+        ReplyLaterItem(
+          accountId: 'account-1',
+          message: MailSummary(
+            id: '9',
+            sender: 'boss@example.com',
+            subject: 'Need an answer',
+            snippet: '',
+            receivedAtLabel: 'now',
+            unread: false,
+          ),
+        ),
+      ];
+
+  @override
+  Future<List<FollowUpItem>> fetchFollowUps() async => followUps;
+
+  @override
+  Future<void> cancelFollowUp(String id) async {
+    cancelled.add(id);
+    followUps = [];
+  }
+
+  @override
+  Future<SendReceipt> sendMail({
+    required String accountId,
+    required List<String> to,
+    required String subject,
+    required String body,
+    int delaySeconds = 5,
+    List<String> cc = const [],
+    String? inReplyTo,
+    List<String> references = const [],
+    ForwardOf? forwardOf,
+    int? followUpDays,
+  }) async {
+    followUpDaysSent.add(followUpDays);
+    return const SendReceipt('s1', Duration.zero);
+  }
+
+  @override
+  Future<SendOutcome> fetchSendOutcome(String id) async =>
+      const SendOutcome(status: 'sent');
+}
+
+Future<(ProviderContainer, _Api)> _app(WidgetTester tester) async {
+  final api = _Api();
+  await tester.binding.setSurfaceSize(const Size(1400, 1000));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [
+        mailApiClientProvider.overrideWithValue(api),
+        accountsProvider.overrideWith((ref) async => const [_account]),
+        providersProvider.overrideWith((ref) async => const []),
+        composeAccountsProvider.overrideWith((ref) async => const [_account]),
+        accountMessagesProvider.overrideWith((ref, id) async => const []),
+        messageProvider
+            .overrideWith((ref, request) async => const MessageDetail(
+                  id: '9',
+                  sender: 'boss@example.com',
+                  subject: 'Need an answer',
+                  body: 'hi',
+                  links: [],
+                  receivedAtLabel: 'now',
+                  seen: true,
+                )),
+      ],
+      child: const DailyPostBoxApp(),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return (
+    ProviderScope.containerOf(tester.element(find.byType(MaterialApp))),
+    api
+  );
+}
+
+void main() {
+  testWidgets('a message can be marked to reply later', (tester) async {
+    final (container, api) = await _app(tester);
+    container.read(appRouterProvider).go('/accounts/account-1/messages/9');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('나중에 답장'));
+    await tester.pumpAndSettle();
+    expect(api.marks, [true]);
+    expect(find.byTooltip('나중에 답장 해제'), findsOneWidget);
+  });
+
+  testWidgets('the list shows reply-later mail and cancellable reminders',
+      (tester) async {
+    final (container, api) = await _app(tester);
+    container.read(appRouterProvider).go('/reply-later');
+    await tester.pumpAndSettle();
+    expect(find.text('Need an answer'), findsOneWidget);
+    expect(find.text('Plan'), findsOneWidget);
+    await tester.tap(find.byTooltip('알림 취소'));
+    await tester.pumpAndSettle();
+    expect(api.cancelled, ['f1']);
+    expect(find.text('Plan'), findsNothing);
+  });
+
+  testWidgets('the composer sends the chosen no-reply reminder',
+      (tester) async {
+    final (container, api) = await _app(tester);
+    container.read(appRouterProvider).go('/accounts/account-1/compose');
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).at(0), 'boss@example.com');
+    await tester.tap(find.byType(DropdownButton<int?>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3일 뒤').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('보내기'));
+    await tester.pumpAndSettle();
+    expect(api.followUpDaysSent, [3]);
+    expect(find.byType(ComposePage), findsNothing);
+    await tester.pump(const Duration(minutes: 1));
+  });
+}

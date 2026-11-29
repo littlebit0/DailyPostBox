@@ -22,6 +22,7 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
+import { FollowUpStore } from "./workers/FollowUpStore.js";
 
 const app = Fastify({
   logger: true
@@ -46,11 +47,31 @@ const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
 const push = createPushNotifier();
 
+// A sent mail nobody answered in time: one reminder, through the same push.
+const followUps = new FollowUpStore(
+  localDataPath ? join(dirname(localDataPath), "follow-ups.json") : undefined,
+  async (followUp) => {
+    const account = await accounts.getAccount(followUp.accountId);
+    if (!account || account.notificationsEnabled === false) return;
+    await push.notifyNewMessage(await accounts.listPushTargets(account.userId), {
+      accountId: followUp.accountId,
+      providerMessageId: "",
+      mailbox: "Sent",
+      from: "답장 없음",
+      subject: followUp.subject || "(제목 없음)",
+      receivedAt: new Date(),
+      hasAttachments: false
+    });
+  }
+);
+await followUps.load();
+
 const worker = new MailSyncWorker(accounts, imap, pop3, push, {
   mailbox: "INBOX",
   pop3PollIntervalMs: 60_000,
   imapReconnectBaseDelayMs: 1_000,
-  imapReconnectMaxDelayMs: 60_000
+  imapReconnectMaxDelayMs: 60_000,
+  onStored: (message) => followUps.incoming(message)
 });
 
 const snoozes = new SnoozeStore(
@@ -85,6 +106,7 @@ await registerRoutes(app, {
   sendQueue,
   accounts,
   snoozes,
+  followUps,
   revokeOAuthTokens: (account) => tokenRevoker.revoke(account),
   validateAccount: async (account) => {
     if (account.incomingProtocol === "imap") {
@@ -173,6 +195,7 @@ app.addHook("onReady", () => {
 app.addHook("onClose", async () => {
   await worker.stop();
   snoozes.stop();
+  followUps.stop();
 });
 
 await app.listen({

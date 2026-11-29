@@ -43,6 +43,7 @@ class _SendApi extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
   }) async =>
       const SendReceipt('id', Duration(seconds: 5));
 
@@ -370,6 +371,7 @@ class _UndoApi extends _SendApi {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
   }) async =>
       SendReceipt('s${++sent}', const Duration(seconds: 30));
 

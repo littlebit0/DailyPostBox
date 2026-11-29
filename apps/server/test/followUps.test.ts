@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import Fastify from "fastify";
+import type { IncomingMessageSummary, MailAccount, OutgoingMessageDraft } from "../src/domain/types.js";
+import { registerRoutes } from "../src/api/routes.js";
+import { SendQueue } from "../src/mail/SendQueue.js";
+import { FollowUpStore, type FollowUp, type FollowUpClock } from "../src/workers/FollowUpStore.js";
+import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
+import { SnoozeStore } from "../src/workers/SnoozeStore.js";
+
+function fakeClock(start: number) {
+  let now = start;
+  const timers: Array<{ at: number; callback: () => void; handle: object }> = [];
+  const clock: FollowUpClock = {
+    now: () => now,
+    setTimeout: (callback, ms) => {
+      const handle = {};
+      timers.push({ at: now + ms, callback, handle });
+      return handle;
+    },
+    clearTimeout: (handle) => {
+      const index = timers.findIndex((item) => item.handle === handle);
+      if (index >= 0) timers.splice(index, 1);
+    }
+  };
+  const advance = async (ms: number) => {
+    now += ms;
+    for (const timer of timers.filter((item) => item.at <= now)) {
+      timers.splice(timers.indexOf(timer), 1);
+      timer.callback();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  return { clock, advance };
+}
+
+const day = 24 * 60 * 60_000;
+const incoming = (extra: Partial<IncomingMessageSummary>): IncomingMessageSummary => ({
+  accountId: "a1",
+  providerMessageId: "9",
+  mailbox: "INBOX",
+  from: "boss@example.com",
+  subject: "Re: Plan",
+  receivedAt: new Date(),
+  hasAttachments: false,
+  ...extra
+});
+
+test("a follow-up reminds once when nobody answers in time", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const due: FollowUp[] = [];
+  const store = new FollowUpStore(undefined, async (item) => {
+    due.push(item);
+  }, clock);
+  await store.addFollowUp({
+    accountId: "a1",
+    messageId: "<sent@x>",
+    subject: "Plan",
+    to: ["boss@example.com"],
+    dueAt: new Date(start + 3 * day).toISOString()
+  });
+  await advance(2 * day);
+  assert.equal(due.length, 0);
+  await advance(day);
+  assert.deepEqual(due.map((item) => item.subject), ["Plan"]);
+  assert.equal(store.listFollowUps(new Set(["a1"])).length, 0);
+});
+
+test("a reply that names the sent mail ends its follow-up", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const due: FollowUp[] = [];
+  const store = new FollowUpStore(undefined, async (item) => {
+    due.push(item);
+  }, clock);
+  await store.addFollowUp({
+    accountId: "a1",
+    messageId: "<sent@x>",
+    subject: "Plan",
+    to: [],
+    dueAt: new Date(start + day).toISOString()
+  });
+  await store.incoming(incoming({ references: ["<root@x>", "<sent@x>"] }));
+  await advance(2 * day);
+  assert.equal(due.length, 0);
+});
+
+async function app() {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount({
+    id: "a1", userId: "demo-user", providerId: "naver", emailAddress: "me@example.com",
+    authMode: "app-password", incomingProtocol: "imap", encryptedSecretRef: "s",
+    createdAt: new Date(), updatedAt: new Date()
+  } as MailAccount);
+  await accounts.saveIncomingMessage(incoming({ messageId: "<ask@x>" }));
+  const followUps = new FollowUpStore(undefined, async () => undefined);
+  const sender = {
+    send: async (_account: MailAccount, draft: OutgoingMessageDraft) => ({
+      providerMessageId: `<sent-${draft.subject}@x>`,
+      accepted: draft.to,
+      rejected: []
+    })
+  };
+  const server = Fastify();
+  await registerRoutes(server, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    followUps,
+    sender,
+    sendQueue: new SendQueue(sender as never)
+  } as never);
+  return { server, followUps };
+}
+
+test("reply later is marked, listed, and cleared by sending the reply", async () => {
+  const { server } = await app();
+  assert.equal((await server.inject({ method: "POST", url: "/accounts/a1/messages/9/reply-later" })).statusCode, 204);
+  const listed = await server.inject({ url: "/reply-later" });
+  assert.deepEqual(listed.json().map((item: { id: string }) => item.id), ["9"]);
+
+  const sent = await server.inject({
+    method: "POST",
+    url: "/mail/send",
+    payload: { accountId: "a1", to: ["boss@example.com"], subject: "Re: Plan", inReplyTo: "<ask@x>", delaySeconds: 0 }
+  });
+  assert.equal(sent.statusCode, 202);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual((await server.inject({ url: "/reply-later" })).json(), []);
+});
+
+test("sending with followUpDays records a follow-up that can be cancelled", async () => {
+  const { server } = await app();
+  await server.inject({
+    method: "POST",
+    url: "/mail/send",
+    payload: { accountId: "a1", to: ["boss@example.com"], subject: "Plan", followUpDays: 3, delaySeconds: 0 }
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const list = (await server.inject({ url: "/follow-ups" })).json();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].messageId, "<sent-Plan@x>");
+  const bad = await server.inject({
+    method: "POST",
+    url: "/mail/send",
+    payload: { accountId: "a1", to: ["boss@example.com"], subject: "x", followUpDays: 90, delaySeconds: 0 }
+  });
+  assert.notEqual(bad.statusCode, 202);
+  assert.equal((await server.inject({ method: "DELETE", url: `/follow-ups/${list[0].id}` })).statusCode, 204);
+  assert.deepEqual((await server.inject({ url: "/follow-ups" })).json(), []);
+});

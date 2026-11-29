@@ -11,6 +11,7 @@ import 'failed_sends.dart';
 import 'pending_sends.dart';
 import 'recipient_field.dart';
 import 'reply_draft.dart';
+import 'reply_later_page.dart' show followUpDayOptions;
 import '../accounts/accounts_page.dart' show friendlyError;
 
 final composeAccountsProvider = FutureProvider<List<MailAccountSummary>>((ref) {
@@ -56,6 +57,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   final _ccController = TextEditingController();
   final _subjectController = TextEditingController();
   final _bodyController = TextEditingController();
+  // Days until "nobody answered" reminds; null is off.
+  int? _followUpDays;
   String? _accountId;
   String _signature = '';
   bool _signatureInitialized = false;
@@ -181,6 +184,22 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                   TextField(
                     controller: _subjectController,
                     decoration: InputDecoration(labelText: strings.subject),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.alarm),
+                    title: Text(strings.followUpSetting),
+                    trailing: DropdownButton<int?>(
+                      value: _followUpDays,
+                      items: [
+                        for (final days in followUpDayOptions)
+                          DropdownMenuItem(
+                            value: days,
+                            child: Text(strings.followUpDays(days)),
+                          ),
+                      ],
+                      onChanged: (days) => setState(() => _followUpDays = days),
+                    ),
                   ),
                   if (_forwardOf case final forward?
                       when !forward.isEmpty) ...[
@@ -330,6 +349,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         subject: _subjectController.text,
         body: _bodyController.text,
         delaySeconds: delay,
+        followUpDays: _followUpDays,
         inReplyTo: inReplyTo,
         references: references,
         // Parts already travel inside original.eml; listing them too would duplicate them.

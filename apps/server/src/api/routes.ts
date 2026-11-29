@@ -26,6 +26,7 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
+import { maxFollowUpDays, type FollowUpStore } from "../workers/FollowUpStore.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
 import {
@@ -59,6 +60,8 @@ const sendSchema = z.object({
     .default(defaultUndoDelaySeconds),
   inReplyTo: z.string().regex(/^<[^<>\s]+>$/).optional(),
   references: z.array(z.string().regex(/^<[^<>\s]+>$/)).optional(),
+  // Remind me after this many days if nobody answers.
+  followUpDays: z.number().int().min(1).max(maxFollowUpDays).optional(),
   forwardOf: z.object({
     messageId: z.string().min(1),
     parts: z.array(z.string().regex(/^\d+(\.\d+)*$/)).max(50),
@@ -153,6 +156,8 @@ export async function registerRoutes(
     sendQueue?: SendQueue;
     accounts: AccountRepository;
     snoozes: SnoozeStore;
+    /** Reply-later marks and no-reply follow-ups; missing in older tests. */
+    followUps?: FollowUpStore;
     validateAccount: (account: MailAccount) => Promise<void>;
     fetchMessageContent: (
       account: MailAccount,
@@ -296,6 +301,7 @@ export async function registerRoutes(
       : "skipped";
     await deps.accounts.deleteAccount(params.id);
     await deps.snoozes.removeAccount(params.id);
+    await deps.followUps?.removeAccount(params.id);
     return { revoke };
   });
 
@@ -534,6 +540,7 @@ export async function registerRoutes(
       id: message.providerMessageId,
       receivedAt: message.receivedAt.toISOString(),
       ...flagState(message),
+      replyLater: deps.followUps?.isMarked(message.accountId, message.providerMessageId) ?? false,
       body: content.text,
       bodyTruncated: content.truncated,
       bodyLinks: content.links,
@@ -697,6 +704,66 @@ export async function registerRoutes(
     return suggestContacts(await deps.accounts.listSentRecipients(demoUserId), q);
   });
 
+  const userAccountIds = async () => new Set(
+    (await deps.accounts.listActiveAccounts())
+      .filter((item) => item.userId === demoUserId)
+      .map((item) => item.id)
+  );
+
+  // "Reply later" only marks the message inside DailyPostBox.
+  app.post("/accounts/:accountId/messages/:messageId/reply-later", async (request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
+    const message = (await deps.accounts.listInbox(demoUserId)).find(
+      (item) => item.accountId === params.accountId && item.providerMessageId === params.messageId
+    );
+    if (!message) return reply.code(404).send({ error: "Message not found" });
+    await deps.followUps.mark(message);
+    return reply.code(204).send();
+  });
+
+  app.delete("/accounts/:accountId/messages/:messageId/reply-later", async (request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
+    await deps.followUps.unmark(params.accountId, params.messageId);
+    return reply.code(204).send();
+  });
+
+  app.get("/reply-later", async (_request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    const marks = deps.followUps.listMarks(await userAccountIds());
+    const messages = await deps.accounts.listInbox(demoUserId);
+    return marks.flatMap((mark) => {
+      const message = messages.find(
+        (item) => item.accountId === mark.accountId && item.providerMessageId === mark.providerMessageId
+      );
+      // Moved or deleted since: nothing left to answer here.
+      return message
+        ? [{
+            ...message,
+            id: message.providerMessageId,
+            receivedAt: message.receivedAt.toISOString(),
+            markedAt: mark.markedAt,
+            ...flagState(message)
+          }]
+        : [];
+    });
+  });
+
+  app.get("/follow-ups", async (_request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    return deps.followUps.listFollowUps(await userAccountIds());
+  });
+
+  app.delete("/follow-ups/:id", async (request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const own = deps.followUps.listFollowUps(await userAccountIds()).some((item) => item.id === id);
+    if (!own) return reply.code(404).send({ error: "Follow-up not found" });
+    await deps.followUps.cancelFollowUp(id);
+    return reply.code(204).send();
+  });
+
   // Snooze only hides the message inside DailyPostBox; the mail server is untouched.
   app.post("/accounts/:accountId/messages/:messageId/snooze", async (request, reply) => {
     const params = z.object({
@@ -731,7 +798,7 @@ export async function registerRoutes(
 
   // 10 MiB: explicit cap on the send body (Fastify default is 1 MiB).
   app.post("/mail/send", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
-    const { delaySeconds, ...parsed } = sendSchema.parse(request.body);
+    const { delaySeconds, followUpDays, ...parsed } = sendSchema.parse(request.body);
     const draft = parsed as OutgoingMessageDraft;
     const account = await deps.accounts.getAccount(draft.accountId);
 
@@ -776,6 +843,20 @@ export async function registerRoutes(
     let queued: { id: string; sendAt: Date };
     try {
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
+        try {
+          await deps.followUps?.replied(account.id, draft.inReplyTo);
+          if (followUpDays && result.providerMessageId) {
+            await deps.followUps?.addFollowUp({
+              accountId: account.id,
+              messageId: result.providerMessageId,
+              subject: draft.subject,
+              to: draft.to,
+              dueAt: new Date(Date.now() + followUpDays * 24 * 60 * 60_000).toISOString()
+            });
+          }
+        } catch (error) {
+          request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save follow-up");
+        }
         try {
           await deps.accounts.recordSentRecipients(account.id, result.accepted, new Date());
         } catch (error) {

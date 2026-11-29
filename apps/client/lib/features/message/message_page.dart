@@ -137,6 +137,27 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     }
   }
 
+  // Local state until the server confirms; null means "as loaded".
+  bool? _replyLater;
+
+  Future<void> _toggleReplyLater(bool marked) async {
+    final previous = _replyLater;
+    setState(() => _replyLater = marked);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final strings = ref.read(appStringsProvider);
+    try {
+      await ref.read(mailApiClientProvider).setReplyLater(
+            accountId: accountId,
+            messageId: messageId,
+            marked: marked,
+          );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _replyLater = previous);
+      messenger?.showSnackBar(SnackBar(content: Text(strings.flagUpdateFailed)));
+    }
+  }
+
   // Opening a message marks it read, matching other mail apps.
   void _markReadOnOpen(AsyncValue<MessageDetail> value) {
     final item = value.valueOrNull;
@@ -191,6 +212,17 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 icon: Icon(
                   flagged ? Icons.star : Icons.star_border,
                   color: flagged ? Colors.amber : null,
+                ),
+              ),
+              IconButton(
+                tooltip: (_replyLater ?? detail.replyLater)
+                    ? strings.unmarkReplyLater
+                    : strings.replyLater,
+                onPressed: () => _toggleReplyLater(!(_replyLater ?? detail.replyLater)),
+                icon: Icon(
+                  (_replyLater ?? detail.replyLater)
+                      ? Icons.bookmark
+                      : Icons.bookmark_outline,
                 ),
               ),
               IconButton(

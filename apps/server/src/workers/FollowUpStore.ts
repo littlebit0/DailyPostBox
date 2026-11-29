@@ -1,0 +1,229 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { IncomingMessageSummary } from "../domain/types.js";
+
+/** A received message the user wants to answer later. */
+export interface ReplyLaterMark {
+  accountId: string;
+  providerMessageId: string;
+  /** Its Message-ID header, so sending a reply can clear the mark. */
+  messageId?: string;
+  markedAt: string;
+}
+
+/** A sent message to remind about when nobody answered it in time. */
+export interface FollowUp {
+  id: string;
+  accountId: string;
+  /** Message-ID header of the sent mail; a reply names it. */
+  messageId: string;
+  subject: string;
+  to: string[];
+  dueAt: string;
+  createdAt: string;
+}
+
+export interface FollowUpClock {
+  now(): number;
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+const realClock: FollowUpClock = {
+  now: () => Date.now(),
+  setTimeout: (callback, ms) => setTimeout(callback, ms),
+  clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout)
+};
+const maxTimerMs = 2 ** 31 - 1;
+export const maxFollowUpDays = 30;
+
+interface Saved {
+  replyLater: ReplyLaterMark[];
+  followUps: FollowUp[];
+}
+
+const markKey = (accountId: string, providerMessageId: string) =>
+  `${accountId}:${providerMessageId}`;
+
+/**
+ * "Reply later" marks and "remind me if nobody answers" follow-ups, kept on
+ * disk (they span days). A follow-up ends when a reply arrives or its time
+ * comes, when [onDue] announces it once.
+ */
+export class FollowUpStore {
+  private readonly marks = new Map<string, ReplyLaterMark>();
+  private readonly followUps = new Map<string, FollowUp>();
+  private readonly timers = new Map<string, unknown>();
+  private writeChain: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly filePath: string | undefined,
+    private readonly onDue: (followUp: FollowUp) => Promise<void>,
+    private readonly clock: FollowUpClock = realClock
+  ) {}
+
+  async load(): Promise<void> {
+    if (this.filePath) {
+      try {
+        const saved = JSON.parse(await readFile(this.filePath, "utf8")) as Partial<Saved>;
+        for (const mark of saved.replyLater ?? []) {
+          this.marks.set(markKey(mark.accountId, mark.providerMessageId), mark);
+        }
+        for (const item of saved.followUps ?? []) this.followUps.set(item.id, item);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    for (const item of this.followUps.values()) this.arm(item);
+  }
+
+  // Reply later
+
+  listMarks(accountIds: Set<string>): ReplyLaterMark[] {
+    return [...this.marks.values()]
+      .filter((mark) => accountIds.has(mark.accountId))
+      .sort((a, b) => Date.parse(b.markedAt) - Date.parse(a.markedAt));
+  }
+
+  isMarked(accountId: string, providerMessageId: string): boolean {
+    return this.marks.has(markKey(accountId, providerMessageId));
+  }
+
+  async mark(message: IncomingMessageSummary): Promise<ReplyLaterMark> {
+    const mark: ReplyLaterMark = {
+      accountId: message.accountId,
+      providerMessageId: message.providerMessageId,
+      messageId: message.messageId,
+      markedAt: new Date(this.clock.now()).toISOString()
+    };
+    this.marks.set(markKey(mark.accountId, mark.providerMessageId), mark);
+    await this.persist();
+    return mark;
+  }
+
+  async unmark(accountId: string, providerMessageId: string): Promise<boolean> {
+    if (!this.marks.delete(markKey(accountId, providerMessageId))) return false;
+    await this.persist();
+    return true;
+  }
+
+  /** A sent reply clears the "reply later" mark of the message it answers. */
+  async replied(accountId: string, inReplyTo: string | undefined): Promise<void> {
+    if (!inReplyTo) return;
+    let changed = false;
+    for (const [key, mark] of this.marks) {
+      if (mark.accountId === accountId && mark.messageId === inReplyTo) {
+        this.marks.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) await this.persist();
+  }
+
+  // Follow-ups
+
+  listFollowUps(accountIds: Set<string>): FollowUp[] {
+    return [...this.followUps.values()]
+      .filter((item) => accountIds.has(item.accountId))
+      .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
+  }
+
+  async addFollowUp(
+    item: Omit<FollowUp, "id" | "createdAt">
+  ): Promise<FollowUp> {
+    const followUp: FollowUp = {
+      ...item,
+      id: randomUUID(),
+      createdAt: new Date(this.clock.now()).toISOString()
+    };
+    this.followUps.set(followUp.id, followUp);
+    await this.persist();
+    this.arm(followUp);
+    return followUp;
+  }
+
+  async cancelFollowUp(id: string): Promise<boolean> {
+    if (!this.followUps.delete(id)) return false;
+    this.disarm(id);
+    await this.persist();
+    return true;
+  }
+
+  /** Incoming mail that answers a sent message ends its follow-up. */
+  async incoming(message: IncomingMessageSummary): Promise<void> {
+    const answered = new Set([message.inReplyTo, ...(message.references ?? [])].filter(Boolean));
+    if (answered.size === 0) return;
+    let changed = false;
+    for (const item of [...this.followUps.values()]) {
+      if (item.accountId === message.accountId && answered.has(item.messageId)) {
+        this.followUps.delete(item.id);
+        this.disarm(item.id);
+        changed = true;
+      }
+    }
+    if (changed) await this.persist();
+  }
+
+  async removeAccount(accountId: string): Promise<void> {
+    for (const [key, mark] of this.marks) if (mark.accountId === accountId) this.marks.delete(key);
+    for (const item of [...this.followUps.values()]) {
+      if (item.accountId !== accountId) continue;
+      this.followUps.delete(item.id);
+      this.disarm(item.id);
+    }
+    await this.persist();
+  }
+
+  stop(): void {
+    for (const id of [...this.timers.keys()]) this.disarm(id);
+  }
+
+  private arm(item: FollowUp): void {
+    this.disarm(item.id);
+    const wait = Math.max(0, Date.parse(item.dueAt) - this.clock.now());
+    this.timers.set(item.id, this.clock.setTimeout(() => {
+      this.timers.delete(item.id);
+      if (Date.parse(item.dueAt) > this.clock.now()) return this.arm(item);
+      void this.fire(item.id);
+    }, Math.min(wait, maxTimerMs)));
+  }
+
+  private disarm(id: string): void {
+    const timer = this.timers.get(id);
+    if (timer !== undefined) this.clock.clearTimeout(timer);
+    this.timers.delete(id);
+  }
+
+  private async fire(id: string): Promise<void> {
+    const item = this.followUps.get(id);
+    if (!item) return;
+    // Announced once: removed before the push so a crash cannot repeat it.
+    this.followUps.delete(id);
+    try {
+      await this.persist();
+      await this.onDue(item);
+    } catch (error) {
+      console.warn("follow-up:notify-failed", {
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+
+  private persist(): Promise<void> {
+    const filePath = this.filePath;
+    if (!filePath) return Promise.resolve();
+    const snapshot: Saved = {
+      replyLater: [...this.marks.values()],
+      followUps: [...this.followUps.values()]
+    };
+    this.writeChain = this.writeChain.catch(() => undefined).then(async () => {
+      await mkdir(dirname(filePath), { recursive: true });
+      const temp = `${filePath}.tmp`;
+      // Subjects and addresses: readable by the owner only.
+      await writeFile(temp, JSON.stringify(snapshot, null, 2), { mode: 0o600 });
+      await rename(temp, filePath);
+    });
+    return this.writeChain;
+  }
+}

@@ -20,6 +20,8 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  /** Called once per newly stored message (follow-up tracking). */
+  onStored?: (message: IncomingMessageSummary) => Promise<void> | void;
 }
 
 export class MailSyncWorker {
@@ -349,6 +351,12 @@ export class MailSyncWorker {
     notify = true
   ): Promise<void> {
     const isNew = await this.accounts.saveIncomingMessage(message);
+    // A reply ends a "remind me if nobody answers" follow-up.
+    if (isNew) {
+      void Promise.resolve()
+        .then(() => this.options.onStored?.(message))
+        .catch(() => undefined);
+    }
     if (!notify || !isNew || account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
     // Push delivery must never block or tear down the IMAP watcher.

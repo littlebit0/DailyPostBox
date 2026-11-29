@@ -354,6 +354,21 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get replyLater => _ko ? '나중에 답장' : 'Reply later';
+  String get unmarkReplyLater => _ko ? '나중에 답장 해제' : 'Remove from reply later';
+  String get noReplyLater => _ko ? '나중에 답장할 메일이 없습니다' : 'Nothing to reply to later';
+  String get waitingForReply => _ko ? '답장 기다리는 보낸 메일' : 'Waiting for a reply';
+  String get noFollowUps => _ko
+      ? '보낼 때 "답장 없으면 알림"을 고르면 여기에 보입니다'
+      : 'Pick "remind if no reply" when sending to see it here';
+  String get replyLaterLoadFailed => _ko ? '목록을 불러오지 못했습니다' : 'Could not load the list';
+  String remindsAt(String time) => _ko ? '$time까지 답장 없으면 알림' : 'Reminds $time if unanswered';
+  String get cancelFollowUp => _ko ? '알림 취소' : 'Cancel reminder';
+  String get followUpSetting => _ko ? '답장 없으면 알림' : 'Remind if no reply';
+  String followUpDays(int? days) => days == null
+      ? (_ko ? '끔' : 'Off')
+      : (_ko ? '$days일 뒤' : 'after $days days');
+  String get noSubject => _ko ? '(제목 없음)' : '(no subject)';
   String get cancel => _ko ? '취소' : 'Cancel';
   String get statusIdle => _ko ? '대기' : 'Idle';
   String get statusValidating => _ko ? '검증 중' : 'Validating';
