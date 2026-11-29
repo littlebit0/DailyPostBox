@@ -51,10 +51,14 @@ test("a polled server that reports IDLE at login is watched from then on", async
   const account = customAccount();
   await accounts.addAccount(account);
   let watches = 0;
+  let syncs = 0;
+  const syncCount = () => syncs;
   const syncWorker = worker(accounts, {
     // The sync's login measures CAPABILITY.
     fetchLatestBatches: async (target: MailAccount) => {
-      target.incomingCapabilities = capabilities(true);
+      syncs += 1;
+      // Measured only from the second sync on, so the account starts polled.
+      if (syncs >= 2) target.incomingCapabilities = capabilities(true);
       return undefined;
     },
     watch: async () => {
@@ -67,6 +71,9 @@ test("a polled server that reports IDLE at login is watched from then on", async
     // First sync ran before polling started; the next one switches.
     await syncWorker.syncAccount(account);
     assert.equal(watches, 1);
+    // ...and catches up once after the watcher started.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(syncCount(), 3);
   } finally {
     await syncWorker.stop();
   }

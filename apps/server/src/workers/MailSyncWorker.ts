@@ -390,7 +390,15 @@ export class MailSyncWorker {
       clearInterval(this.pollingTimers.get(account.id));
       this.pollingTimers.delete(account.id);
       // A watcher may already run (e.g. started by a re-validation).
-      if (!watching) await this.startImapAccount(account);
+      if (!watching) {
+        await this.startImapAccount(account);
+        // Mail between this sync's UID snapshot and the watcher's start
+        // raised no IDLE event: sync once more after the current one ends.
+        void (async () => {
+          await this.syncPromises.get(account.id)?.catch(() => undefined);
+          if (this.stopHandlers.has(account.id)) await this.syncAccount(account);
+        })().catch(() => undefined);
+      }
     } else if (!supportsImapIdle(account) && watching) {
       // stopAccount() during the logout below cancels the switch.
       const token = {};
