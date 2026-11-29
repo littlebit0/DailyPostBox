@@ -10,6 +10,7 @@ import '../../widgets/app_shell.dart';
 import 'attachment_list.dart';
 import 'html_message_body.dart';
 import 'linked_message_body.dart';
+import 'privacy_settings.dart';
 import 'reply_draft.dart';
 import 'snooze_options.dart';
 
@@ -137,6 +138,12 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     }
   }
 
+  // A method tear-off stays equal across builds, so the body widgets do not
+  // re-parse their links on every rebuild.
+  Future<bool> _launchLink(Uri uri) => launchMessageLink(
+        ref.read(cleanLinksProvider) ? stripTrackingParams(uri) : uri,
+      );
+
   // Opening a message marks it read, matching other mail apps.
   void _markReadOnOpen(AsyncValue<MessageDetail> value) {
     final item = value.valueOrNull;
@@ -157,6 +164,15 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     if (!_autoMarked && detail != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _markReadOnOpen(message);
+      });
+    }
+    final sender = detail == null ? null : senderAddress(detail.sender);
+    final alwaysShow =
+        sender != null && ref.watch(imageSendersProvider).contains(sender);
+    // A trusted sender's images load without asking: re-request with them allowed.
+    if (alwaysShow && !_showRemoteImages && detail!.remoteImageCount > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _showRemoteImages = true);
       });
     }
     final seen = _seen ?? detail?.seen ?? false;
@@ -302,11 +318,32 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                   _RemoteImageBanner(
                     count: item.remoteImageCount,
                     onShow: () => setState(() => _showRemoteImages = true),
+                    onAlways: () {
+                      ref
+                          .read(imageSendersProvider.notifier)
+                          .allow(senderAddress(item.sender));
+                      setState(() => _showRemoteImages = true);
+                    },
+                  )
+                else if (_showRemoteImages && alwaysShow)
+                  _PrivacyNote(
+                    text: strings.imagesAlwaysShown(sender),
+                    action: strings.stopAlwaysShowingImages,
+                    onAction: () {
+                      ref.read(imageSendersProvider.notifier).remove(sender);
+                      setState(() => _showRemoteImages = false);
+                    },
                   ),
+                if (item.trackerCount > 0)
+                  _PrivacyNote(text: strings.trackersBlocked(item.trackerCount)),
                 if (item.html.isNotEmpty)
-                  HtmlMessageBody(html: item.html)
+                  HtmlMessageBody(html: item.html, linkLauncher: _launchLink)
                 else
-                  LinkedMessageBody(body: item.body, links: item.links),
+                  LinkedMessageBody(
+                    body: item.body,
+                    links: item.links,
+                    linkLauncher: _launchLink,
+                  ),
                 if (item.attachments.isNotEmpty)
                   AttachmentList(
                     accountId: accountId,
@@ -345,11 +382,40 @@ class _MessagePageState extends ConsumerState<MessagePage> {
   }
 }
 
+class _PrivacyNote extends StatelessWidget {
+  const _PrivacyNote({required this.text, this.action, this.onAction});
+
+  final String text;
+  final String? action;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        children: [
+          const Icon(Icons.shield_outlined, size: 18),
+          const SizedBox(width: 8),
+          Expanded(child: Text(text)),
+          if (action != null)
+            TextButton(onPressed: onAction, child: Text(action!)),
+        ],
+      ),
+    );
+  }
+}
+
 class _RemoteImageBanner extends ConsumerWidget {
-  const _RemoteImageBanner({required this.count, required this.onShow});
+  const _RemoteImageBanner({
+    required this.count,
+    required this.onShow,
+    required this.onAlways,
+  });
 
   final int count;
   final VoidCallback onShow;
+  final VoidCallback onAlways;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -362,6 +428,10 @@ class _RemoteImageBanner extends ConsumerWidget {
           const SizedBox(width: 8),
           Expanded(child: Text(strings.remoteImagesBlocked(count))),
           TextButton(onPressed: onShow, child: Text(strings.showImagesOnce)),
+          TextButton(
+            onPressed: onAlways,
+            child: Text(strings.alwaysShowImagesFromSender),
+          ),
         ],
       ),
     );

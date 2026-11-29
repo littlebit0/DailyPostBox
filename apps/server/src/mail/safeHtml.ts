@@ -9,6 +9,8 @@ export interface SafeHtmlResult {
   html: string;
   /** Number of remote (http/https) images removed or, with allowRemoteImages, kept. */
   remoteImageCount: number;
+  /** Tracking pixels removed; they stay removed even when remote images are allowed. */
+  trackerCount: number;
 }
 
 export interface SafeHtmlOptions {
@@ -66,18 +68,24 @@ export function sanitizeHtml(
   source: string,
   options: SafeHtmlOptions = {}
 ): SafeHtmlResult {
-  const state = { remoteImageCount: 0, allowRemote: options.allowRemoteImages === true, elements: 0 };
+  const state = {
+    remoteImageCount: 0,
+    trackerCount: 0,
+    allowRemote: options.allowRemoteImages === true,
+    elements: 0
+  };
   try {
     const html = serializeNodes(parseDocument(source).children, state, 0);
-    return { html, remoteImageCount: state.remoteImageCount };
+    return { html, remoteImageCount: state.remoteImageCount, trackerCount: state.trackerCount };
   } catch (error) {
-    if (error instanceof BudgetExceeded) return { html: "", remoteImageCount: 0 };
+    if (error instanceof BudgetExceeded) return { html: "", remoteImageCount: 0, trackerCount: 0 };
     throw error;
   }
 }
 
 interface State {
   remoteImageCount: number;
+  trackerCount: number;
   allowRemote: boolean;
   elements: number;
 }
@@ -121,6 +129,11 @@ function serializeImage(el: Element, state: State): string {
   if (/^\/\//.test(src)) src = `https:${src}`; // protocol-relative: load over https
   const alt = el.attribs.alt ?? "";
   if (/^(?:https?:)?\/\//i.test(src)) {
+    // Read receipts in disguise: removed without alt text, never loaded.
+    if (isTrackingPixel(src, el.attribs)) {
+      state.trackerCount += 1;
+      return "";
+    }
     state.remoteImageCount += 1;
     if (state.allowRemote && /^https?:\/\//i.test(src)) {
       return `<img src="${escapeAttr(src)}"${serializeAttributes("img", el.attribs)}>`;
@@ -128,6 +141,30 @@ function serializeImage(el: Element, state: State): string {
   }
   // Blocked, data:, cid: and unknown sources (data: can claim a huge decoded size): keep only the alt text.
   return escapeText(alt);
+}
+
+// Paths of common open-tracking endpoints (Mailchimp, Mandrill, SendGrid,
+// Mailtrack and generic "pixel"/"open" beacons).
+const trackerUrl =
+  /\/(?:track|trk)\/open\b|\/wf\/open\b|\/open\.(?:php|gif|aspx)\b|\/(?:pixel|beacon)\.(?:gif|png)\b|mailtrack\.io\/|\/e\/o\/|[?&](?:open|track)=1\b/i;
+
+/** A remote image that is tiny, hidden or served by a known open tracker. */
+export function isTrackingPixel(src: string, attribs: Record<string, string>): boolean {
+  if (trackerUrl.test(src)) return true;
+  const style = (attribs.style ?? "").toLowerCase();
+  if (/display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/.test(style)) {
+    return true;
+  }
+  const size = (attr: string | undefined, prop: string): number | undefined => {
+    const fromAttr = attr?.trim().match(/^(\d+(?:\.\d+)?)(?:px)?$/);
+    if (fromAttr) return Number(fromAttr[1]);
+    const fromStyle = style.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*(\\d+(?:\\.\\d+)?)px`));
+    return fromStyle ? Number(fromStyle[1]) : undefined;
+  };
+  const width = size(attribs.width, "width");
+  const height = size(attribs.height, "height");
+  // 1x1 (or 0) pixels; a thin spacer line (e.g. 600x1) is layout, not tracking.
+  return width !== undefined && height !== undefined && width <= 2 && height <= 2;
 }
 
 function serializeAttributes(tag: string, attribs: Record<string, string>): string {
