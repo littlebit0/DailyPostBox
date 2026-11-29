@@ -137,6 +137,11 @@ void main() {
       templateTextOf(recovered, quote: '', signature: 'Kim', recovered: true),
       'Thanks!',
     );
+    // A recovered new mail keeps its own quoted lines.
+    expect(
+      templateTextOf('안내\n> 실행 명령\n추가 설명', quote: '', signature: '', recovered: false),
+      '안내\n> 실행 명령\n추가 설명',
+    );
     const forward = 'FYI\n\n---------- Forwarded message ----------\nFrom: a';
     expect(
       templateTextOf(forward, quote: '', signature: '', recovered: true),

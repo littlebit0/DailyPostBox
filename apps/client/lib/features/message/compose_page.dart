@@ -323,7 +323,9 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       _bodyController.text,
       quote: widget.initialDraft == null ? widget.reply?.body ?? '' : '',
       signature: _signature,
-      recovered: widget.initialDraft != null,
+      // Only a recovered reply/forward carries a quote to cut; a new mail's
+      // own "> " lines stay.
+      recovered: widget.initialDraft != null && _isReplyOrForward,
     );
     final name = TextEditingController(text: _subjectController.text.trim());
     final confirmed = await showDialog<bool>(
