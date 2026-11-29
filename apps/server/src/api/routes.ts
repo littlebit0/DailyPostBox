@@ -837,6 +837,12 @@ export async function registerRoutes(
       if (!account) throw new Error("The account was removed.");
       let draft = entry.draft;
       if (draft.forwardOf) {
+        // The mailbox was renumbered since scheduling: the stored UID may now
+        // be unrelated mail, which must not be forwarded.
+        if (draft.forwardOf.uidValidity !== undefined &&
+          draft.forwardOf.uidValidity !== account.uidValidity) {
+          throw new Error("The original message changed on the server; forward it again.");
+        }
         // The forward passed the local-only gate when it was scheduled.
         const original = await findForwardOriginal(account, draft.forwardOf.messageId, true);
         if (!original) throw new Error("The forwarded message is gone.");
@@ -888,6 +894,7 @@ export async function registerRoutes(
     if (draft.forwardOf) {
       const checked = await checkForward(request, account, draft);
       if ("error" in checked) return reply.code(checked.status).send({ error: checked.error });
+      draft.forwardOf = { ...draft.forwardOf, uidValidity: account.uidValidity };
     }
     const entry = await scheduled.add(account.id, draft, sendAt);
     return reply.code(201).send(publicScheduled(entry));
@@ -929,10 +936,12 @@ export async function registerRoutes(
       sendAt = checked;
     }
     const { sendAt: _time, ...fields } = body;
-    const updated = await scheduled.update(id, {
-      sendAt,
-      draft: Object.keys(fields).length > 0 ? { ...entry.draft, ...fields } : undefined
-    });
+    // New text replaces the whole body: an HTML part from scheduling would
+    // still show the old text to recipients.
+    const draft = Object.keys(fields).length > 0
+      ? { ...entry.draft, ...fields, ...(fields.text !== undefined ? { html: undefined } : {}) }
+      : undefined;
+    const updated = await scheduled.update(id, { sendAt, draft });
     if (!updated) return reply.code(409).send({ error: "It is being sent now." });
     return publicScheduled(updated);
   });

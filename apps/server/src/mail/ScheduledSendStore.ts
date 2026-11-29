@@ -193,13 +193,19 @@ export class ScheduledSendStore {
   }
 
   private async fire(id: string): Promise<void> {
+    if (!this.entries.has(id)) return;
+    // Waiting for a slot keeps it "scheduled": a crash now loses nothing,
+    // and only a send really started is reported as cut off after a restart.
+    await this.acquire();
     const entry = this.entries.get(id);
-    if (!entry || entry.status !== "scheduled") return;
+    if (!entry || entry.status !== "scheduled") {
+      this.release();
+      return;
+    }
     entry.status = "sending";
     try {
-      await this.persist();
-      await this.acquire();
       try {
+        await this.persist();
         await this.onDue(entry);
       } finally {
         this.release();

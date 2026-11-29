@@ -202,6 +202,8 @@ export interface OutgoingMessageDraft {
     parts: string[];
     /** Attach the whole original as message/rfc822 (e.g. image-only HTML mail with no text body). */
     includeOriginal?: boolean;
+    /** UIDVALIDITY when a later send was scheduled; a changed one means the UID may name other mail. */
+    uidValidity?: string;
     /** Filled by the server from the original message, for the failed-send draft. */
     attachments?: IncomingMessageAttachment[];
   };

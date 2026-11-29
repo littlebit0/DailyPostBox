@@ -300,3 +300,45 @@ test("a remote caller cannot redirect a scheduled forward", async () => {
   assert.deepEqual(scheduled.get(entry.id)?.draft.to, ["x@example.com"]);
   await scheduled.stop();
 });
+
+test("mail waiting for a send slot stays scheduled, not sending", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(undefined, clock);
+  const releases: Array<() => void> = [];
+  store.onDue = () => new Promise<void>((resolve) => releases.push(resolve));
+  const ids = [];
+  for (let i = 0; i < 6; i += 1) ids.push((await store.add("a1", draft(`m${i}`), new Date(start + 60_000))).id);
+  await advance(60_000);
+  const statuses = ids.map((id) => store.get(id)?.status);
+  assert.equal(statuses.filter((status) => status === "sending").length, 4);
+  assert.equal(statuses.filter((status) => status === "scheduled").length, 2);
+  while (releases.length > 0) {
+    releases.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(store.list(new Set(["a1"])).length, 0);
+});
+
+test("editing the text drops a stale HTML body; a renumbered mailbox stops a forward", async () => {
+  const { server, scheduled, accounts } = await app();
+  const created = await server.inject({
+    method: "POST",
+    url: "/mail/schedule",
+    payload: { ...draft(), html: "<p>old</p>", sendAt: new Date(Date.now() + 60 * 60_000).toISOString() }
+  });
+  const { id } = created.json();
+  await server.inject({ method: "PATCH", url: `/mail/scheduled/${id}`, payload: { text: "new" } });
+  assert.equal(scheduled.get(id)?.draft.html, undefined);
+  assert.equal(scheduled.get(id)?.draft.text, "new");
+
+  const forward = await scheduled.add("a1", {
+    ...draft(),
+    forwardOf: { messageId: "7", parts: ["2"], uidValidity: "100" }
+  }, new Date(Date.now() + 60 * 60_000));
+  const account = (await accounts.getAccount("a1"))!;
+  account.uidValidity = "200";
+  await accounts.updateAccount(account);
+  await assert.rejects(scheduled.onDue(scheduled.get(forward.id)!), /changed on the server/);
+  await scheduled.stop();
+});
