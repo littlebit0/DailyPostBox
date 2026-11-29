@@ -469,4 +469,32 @@ void main() {
     gate.complete();
     await expectLater(queued, throwsA(isA<OutboxSaveError>()));
   });
+
+  test('another save never writes a mail whose own save fails', () async {
+    final file = File('${dir.path}/other-save.json');
+    final gate = Completer<void>();
+    var calls = 0;
+    // 1: load. 2: a flag change's save, held until the mail is queued.
+    // 3: the mail's own save, which fails.
+    final container = ProviderContainer(overrides: [
+      offlineQueueProvider.overrideWith(() => OfflineQueue(() async {
+            calls++;
+            if (calls == 2) await gate.future;
+            if (calls == 3) throw const FileSystemException('disk full');
+            return file;
+          })),
+    ]);
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    await queue.ensureLoaded();
+    final flags = queue.queueFlags(
+        const PendingFlagChange(accountId: 'a1', messageId: '9', seen: true));
+    await Future<void>.delayed(Duration.zero);
+    final mail = queue.queueMail(_draft);
+    await Future<void>.delayed(Duration.zero);
+    gate.complete();
+    await flags;
+    await expectLater(mail, throwsA(isA<OutboxSaveError>()));
+    expect(file.readAsStringSync(), isNot(contains('"subject":"Hi"')));
+  });
 }

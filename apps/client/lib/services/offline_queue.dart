@@ -193,13 +193,16 @@ class OfflineQueue extends Notifier<OfflineState> {
   Future<void> _saving = Future.value();
 
   /// False when the file could not be written.
-  Future<bool> _save() {
-    final next = _saving.then((_) => _write());
+  /// Mail still unconfirmed by its own queueMail save is left out of every
+  /// write except that one ([including]): another save succeeding must not
+  /// put on disk a mail whose own save then fails.
+  Future<bool> _save({String? including}) {
+    final next = _saving.then((_) => _write(including));
     _saving = next.then((_) {});
     return next;
   }
 
-  Future<bool> _write() async {
+  Future<bool> _write(String? including) async {
     try {
       final file = await _storage();
       await file.parent.create(recursive: true);
@@ -208,7 +211,11 @@ class OfflineQueue extends Notifier<OfflineState> {
       final temp = File('${file.path}.tmp');
       await temp.writeAsString(
         jsonEncode({
-          'outbox': [for (final item in state.outbox) item.toJson()],
+          'outbox': [
+            for (final item in state.outbox)
+              if (!_unsaved.contains(item.id) || item.id == including)
+                item.toJson(),
+          ],
           'flags': [for (final item in state.flags) item.toJson()],
         }),
         flush: true,
@@ -233,7 +240,7 @@ class OfflineQueue extends Notifier<OfflineState> {
     );
     _unsaved.add(item.id);
     state = (outbox: [...state.outbox, item], flags: state.flags);
-    final saved = await _save();
+    final saved = await _save(including: item.id);
     _unsaved.remove(item.id);
     if (!saved) {
       state = (
