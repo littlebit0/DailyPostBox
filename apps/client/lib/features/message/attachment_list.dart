@@ -41,10 +41,12 @@ class AttachmentList extends ConsumerWidget {
     required this.accountId,
     required this.messageId,
     required this.attachments,
+    this.mailbox,
   });
 
   final String accountId;
   final String messageId;
+  final String? mailbox;
   final List<MessageAttachment> attachments;
 
   Future<void> _save(
@@ -64,6 +66,7 @@ class AttachmentList extends ConsumerWidget {
       await ref.read(mailApiClientProvider).downloadAttachment(
             accountId: accountId,
             messageId: messageId,
+            mailbox: mailbox,
             part: attachment.part,
             savePath: location.path,
           );

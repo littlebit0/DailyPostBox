@@ -107,9 +107,13 @@ class ForwardOf {
     required this.messageId,
     required this.attachments,
     this.includeOriginal = false,
+    this.mailbox,
   });
   final String messageId;
   final List<MessageAttachment> attachments;
+
+  /// Folder of the original; null means INBOX.
+  final String? mailbox;
 
   /// Attach the whole original as `original.eml` (HTML-only mail has no text to quote).
   final bool includeOriginal;
@@ -188,7 +192,14 @@ class MailApiClient {
   static String messagePath({
     required String accountId,
     required String messageId,
-  }) => '/accounts/$accountId/messages/$messageId';
+  }) =>
+      '/accounts/$accountId/messages/$messageId';
+  static String mailboxesPath(String accountId) =>
+      '/accounts/$accountId/mailboxes';
+
+  /// Query naming a non-INBOX folder for message routes; INBOX needs none.
+  static Map<String, dynamic>? mailboxQuery(String? mailbox) =>
+      isOtherMailbox(mailbox) ? {'mailbox': mailbox} : null;
 
   /// GET [path] and cache the body. When the server is unreachable, return the
   /// last cached body for the same path, or rethrow if none exists.
@@ -295,7 +306,19 @@ class MailApiClient {
     required String accountId,
     required String messageId,
     bool remoteImages = false,
+    String? mailbox,
   }) async {
+    if (isOtherMailbox(mailbox)) {
+      // Not cached: the cache is keyed by path, and UIDs repeat across folders.
+      final response = await _dio.get<Map<String, dynamic>>(
+        messagePath(accountId: accountId, messageId: messageId),
+        queryParameters: {
+          'mailbox': mailbox,
+          if (remoteImages) 'remoteImages': 'allow',
+        },
+      );
+      return MessageDetail.fromJson(response.data ?? {});
+    }
     final data = await _getCached<Map<String, dynamic>>(
       messagePath(accountId: accountId, messageId: messageId),
       queryParameters: remoteImages ? {'remoteImages': 'allow'} : null,
@@ -313,9 +336,11 @@ class MailApiClient {
   Future<String> summarizeMessage({
     required String accountId,
     required String messageId,
+    String? mailbox,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/accounts/$accountId/messages/$messageId/summary',
+      queryParameters: mailboxQuery(mailbox),
       options: Options(receiveTimeout: const Duration(seconds: 60)),
     );
     return response.data?['summary'] as String? ?? '';
@@ -326,9 +351,11 @@ class MailApiClient {
     required String messageId,
     bool? seen,
     bool? flagged,
+    String? mailbox,
   }) async {
     await _dio.post(
       '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/flags',
+      queryParameters: mailboxQuery(mailbox),
       data: {
         if (seen != null) 'seen': seen,
         if (flagged != null) 'flagged': flagged,
@@ -341,6 +368,7 @@ class MailApiClient {
     required String messageId,
     required String part,
     required String savePath,
+    String? mailbox,
   }) async {
     // Download into a unique app-accessible temp dir (the sandbox may deny
     // writes next to the selected file); touch the destination only on success.
@@ -350,6 +378,7 @@ class MailApiClient {
       await _dio.download(
         '/accounts/$accountId/messages/$messageId/attachments/$part',
         temp.path,
+        queryParameters: mailboxQuery(mailbox),
         options: Options(receiveTimeout: const Duration(minutes: 2)),
       );
       await temp.copy(savePath);
@@ -372,6 +401,64 @@ class MailApiClient {
       ),
     );
     return Uint8List.fromList(response.data ?? const []);
+  }
+
+  Future<List<MailboxSummary>> fetchMailboxes(String accountId) async {
+    final data =
+        await _getCached<List<dynamic>>(mailboxesPath(accountId)) ?? [];
+    return data
+        .map((item) => MailboxSummary.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// Newest mail of a folder other than INBOX, read live from the mail server.
+  Future<List<MailSummary>> fetchMailboxMessages(
+    String accountId,
+    String mailbox,
+  ) async {
+    final response = await _dio.get<List<dynamic>>(
+      '${mailboxesPath(accountId)}/messages',
+      queryParameters: {'mailbox': mailbox},
+      options: Options(receiveTimeout: const Duration(seconds: 60)),
+    );
+    return (response.data ?? [])
+        .map((item) => MailSummary.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+
+  /// [action] is archive, trash, delete (trash only) or move (with
+  /// [destination]). Returns the folder the message is now in, null if deleted.
+  Future<String?> moveMessage({
+    required String accountId,
+    required String messageId,
+    required String action,
+    String? mailbox,
+    String? destination,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/move',
+      queryParameters: mailboxQuery(mailbox),
+      data: {
+        'action': action,
+        if (destination != null) 'destination': destination,
+      },
+    );
+    return response.data?['mailbox'] as String?;
+  }
+
+  /// Picks [mailbox] for [role]; null returns the role to the server's guess.
+  Future<List<MailboxSummary>> setMailboxRole({
+    required String accountId,
+    required String role,
+    String? mailbox,
+  }) async {
+    final response = await _dio.put<List<dynamic>>(
+      '/accounts/$accountId/mailbox-roles',
+      data: {'role': role, 'mailbox': mailbox},
+    );
+    return (response.data ?? [])
+        .map((item) => MailboxSummary.fromJson(item as Map<String, dynamic>))
+        .toList();
   }
 
   Future<void> addAccount({
@@ -531,8 +618,12 @@ class MailApiClient {
   Future<void> unsubscribeByMail({
     required String accountId,
     required String messageId,
+    String? mailbox,
   }) async {
-    await _dio.post('/accounts/$accountId/messages/$messageId/unsubscribe');
+    await _dio.post(
+      '/accounts/$accountId/messages/$messageId/unsubscribe',
+      queryParameters: mailboxQuery(mailbox),
+    );
   }
 
   /// Queues the mail on the server; the receipt carries the id and the server's send deadline.
@@ -566,6 +657,7 @@ class MailApiClient {
             'messageId': forwardOf.messageId,
             'parts': [for (final a in forwardOf.attachments) a.part],
             if (forwardOf.includeOriginal) 'includeOriginal': true,
+            if (forwardOf.mailbox != null) 'mailbox': forwardOf.mailbox,
           },
         if (attachments.isNotEmpty)
           'attachments': [
@@ -679,6 +771,25 @@ class OAuthSessionStatus {
   }
 }
 
+bool isOtherMailbox(String? mailbox) =>
+    mailbox != null && mailbox.toUpperCase() != 'INBOX';
+
+class MailboxSummary {
+  const MailboxSummary({required this.path, required this.name, this.role});
+
+  final String path;
+  final String name;
+
+  /// inbox, sent, drafts, trash, junk, archive, all, or null for user folders.
+  final String? role;
+
+  factory MailboxSummary.fromJson(Map<String, dynamic> json) => MailboxSummary(
+        path: json['path'] as String,
+        name: json['name'] as String? ?? json['path'] as String,
+        role: json['role'] as String?,
+      );
+}
+
 class MailSummary {
   const MailSummary({
     required this.id,
@@ -766,11 +877,17 @@ class MessageDetail {
     this.to = const [],
     this.cc = const [],
     this.bodyTruncated = false,
+    this.mailbox,
   });
 
   final bool seen;
+
   /// The server returned only the first part of a very large text body.
   final bool bodyTruncated;
+
+  /// Folder the message is in, as the server reported it.
+  final String? mailbox;
+
   /// Original To/Cc, for the forward header summary.
   final List<String> to;
   final List<String> cc;
@@ -809,6 +926,7 @@ class MessageDetail {
       unsubscribeUrl: unsubscribe?['url'] as String?,
       unsubscribeMailto: mailto?['address'] as String?,
       id: json['id'] as String? ?? '',
+      mailbox: json['mailbox'] as String?,
       sender: json['from'] as String? ?? '',
       subject: json['subject'] as String? ?? '',
       body: json['body'] as String? ?? '',
@@ -962,6 +1080,7 @@ ForwardOf? _forwardOf(Object? value) {
         .map(MessageAttachment.fromJson)
         .toList(growable: false),
     includeOriginal: value['includeOriginal'] == true,
+    mailbox: value['mailbox'] as String?,
   );
 }
 

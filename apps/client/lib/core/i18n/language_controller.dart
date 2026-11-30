@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../services/mail_api_client.dart' show MailboxSummary;
+
 enum AppLanguage {
   korean(Locale('ko'), '한국어'),
   english(Locale('en'), 'English');
@@ -462,4 +464,55 @@ class AppStrings {
         ? '발신자 인증 실패($names): 보낸 사람을 사칭한 메일일 수 있습니다. 링크와 첨부를 열지 마세요.'
         : 'Sender authentication failed ($names): this message may be spoofed. Do not open links or attachments.';
   }
+
+  // Mailboxes (issue 26)
+  String mailboxRoleName(String role) => switch (role) {
+        'inbox' => inbox,
+        'sent' => _ko ? '보낸편지함' : 'Sent',
+        'drafts' => _ko ? '임시보관함' : 'Drafts',
+        'trash' => _ko ? '휴지통' : 'Trash',
+        'junk' => _ko ? '스팸' : 'Junk',
+        'archive' => _ko ? '보관함' : 'Archive',
+        'all' => _ko ? '전체 메일' : 'All Mail',
+        _ => role,
+      };
+
+  /// Known folders get the app's name for their role; user folders keep theirs.
+  String mailboxLabel(MailboxSummary mailbox) =>
+      mailbox.role == null ? mailbox.name : mailboxRoleName(mailbox.role!);
+  String get mailboxRoleMenu => _ko ? '이 메일함의 역할' : 'Folder role';
+  String useMailboxAs(String role) =>
+      _ko ? '${mailboxRoleName(role)}으로 사용' : 'Use as ${mailboxRoleName(role)}';
+  String get mailboxRoleFailed =>
+      _ko ? '메일함 역할을 바꾸지 못했습니다.' : 'Could not change the folder role.';
+  String get folderEmpty =>
+      _ko ? '이 메일함에 메일이 없습니다.' : 'No mail in this folder.';
+  String get folderLoadFailed => _ko
+      ? '메일함을 불러오지 못했습니다. 이 기기에서 실행 중인 서버에서만 열 수 있습니다.'
+      : 'Could not load this folder. Folders open only from a server running on this device.';
+  String get archiveMessage => _ko ? '보관' : 'Archive';
+  String get trashMessage => _ko ? '휴지통으로 이동' : 'Move to trash';
+  String get deleteForever => _ko ? '영구 삭제' : 'Delete forever';
+  String get deleteForeverTitle => _ko ? '영구 삭제할까요?' : 'Delete forever?';
+  String get deleteForeverBody => _ko
+      ? '메일 서버에서 이 메일을 지웁니다. 되돌릴 수 없습니다.'
+      : 'This removes the message from the mail server. It cannot be undone.';
+  String get moveToFolder => _ko ? '다른 메일함으로 이동' : 'Move to folder';
+  String movedTo(String folder) =>
+      _ko ? '$folder(으)로 옮겼습니다.' : 'Moved to $folder.';
+  String get messageDeleted => _ko ? '메일을 영구 삭제했습니다.' : 'Message deleted.';
+  String noMailboxFor(String action) => action == 'archive'
+      ? (_ko
+          ? '보관함을 찾지 못했습니다. 메일함 메뉴에서 보관함으로 쓸 폴더를 지정하세요.'
+          : 'No archive folder found. Pick one from a folder\'s menu.')
+      : (_ko
+          ? '휴지통을 찾지 못했습니다. 메일함 메뉴에서 휴지통으로 쓸 폴더를 지정하세요.'
+          : 'No trash folder found. Pick one from a folder\'s menu.');
+  String get moveFailed => _ko
+      ? '메일을 옮기지 못했습니다. 잠시 후 다시 시도하세요.'
+      : 'Could not move the message. Try again later.';
+  String get markReadOnOpen => _ko ? '열면 읽음으로 표시' : 'Mark as read when opened';
+  String get markReadOnOpenDescription => _ko
+      ? '메일을 열 때 메일 서버에도 읽음으로 표시합니다.'
+      : 'Opening a message also marks it read on the mail server.';
 }
