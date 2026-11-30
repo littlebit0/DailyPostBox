@@ -68,7 +68,6 @@ export function applyRules(
 
   // Blocked senders are hidden at list time; their mail never alerts.
   if (decision === "block") return { message: result, notify: false, markRead: false };
-  if (decision && decision !== "allow") result.category = decision;
   if (settings.screening && !decision && !knownSender) {
     result = { ...result, screening: true };
   }
@@ -80,6 +79,8 @@ export function applyRules(
     if (rule.markRead) markRead = true;
     if (rule.moveTo && !moveTo) moveTo = rule.moveTo;
   }
+  // The sender decision wins over rules, as effectiveMessage shows it later.
+  if (decision && decision !== "allow") result.category = decision;
 
   // Mail that still comes after unsubscribing goes straight to the archive.
   if (!moveTo && settings.unsubscribed?.[address]?.autoArchive) moveTo = "archive";

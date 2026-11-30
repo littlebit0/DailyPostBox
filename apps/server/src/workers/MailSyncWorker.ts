@@ -439,6 +439,8 @@ export class MailSyncWorker {
       const knownSender = (await this.accounts.listInbox(account.userId)).some(
         (item) => item.accountId === account.id &&
           item.providerMessageId !== arrived.providerMessageId &&
+          // Mail still waiting in screening is not history the user accepted.
+          !item.screening &&
           senderAddress(item.from) === address
       );
       outcome = applyRules(rules, arrived, knownSender);
@@ -465,13 +467,13 @@ export class MailSyncWorker {
     outcome: RuleOutcome
   ): Promise<void> {
     try {
-      if (outcome.moveTo && this.options.moveMessage) {
-        await this.options.moveMessage(account, message, outcome.moveTo);
-        return;
-      }
+      // Mark read first: the moved copy keeps the flag.
       if (outcome.markRead && typeof this.imap.setFlags === "function") {
         await this.imap.setFlags(account, message.mailbox, message.providerMessageId, { seen: true });
         await this.accounts.updateMessageFlags(account.id, message.providerMessageId, { seen: true });
+      }
+      if (outcome.moveTo && this.options.moveMessage) {
+        await this.options.moveMessage(account, message, outcome.moveTo);
       }
     } catch (error) {
       console.warn("rules:action-failed", {
