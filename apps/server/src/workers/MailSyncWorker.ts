@@ -63,6 +63,8 @@ export class MailSyncWorker {
       let fromPolling = false;
       if (!this.stopHandlers.has(account.id)) {
         fromPolling = this.pollingTimers.has(account.id);
+        // A poll the old timer starts while the watcher connects must still announce.
+        if (fromPolling) this.announceNextSync.add(account.id);
         await this.startImapAccount(account);
       }
       // The watcher stopped on rejected credentials; a sync would fail the

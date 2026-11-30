@@ -394,3 +394,59 @@ test("re-validation during a running poll syncs again after the watcher starts",
     await syncWorker.stop();
   }
 });
+
+test("a poll that runs while the re-validated watcher connects still announces", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = customAccount();
+  await accounts.addAccount(account);
+  const notified: string[] = [];
+  let syncs = 0;
+  let releaseWatch: () => void = () => undefined;
+  const syncWorker = new MailSyncWorker(accounts, {
+    fetchLatestBatches: async (
+      _target: MailAccount,
+      _mailbox: string,
+      _limit: unknown,
+      onBatch: (items: unknown[]) => Promise<void>
+    ) => {
+      syncs += 1;
+      // The poll that runs while the watcher is still connecting finds new mail.
+      if (syncs === 2) {
+        await onBatch([{
+          accountId: account.id, providerMessageId: "81", mailbox: "INBOX",
+          from: "a@example.com", subject: "while connecting", receivedAt: new Date(),
+          arrivedAt: new Date(Date.now() + 1000), hasAttachments: false
+        }]);
+      }
+      return undefined;
+    },
+    watch: async () => {
+      await new Promise<void>((resolve) => { releaseWatch = resolve; });
+      return async () => undefined;
+    }
+  } as unknown as ImapReceiver, {} as Pop3Receiver, {
+    notifyNewMessage: async (_targets, message) => {
+      notified.push(message.providerMessageId);
+    }
+  } as PushNotifier, {
+    mailbox: "INBOX",
+    pop3PollIntervalMs: 60_000,
+    imapReconnectBaseDelayMs: 1,
+    imapReconnectMaxDelayMs: 1,
+    backfillYieldMs: 0
+  });
+  try {
+    await syncWorker.startAccount(account);
+    account.incomingCapabilities = capabilities(true);
+    const resumed = syncWorker.resumeAccount(account);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // The old polling timer fires while the watcher connects.
+    await syncWorker.syncAccount(account);
+    releaseWatch();
+    await resumed;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(notified, ["81"]);
+  } finally {
+    await syncWorker.stop();
+  }
+});
