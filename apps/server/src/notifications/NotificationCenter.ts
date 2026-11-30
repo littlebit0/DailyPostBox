@@ -171,8 +171,12 @@ export class NotificationCenter {
         providerMessageId: message.providerMessageId,
         from: message.from
       });
-      await this.persist();
-      this.armQuietTimer();
+      try {
+        await this.persist();
+      } finally {
+        // Armed even if the save failed: the mail is held in memory and must still be summarized.
+        this.armQuietTimer();
+      }
       return;
     }
     const group = this.pending.get(account.id);
