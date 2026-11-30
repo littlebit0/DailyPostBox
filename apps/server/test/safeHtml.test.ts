@@ -185,3 +185,9 @@ test("style attributes are capped in length and declaration count", () => {
   assert.ok(style.length <= 1024);
   assert.ok(style.split(";").length <= 32);
 });
+
+test("isTrackingPixel treats unitless 0 size in style as a pixel", () => {
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "width:0;height:0" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "width: 0 ; height: 1px !important" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "width:1;height:1" }), false);
+});

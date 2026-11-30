@@ -578,15 +578,29 @@ class _RemoteImageBanner extends ConsumerWidget {
     final strings = ref.watch(appStringsProvider);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: Row(
+      // Buttons wrap under the notice so narrow screens and large text never overflow.
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.shield_outlined, size: 18),
-          const SizedBox(width: 8),
-          Expanded(child: Text(strings.remoteImagesBlocked(count))),
-          TextButton(onPressed: onShow, child: Text(strings.showImagesOnce)),
-          TextButton(
-            onPressed: onAlways,
-            child: Text(strings.alwaysShowImagesFromSender),
+          Row(
+            children: [
+              const Icon(Icons.shield_outlined, size: 18),
+              const SizedBox(width: 8),
+              Expanded(child: Text(strings.remoteImagesBlocked(count))),
+            ],
+          ),
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton(
+                onPressed: onShow,
+                child: Text(strings.showImagesOnce),
+              ),
+              TextButton(
+                onPressed: onAlways,
+                child: Text(strings.alwaysShowImagesFromSender),
+              ),
+            ],
           ),
         ],
       ),
