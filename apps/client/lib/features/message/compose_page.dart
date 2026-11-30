@@ -12,6 +12,7 @@ import 'failed_sends.dart';
 import 'pending_sends.dart';
 import 'recipient_field.dart';
 import 'reply_draft.dart';
+import 'scheduled_page.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 
 final composeAccountsProvider = FutureProvider<List<MailAccountSummary>>((ref) {
@@ -193,6 +194,11 @@ class _ComposePageState extends ConsumerState<ComposePage> {
               tooltip: strings.attachFiles,
               onPressed: _sending || _readingFiles ? null : _attachFiles,
               icon: const Icon(Icons.attach_file),
+            ),
+            IconButton(
+              tooltip: strings.sendLater,
+              onPressed: _sending || _readingFiles ? null : _scheduleSend,
+              icon: const Icon(Icons.schedule_send_outlined),
             ),
             IconButton(
               tooltip: strings.send,
@@ -378,6 +384,72 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           : TextSelection.collapsed(offset: bodyEnd),
     );
     _signature = next;
+  }
+
+  /// Picks a time and hands the mail to the server, which sends it then
+  /// even if this app is closed.
+  Future<void> _scheduleSend() async {
+    final accountId = _accountId;
+    if (accountId == null || _sending) return;
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    // Scheduled mail carries no uploaded files yet: keep the draft instead of
+    // sending it later without them.
+    if (_files.isNotEmpty || _readingFiles) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.scheduleWithoutFiles)));
+      return;
+    }
+    if (commitRecipientText(_toAddresses, _toController)) setState(() {});
+    final to = List<String>.unmodifiable(_toAddresses);
+    if (to.isEmpty || hasInvalidRecipient(to)) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(to.isEmpty ? strings.recipientRequired : strings.invalidRecipient),
+      ));
+      return;
+    }
+    final sendAt = await pickSendTime(context);
+    if (sendAt == null || !mounted) return;
+    setState(() => _sending = true);
+    try {
+      await ref.read(mailApiClientProvider).scheduleMail(
+            accountId: accountId,
+            to: to,
+            cc: _addresses(_ccController.text),
+            subject: _subjectController.text,
+            body: _bodyController.text,
+            sendAt: sendAt,
+            inReplyTo: widget.initialDraft?.inReplyTo ?? widget.reply?.inReplyTo,
+            references: widget.initialDraft?.references ??
+                widget.reply?.references ??
+                const <String>[],
+            forwardOf: switch (_forwardOf) {
+              final f? when f.includeOriginal =>
+                ForwardOf(
+                  messageId: f.messageId,
+                  attachments: const [],
+                  includeOriginal: true,
+                  mailbox: f.mailbox,
+                ),
+              final f => f,
+            },
+          );
+    } catch (error) {
+      // The draft stays on screen so the user can pick another time.
+      if (mounted) setState(() => _sending = false);
+      messenger.showSnackBar(SnackBar(
+        content: Text(strings.sendFailed(friendlyError(error, strings))),
+      ));
+      return;
+    }
+    messenger.showSnackBar(SnackBar(
+      content: Text(strings.scheduledFor(formatSendTime(sendAt, strings))),
+    ));
+    if (!mounted) return;
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/accounts/$accountId/mail');
+    }
   }
 
   Future<void> _send() async {

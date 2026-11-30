@@ -441,6 +441,24 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get scheduledMail => _ko ? '예약한 메일' : 'Scheduled';
+  String get noScheduledMail => _ko ? '예약한 메일이 없습니다' : 'Nothing scheduled';
+  String get scheduledLoadFailed =>
+      _ko ? '예약한 메일을 불러오지 못했습니다' : 'Could not load scheduled mail';
+  String get scheduledChangeFailed =>
+      _ko ? '예약을 바꾸지 못했습니다. 이미 보내는 중일 수 있습니다.' : 'Could not change it; it may be sending now.';
+  String get sendLater => _ko ? '나중에 보내기' : 'Send later';
+  String get scheduleWithoutFiles => _ko
+      ? '파일을 첨부한 메일은 아직 예약할 수 없습니다. 첨부를 빼거나 지금 보내세요.'
+      : 'Mail with attached files cannot be scheduled yet. Remove the files or send now.';
+  String scheduledFor(String time) => _ko ? '$time에 보내도록 예약했습니다' : 'Scheduled for $time';
+  String sendsAt(String time) => _ko ? '$time에 보냄' : 'Sends $time';
+  String scheduledFailed(String error) =>
+      _ko ? '보내지 못했습니다: $error' : 'Not sent: $error';
+  String get changeSendTime => _ko ? '보낼 시각 바꾸기' : 'Change time';
+  String get editScheduled => _ko ? '내용 수정' : 'Edit';
+  String get cancelScheduled => _ko ? '예약 취소' : 'Cancel schedule';
+  String get noSubject => _ko ? '(제목 없음)' : '(no subject)';
   String get cancel => _ko ? '취소' : 'Cancel';
   String get statusIdle => _ko ? '대기' : 'Idle';
   String get statusValidating => _ko ? '검증 중' : 'Validating';

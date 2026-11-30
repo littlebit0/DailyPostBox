@@ -739,6 +739,71 @@ class MailApiClient {
     return SendReceipt(data['id'] as String, remaining);
   }
 
+  /// Hands the mail to the server to send at [sendAt], even if the app is closed.
+  Future<ScheduledMail> scheduleMail({
+    required String accountId,
+    required List<String> to,
+    required String subject,
+    required String body,
+    required DateTime sendAt,
+    List<String> cc = const [],
+    String? inReplyTo,
+    List<String> references = const [],
+    ForwardOf? forwardOf,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/mail/schedule',
+      data: {
+        'accountId': accountId,
+        'to': to,
+        if (cc.isNotEmpty) 'cc': cc,
+        'subject': subject,
+        'text': body,
+        'sendAt': sendAt.toUtc().toIso8601String(),
+        if (inReplyTo != null) 'inReplyTo': inReplyTo,
+        if (inReplyTo != null && references.isNotEmpty) 'references': references,
+        if (forwardOf != null && !forwardOf.isEmpty)
+          'forwardOf': {
+            'messageId': forwardOf.messageId,
+            'parts': [for (final a in forwardOf.attachments) a.part],
+            if (forwardOf.includeOriginal) 'includeOriginal': true,
+            if (forwardOf.mailbox != null) 'mailbox': forwardOf.mailbox,
+          },
+      },
+    );
+    return ScheduledMail.fromJson(response.data ?? const {});
+  }
+
+  Future<List<ScheduledMail>> fetchScheduledMail() async {
+    final response = await _dio.get<List<dynamic>>('/mail/scheduled');
+    return [
+      for (final item in response.data ?? const [])
+        ScheduledMail.fromJson(item as Map<String, dynamic>),
+    ];
+  }
+
+  /// New time and/or text; a failed one is scheduled again.
+  Future<ScheduledMail> updateScheduledMail(
+    String id, {
+    DateTime? sendAt,
+    String? subject,
+    String? body,
+  }) async {
+    final response = await _dio.patch<Map<String, dynamic>>(
+      '/mail/scheduled/$id',
+      data: {
+        if (sendAt != null) 'sendAt': sendAt.toUtc().toIso8601String(),
+        if (subject != null) 'subject': subject,
+        if (body != null) 'text': body,
+      },
+    );
+    return ScheduledMail.fromJson(response.data ?? const {});
+  }
+
+  Future<void> cancelScheduledMail(String id) async {
+    await _dio.delete('/mail/scheduled/$id');
+  }
+
   /// Returns the resulting status: 'cancelled', or why it could not be cancelled.
   Future<String> cancelSend(String id) async {
     final response = await _dio.post(
@@ -778,6 +843,42 @@ class MailApiClient {
             ),
     );
   }
+}
+
+class ScheduledMail {
+  const ScheduledMail({
+    required this.id,
+    required this.accountId,
+    required this.to,
+    required this.subject,
+    required this.body,
+    required this.sendAt,
+    required this.status,
+    this.error,
+  });
+
+  final String id;
+  final String accountId;
+  final List<String> to;
+  final String subject;
+  final String body;
+  final DateTime sendAt;
+
+  /// scheduled, sending or failed.
+  final String status;
+  final String? error;
+
+  factory ScheduledMail.fromJson(Map<String, dynamic> json) => ScheduledMail(
+        id: json['id'] as String? ?? '',
+        accountId: json['accountId'] as String? ?? '',
+        to: [for (final item in json['to'] as List? ?? const []) item as String],
+        subject: json['subject'] as String? ?? '',
+        body: json['text'] as String? ?? '',
+        sendAt: DateTime.tryParse(json['sendAt'] as String? ?? '')?.toLocal() ??
+            DateTime.now(),
+        status: json['status'] as String? ?? 'scheduled',
+        error: json['error'] as String?,
+      );
 }
 
 class OAuthStartResult {

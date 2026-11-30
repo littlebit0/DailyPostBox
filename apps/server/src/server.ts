@@ -22,6 +22,7 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
+import { ScheduledSendStore } from "./mail/ScheduledSendStore.js";
 import { CompositePushNotifier, EventStreamNotifier } from "./notifications/EventStreamNotifier.js";
 import { FcmPushNotifier, type FcmServiceAccount } from "./notifications/FcmPushNotifier.js";
 import { NotificationCenter, accountLevel } from "./notifications/NotificationCenter.js";
@@ -88,6 +89,12 @@ const snoozes = new SnoozeStore(
 );
 await snoozes.load();
 
+const scheduled = new ScheduledSendStore(
+  localDataPath ? join(dirname(localDataPath), "scheduled-sends.json") : undefined
+);
+// Graceful restarts wait for a scheduled mail being sent right now.
+app.addHook("onClose", async () => scheduled.stop());
+
 const sendQueue = new SendQueue(sender, (error) =>
   app.log.error({ err: error }, "mail send failed")
 );
@@ -103,6 +110,7 @@ await registerRoutes(app, {
   sendQueue,
   accounts,
   snoozes,
+  scheduled,
   events,
   notifications,
   revokeOAuthTokens: (account) => tokenRevoker.revoke(account),
@@ -203,6 +211,9 @@ app.addHook("onClose", async () => {
   await worker.stop();
   snoozes.stop();
 });
+
+// After the routes set the send handler: overdue mail goes out right away.
+await scheduled.load();
 
 await app.listen({
   port: env.PORT,
