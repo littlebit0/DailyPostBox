@@ -377,6 +377,29 @@ void main() {
     expect(shown.unread, isFalse);
     expect(shown.flagged, isTrue);
     expect(withPendingFlags(const [message], flags, 'a3').single, same(message));
+
+    // Only read/star change: a screened mail stays in screening.
+    const screened = MailSummary(
+      id: '9',
+      sender: 's',
+      subject: 'x',
+      snippet: '',
+      receivedAtLabel: 'now',
+      unread: true,
+      screening: true,
+    );
+    expect(withPendingFlags(const [screened], flags, 'a1').single.screening, isTrue);
+    // A Sent copy with the same UID is another mail.
+    const sentCopy = MailSummary(
+      id: '9',
+      sender: 's',
+      subject: 'x',
+      snippet: '',
+      receivedAtLabel: 'now',
+      unread: true,
+      mailbox: 'Sent',
+    );
+    expect(withPendingFlags(const [sentCopy], flags, 'a1').single, same(sentCopy));
   });
 
   test('a queued mail keeps its idempotency key; an accepted one cannot be removed after a restart',

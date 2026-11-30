@@ -475,7 +475,10 @@ List<MailSummary> withPendingFlags(List<MailSummary> messages,
   if (!flags.any((change) => change.accountId == accountId)) return messages;
   return [
     for (final message in messages)
-      if (pendingFlagsFor(flags, accountId, message.id) case final pending
+      // Queued changes are inbox UIDs; a Sent copy in a thread is another mail.
+      if (isOtherMailbox(message.mailbox))
+        message
+      else if (pendingFlagsFor(flags, accountId, message.id) case final pending
           when pending.seen != null || pending.flagged != null)
         MailSummary(
           id: message.id,
@@ -488,6 +491,9 @@ List<MailSummary> withPendingFlags(List<MailSummary> messages,
           threadId: message.threadId,
           threadCount: message.threadCount,
           flagged: pending.flagged ?? message.flagged,
+          // Only read/star change; the rest stays as fetched.
+          screening: message.screening,
+          mailbox: message.mailbox,
         )
       else
         message,
