@@ -52,6 +52,7 @@ class _ForwardApi extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    List<ComposeAttachment> attachments = const [],
   }) async {
     this.forwardOf = forwardOf;
     this.inReplyTo = inReplyTo;

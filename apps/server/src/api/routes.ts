@@ -40,6 +40,7 @@ const inboxMailbox = "INBOX";
 const mailboxQuery = z.object({ mailbox: z.string().min(1).max(1000).optional() });
 const mailboxRoleNames = ["sent", "drafts", "trash", "junk", "archive"] as const;
 import {
+  maxForwardedBytes,
   resolveForwardedAttachments,
   selectForwardedAttachments
 } from "../mail/forwarding.js";
@@ -51,7 +52,8 @@ import {
 import {
   SearchQueryError,
   parseSearchQuery,
-  toImapSearch
+  toImapSearch,
+  isBadCharsetError
 } from "../mail/searchQuery.js";
 
 const sendSchema = z.object({
@@ -77,7 +79,13 @@ const sendSchema = z.object({
     mailbox: z.string().min(1).max(1000).optional()
   }).refine((value) => value.parts.length > 0 || value.includeOriginal === true, {
     message: "Nothing to forward"
-  }).optional()
+  }).optional(),
+  // Files picked in the composer, base64 encoded in the request body.
+  attachments: z.array(z.object({
+    filename: z.string().min(1).max(255),
+    contentType: z.string().min(1).max(255).default("application/octet-stream"),
+    data: z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, "attachment data must be base64")
+  })).max(20).optional()
 });
 
 const pushTokenSchema = z.object({
@@ -661,7 +669,7 @@ export async function registerRoutes(
 
     let query: SearchObject;
     try {
-      query = toImapSearch(parseSearchQuery(q));
+      query = toImapSearch(parseSearchQuery(q), { gmail: account.providerId === "gmail" });
     } catch (error) {
       if (error instanceof SearchQueryError) {
         return reply.code(400).send({ error: error.message });
@@ -669,7 +677,18 @@ export async function registerRoutes(
       throw error;
     }
 
-    const messages = await deps.searchMessages(account, query);
+    let messages: IncomingMessageSummary[];
+    try {
+      messages = await deps.searchMessages(account, query);
+    } catch (error) {
+      if (isBadCharsetError(error)) {
+        return reply.code(400).send({
+          error: "This mail server cannot search non-English text.",
+          code: "bad_charset"
+        });
+      }
+      throw error;
+    }
     return messages
       .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
       .map((message) => ({
@@ -966,14 +985,35 @@ export async function registerRoutes(
     return reply.code(204).send();
   });
 
-  // 10 MiB: explicit cap on the send body (Fastify default is 1 MiB).
-  app.post("/mail/send", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
-    const { delaySeconds, ...parsed } = sendSchema.parse(request.body);
+  // 36 MiB: room for 25 MB of base64 attachments plus the text
+  // (Fastify's default is 1 MiB).
+  app.post("/mail/send", { bodyLimit: 36 * 1024 * 1024 }, async (request, reply) => {
+    const { delaySeconds, attachments: uploads, ...parsed } = sendSchema.parse(request.body);
     const draft = parsed as OutgoingMessageDraft;
     const account = await deps.accounts.getAccount(draft.accountId);
 
     if (!account) {
       return reply.code(404).send({ error: "Account not found" });
+    }
+
+    if (uploads?.length) {
+      if (account.userId !== demoUserId) {
+        return reply.code(404).send({ error: "Account not found" });
+      }
+      draft.attachments = uploads.map((item) => {
+        const content = Buffer.from(item.data, "base64");
+        return {
+          filename: item.filename,
+          contentType: item.contentType,
+          size: content.length,
+          content
+        };
+      });
+    }
+    const uploadedBytes = (draft.attachments ?? []).reduce((sum, item) => sum + item.size, 0);
+    // One cap for everything the message carries (Gmail's 25 MB limit).
+    if (uploadedBytes > maxForwardedBytes) {
+      return reply.code(413).send({ error: "Attachments are too large", code: "too_large" });
     }
 
     let prepare: ((queued: OutgoingMessageDraft) => Promise<OutgoingMessageDraft>) | undefined;
@@ -993,7 +1033,11 @@ export async function registerRoutes(
         return reply.code(404).send({ error: "Message not found" });
       }
       const content = await deps.fetchMessageContent(account, original);
-      const selected = selectForwardedAttachments(content.attachments, parts);
+      const selected = selectForwardedAttachments(
+        content.attachments,
+        parts,
+        maxForwardedBytes - uploadedBytes
+      );
       if ("error" in selected) {
         return reply.code(selected.status).send({ error: selected.error });
       }
@@ -1007,12 +1051,15 @@ export async function registerRoutes(
       prepare = (queued) => resolveForwardedAttachments(
         queued,
         (part) => deps.downloadAttachment(account, original, part),
-        undefined,
+        maxForwardedBytes - uploadedBytes,
         () => deps.downloadMessageSource(account, original)
       );
     }
 
     let queued: { id: string; sendAt: Date };
+    // Only the logger outlives this handler: capturing `request` would keep its
+    // body (base64 attachments) alive as long as the queue keeps the entry.
+    const log = request.log;
     try {
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
         try {
@@ -1020,7 +1067,7 @@ export async function registerRoutes(
         } catch (error) {
           // The mail already went out; a failed contact save must not invite a resend.
           // Log only the error code, never addresses or message content.
-          request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
+          log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
         }
       }, prepare);
     } catch (error) {

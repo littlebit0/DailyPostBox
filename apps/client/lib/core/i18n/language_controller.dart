@@ -281,10 +281,53 @@ class AppStrings {
   String get categoryPerson => _ko ? '사람' : 'People';
   String get categoryNotification => _ko ? '알림' : 'Notifications';
   String get categoryNewsletter => _ko ? '뉴스레터' : 'Newsletters';
+  String get attachFiles => _ko ? '파일 첨부' : 'Attach files';
+  String attachedFilesSummary(int count, String size) =>
+      _ko ? '첨부 $count개 · 합계 $size' : '$count attached · $size total';
+  String attachmentsTooLarge(String limit) => _ko
+      ? '첨부 합계가 $limit를 넘어 보낼 수 없습니다. 큰 파일은 클라우드 링크로 보내세요.'
+      : 'Attachments exceed $limit in total and cannot be sent. Share large files as a cloud link.';
+  String attachmentsOverProviderLimit(String limit) => _ko
+      ? '이 메일 서비스의 일반 첨부 한도($limit)를 넘어 거절될 수 있습니다.'
+      : 'This exceeds the provider\'s attachment limit ($limit) and may be rejected.';
+  String filesNotAttached(List<String> names, String limit, int maxCount) => _ko
+      ? '합계 $limit 또는 $maxCount개를 넘어 붙이지 않았습니다: ${names.join(', ')}'
+      : 'Not attached, over $limit in total or $maxCount files: ${names.join(', ')}';
+  String filesUnreadable(List<String> names) => _ko
+      ? '파일을 읽지 못해 붙이지 않았습니다: ${names.join(', ')}'
+      : 'Could not read, not attached: ${names.join(', ')}';
+  String reattachFiles(List<String> names) => _ko
+      ? '보내지 못한 메일의 첨부는 다시 추가해야 합니다: ${names.join(', ')}'
+      : 'Attach these files again: ${names.join(', ')}';
+  String get previewAttachment => _ko ? '미리보기' : 'Preview';
+  String get openAttachment => _ko ? '기본 앱으로 열기' : 'Open in default app';
+  String get attachmentOpenFailed =>
+      _ko ? '첨부파일을 열지 못했습니다.' : 'Could not open the attachment.';
   String get searchMail => _ko ? '메일 검색' : 'Search mail';
   String get searchHint => _ko
-      ? '검색: 제목·보낸 사람, from: subject: after: before:'
-      : 'Search subject or sender, from: subject: after: before:';
+      ? '검색: 제목·보낸 사람·본문 (조건은 ? 버튼)'
+      : 'Search subject, sender or body (? for filters)';
+  String get searchOperatorsTitle => _ko ? '검색 조건' : 'Search filters';
+  List<(String, String)> get searchOperators => [
+        ('from:', _ko ? '보낸 사람' : 'Sender'),
+        ('to:', _ko ? '받는 사람' : 'Recipient'),
+        ('subject:', _ko ? '제목' : 'Subject'),
+        ('body:', _ko ? '본문' : 'Body'),
+        ('has:attachment', _ko ? '첨부 있음' : 'Has attachments'),
+        ('is:unread', _ko ? '안 읽음 (is:read 읽음)' : 'Unread (is:read for read)'),
+        ('is:starred', _ko ? '별표' : 'Starred'),
+        ('after:2026-01-01', _ko ? '이 날짜 이후' : 'On or after this date'),
+        ('before:2026-02-01', _ko ? '이 날짜 이전' : 'Before this date'),
+        ('"…"', _ko ? '띄어쓰기를 포함한 값' : 'A value with spaces'),
+      ];
+  String get recentSearches => _ko ? '최근 검색' : 'Recent searches';
+  String get clearRecentSearches => _ko ? '최근 검색 지우기' : 'Clear recent searches';
+  String get searchInvalidQuery => _ko
+      ? '검색어 형식을 확인하세요. ? 버튼에서 쓸 수 있는 조건을 볼 수 있습니다.'
+      : 'Check the search. The ? button lists the filters you can use.';
+  String get searchBadCharset => _ko
+      ? '이 메일 서버는 한글 검색을 지원하지 않습니다. 영문이나 보낸 사람 주소로 검색해 보세요.'
+      : 'This mail server cannot search non-English text. Try English words or an address.';
   String get clearSearch => _ko ? '검색 지우기' : 'Clear search';
   String get noSearchResults => _ko ? '검색 결과가 없습니다' : 'No messages found';
   String get searchFailedTitle => _ko ? '검색하지 못했습니다' : 'Search failed';
