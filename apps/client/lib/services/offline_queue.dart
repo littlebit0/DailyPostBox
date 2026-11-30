@@ -63,6 +63,7 @@ class OutboxItem {
           'body': draft.body,
           if (draft.inReplyTo != null) 'inReplyTo': draft.inReplyTo,
           'references': draft.references,
+          if (draft.followUpDays != null) 'followUpDays': draft.followUpDays,
         },
       };
 
@@ -88,6 +89,7 @@ class OutboxItem {
           for (final item in draft['references'] as List? ?? const [])
             item as String,
         ],
+        followUpDays: draft['followUpDays'] as int?,
       ),
     );
   }
@@ -394,6 +396,7 @@ class OfflineQueue extends Notifier<OfflineState> {
           delaySeconds: 0,
           inReplyTo: item.draft.inReplyTo,
           references: item.draft.references,
+          followUpDays: item.draft.followUpDays,
             idempotencyKey: item.idempotencyKey,
           );
           receiptId = receipt.id;

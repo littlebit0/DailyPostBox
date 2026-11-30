@@ -8,6 +8,11 @@ import '../../services/push_service.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 import '../../widgets/app_shell.dart';
+import '../accounts/mail_actions.dart';
+import 'mail_rules_section.dart';
+import '../message/templates.dart';
+import '../message/privacy_settings.dart';
+import 'notification_settings_section.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -48,6 +53,55 @@ class SettingsPage extends ConsumerWidget {
                   ),
                 ),
                 SwitchListTile(
+                  value: ref.watch(cleanLinksProvider),
+                  onChanged: ref.read(cleanLinksProvider.notifier).set,
+                  title: Text(strings.cleanTrackingLinks),
+                  subtitle: Text(strings.cleanTrackingLinksDescription),
+                ),
+                if (ref.watch(imageSendersProvider) case final senders
+                    when senders.isNotEmpty)
+                  ListTile(
+                    leading: const Icon(Icons.image_outlined),
+                    title: Text(strings.imageSendersSetting(senders.length)),
+                    subtitle: Text(senders.join(', '),
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    trailing: TextButton(
+                      onPressed: ref.read(imageSendersProvider.notifier).clear,
+                      child: Text(strings.clearImageSenders),
+                    ),
+                  ),
+                SwitchListTile(
+                  value: ref.watch(markReadOnOpenProvider),
+                  onChanged: ref.read(markReadOnOpenProvider.notifier).set,
+                  title: Text(strings.markReadOnOpen),
+                  subtitle: Text(strings.markReadOnOpenDescription),
+                ),
+                for (final (label, isStart) in [
+                  (strings.swipeStart, true),
+                  (strings.swipeEnd, false),
+                ])
+                  ListTile(
+                    leading: Icon(isStart ? Icons.swipe_right_alt : Icons.swipe_left_alt),
+                    title: Text(label),
+                    trailing: DropdownButton<MailAction>(
+                      value: isStart
+                          ? ref.watch(swipeActionsProvider).start
+                          : ref.watch(swipeActionsProvider).end,
+                      items: [
+                        for (final action in MailAction.values)
+                          DropdownMenuItem(
+                            value: action,
+                            child: Text(strings.mailActionLabel(action.name)),
+                          ),
+                      ],
+                      onChanged: (action) {
+                        if (action == null) return;
+                        final swipe = ref.read(swipeActionsProvider.notifier);
+                        isStart ? swipe.set(start: action) : swipe.set(end: action);
+                      },
+                    ),
+                  ),
+                SwitchListTile(
                   value: ref.watch(threadViewProvider),
                   onChanged: ref.read(threadViewProvider.notifier).set,
                   title: Text(strings.threadView),
@@ -73,12 +127,37 @@ class SettingsPage extends ConsumerWidget {
                     },
                   ),
                 ),
+                const MailRulesSection(),
+                ExpansionTile(
+                  leading: const Icon(Icons.text_snippet_outlined),
+                  title: Text(strings.templates),
+                  children: [
+                    if (ref.watch(templatesProvider).isEmpty)
+                      ListTile(title: Text(strings.noTemplates)),
+                    for (final template in ref.watch(templatesProvider))
+                      ListTile(
+                        title: Text(template.name),
+                        subtitle: Text(
+                          template.subject.isEmpty ? template.body : template.subject,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: IconButton(
+                          tooltip: strings.deleteTemplate(template.name),
+                          onPressed: () =>
+                              ref.read(templatesProvider.notifier).remove(template.name),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                      ),
+                  ],
+                ),
                 ListTile(
                   leading: const Icon(Icons.notifications_active_outlined),
                   title: Text(strings.registerThisDevice),
                   subtitle: Text(strings.registerThisDeviceDescription),
                   onTap: () => _registerDevice(context, ref),
                 ),
+                const NotificationSettingsSection(),
               ],
             ),
           ),
@@ -106,6 +185,7 @@ Future<void> _registerDevice(BuildContext context, WidgetRef ref) async {
           platform: push.platformName,
           token: token,
         );
+    await push.markRegistered();
     report(strings.pushRegistered);
   } on PlatformException catch (error) {
     report(error.code == 'permission-denied'

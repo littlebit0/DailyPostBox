@@ -52,6 +52,7 @@ import { parseListUnsubscribe, readHeader } from "./listUnsubscribe.js";
 import { MAX_HEADER_BYTES, boundMessageId, parseMessageIds } from "./threading.js";
 import { detectImapCapabilities } from "./imapCapabilities.js";
 import { createExistsQueue } from "./existsQueue.js";
+import { toMailboxInfo, type ListedMailbox, type MailboxInfo } from "./mailboxes.js";
 
 export type { ImapSyncCursor } from "./imapSequenceRanges.js";
 import type { ImapSyncCursor } from "./imapSequenceRanges.js";
@@ -385,6 +386,115 @@ export class ImapReceiver implements MailReceiver {
     });
   }
 
+  async listMailboxes(account: MailAccount): Promise<MailboxInfo[]> {
+    return this.withConnectedClient(account, async (client) =>
+      toMailboxInfo((await client.list()) as ListedMailbox[])
+    );
+  }
+
+  /**
+   * Messages in [mailbox] (the Sent folder) that answer any of [messageIds],
+   * by In-Reply-To or References, for showing the user's own replies in a
+   * conversation. Capped: a long thread searches its newest 20 ids (pass
+   * them newest first).
+   */
+  async findReplies(
+    account: MailAccount,
+    mailbox: string,
+    messageIds: string[],
+    limit = 50
+  ): Promise<IncomingMessageSummary[]> {
+    // Callers pass newest first; the newest 20 are the likeliest parents.
+    const ids = [...new Set(messageIds)].slice(0, 20);
+    if (ids.length === 0) return [];
+    return this.withConnectedClient(account, async (client) => {
+      await client.mailboxOpen(mailbox, { readOnly: true });
+      const criteria: SearchObject[] = ids.flatMap((id): SearchObject[] => [
+        { header: { "in-reply-to": id } },
+        { header: { references: id } }
+      ]);
+      const found = (await client.search(
+        criteria.length === 1 ? criteria[0] : { or: criteria },
+        { uid: true }
+      )) || [];
+      const newest = found.sort((a, b) => b - a).slice(0, limit);
+      if (newest.length === 0) return [];
+      return this.fetchUids(client, account, mailbox, newest);
+    });
+  }
+
+  /** Newest messages of any mailbox, read live (other mailboxes are not stored). */
+  async listMessages(
+    account: MailAccount,
+    mailbox: string,
+    limit = 50
+  ): Promise<IncomingMessageSummary[]> {
+    return this.withConnectedClient(account, async (client) => {
+      const opened = await client.mailboxOpen(mailbox, { readOnly: true });
+      const uids = await this.searchLatestUids(client, opened.exists, limit);
+      const newest = uids.sort((a, b) => b - a).slice(0, limit);
+      if (newest.length === 0) return [];
+      const summaries = await this.fetchUids(client, account, mailbox, newest);
+      return summaries.sort((a, b) => b.receivedAt.getTime() - a.receivedAt.getTime());
+    });
+  }
+
+  /** imapflow falls back to COPY + \\Deleted + EXPUNGE when MOVE is missing. */
+  async moveMessage(
+    account: MailAccount,
+    mailbox: string,
+    providerMessageId: string,
+    destination: string
+  ): Promise<string | undefined> {
+    return this.withConnectedClient(account, async (client) => {
+      await client.mailboxOpen(mailbox);
+      const moved = await client.messageMove(providerMessageId, destination, { uid: true });
+      if (!moved) throw new Error("The mail server did not move the message.");
+      // The UID in the destination, when the server reports it (UIDPLUS COPYUID).
+      const uid = moved.uidMap?.get(Number(providerMessageId));
+      return uid === undefined ? undefined : String(uid);
+    });
+  }
+
+  async deleteMessage(
+    account: MailAccount,
+    mailbox: string,
+    providerMessageId: string
+  ): Promise<void> {
+    await this.withConnectedClient(account, async (client) => {
+      await client.mailboxOpen(mailbox);
+      const deleted = await client.messageDelete(providerMessageId, { uid: true });
+      if (!deleted) throw new Error("The mail server did not delete the message.");
+    });
+  }
+
+  /**
+   * Current read/star state of the given UIDs. UIDs missing from the result
+   * were expunged or moved away elsewhere. Rejects when UIDVALIDITY changed.
+   */
+  async fetchFlagStates(
+    account: MailAccount,
+    mailbox: string,
+    uids: number[],
+    uidValidity?: string
+  ): Promise<Map<number, MessageFlagChange>> {
+    return this.withConnectedClient(account, async (client) => {
+      const opened = await client.mailboxOpen(mailbox, { readOnly: true });
+      if (uidValidity !== undefined && String(opened.uidValidity) !== uidValidity) {
+        throw new Error("UIDVALIDITY changed.");
+      }
+      const states = new Map<number, MessageFlagChange>();
+      if (uids.length === 0) return states;
+      for await (const message of client.fetch(uids, { uid: true, flags: true }, { uid: true })) {
+        states.set(message.uid, {
+          seen: message.flags?.has("\\Seen") ?? false,
+          flagged: message.flags?.has("\\Flagged") ?? false
+        });
+      }
+      return states;
+    });
+  }
+
   async downloadAttachment(
     account: MailAccount,
     mailbox: string,
@@ -488,7 +598,8 @@ export class ImapReceiver implements MailReceiver {
     account: MailAccount,
     mailbox: string,
     onMessage: (message: IncomingMessageSummary) => Promise<void>,
-    onDisconnect?: (error: Error) => void
+    onDisconnect?: (error: Error) => void,
+    onChange?: () => void
   ): Promise<() => Promise<void>> {
     if (!supportsImapIdle(account)) {
       const provider = getProvider(account.providerId);
@@ -528,6 +639,13 @@ export class ImapReceiver implements MailReceiver {
     });
     client.on("exists", (event) => {
       void handleExists(event);
+    });
+    // Read, starred, moved or deleted elsewhere (webmail, another app).
+    client.on("flags", () => {
+      if (!stopped) onChange?.();
+    });
+    client.on("expunge", () => {
+      if (!stopped) onChange?.();
     });
 
     return async () => {
@@ -588,10 +706,9 @@ export class ImapReceiver implements MailReceiver {
 
   // Callers persist the account, so the result survives restarts.
   private recordCapabilities(account: MailAccount, client: ImapFlow): void {
-    const detected = detectImapCapabilities(client.capabilities);
-    // watch() refuses accounts without supportsImapIdle, so "idle" means IDLE is actually used.
-    detected.idle &&= supportsImapIdle(account);
-    account.incomingCapabilities = detected;
+    // What the server reports; supportsImapIdle() decides from it (after an
+    // explicit override) whether the account is watched or polled.
+    account.incomingCapabilities = detectImapCapabilities(client.capabilities);
   }
 
   private async withConnectedClient<T>(

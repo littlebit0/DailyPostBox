@@ -30,6 +30,7 @@ class _Api extends MailApiClient {
   Completer<void>? failAfter;
   final sent = <String>[];
   final keys = <String?>[];
+  final followUps = <int?>[];
   final flags = <bool?>[];
 
   @override
@@ -43,6 +44,8 @@ class _Api extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
     String? idempotencyKey,
   }) async {
     if (failAfter != null) {
@@ -60,6 +63,7 @@ class _Api extends MailApiClient {
     await holdSend?.future;
     sent.add(subject);
     keys.add(idempotencyKey);
+    followUps.add(followUpDays);
     return const SendReceipt('s1', Duration.zero);
   }
 
@@ -75,6 +79,7 @@ class _Api extends MailApiClient {
     required String messageId,
     bool? seen,
     bool? flagged,
+    String? mailbox,
   }) async {
     if (!online) throw _offline();
     if (flagStatus != 200) {
@@ -128,6 +133,27 @@ void main() {
     expect(api.sent, ['Hi']);
     expect(second.read(offlineQueueProvider).outbox, isEmpty);
     expect(second.read(offlineQueueProvider).flags, isEmpty);
+  });
+
+  test('a queued mail keeps its no-reply reminder across a restart', () async {
+    final file = File('${dir.path}/offline-queue.json');
+    final first = containerWith(file);
+    await first.read(offlineQueueProvider.notifier).queueMail(const ComposeDraft(
+          accountId: 'a1',
+          to: 'b@example.com',
+          subject: 'Hi',
+          body: 'hello',
+          followUpDays: 3,
+        ));
+    first.dispose();
+
+    final second = containerWith(file);
+    addTearDown(second.dispose);
+    final queue = second.read(offlineQueueProvider.notifier);
+    await queue.ensureLoaded();
+    final api = _Api()..online = true;
+    await queue.flush(api);
+    expect(api.followUps, [3]);
   });
 
   test('mail the server refuses stays in the outbox with its reason', () async {
