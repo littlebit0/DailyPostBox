@@ -62,6 +62,8 @@ export interface MailAccount {
   };
   lastSyncedAt?: Date;
   incomingCapabilities?: IncomingCapabilities;
+  /** Minutes between checks for servers without IDLE; missing: the server default. */
+  pollIntervalMinutes?: 1 | 5 | 15;
   // Missing means on, so accounts stored before this field keep notifying.
   notificationsEnabled?: boolean;
   /** "vip": only senders on the VIP list. Missing: derived from notificationsEnabled. */

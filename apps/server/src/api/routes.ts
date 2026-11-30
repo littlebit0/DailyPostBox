@@ -22,6 +22,7 @@ import type {
   ProviderId
 } from "../domain/types.js";
 import type { AccountRepository } from "../workers/AccountRepository.js";
+import { supportsImapIdle } from "../providers/resolveConnectionSettings.js";
 import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
@@ -222,6 +223,8 @@ export async function registerRoutes(
     startAccountSync: (account: MailAccount) => Promise<void>;
     resumeAccountSync: (account: MailAccount) => Promise<void>;
     stopAccountSync: (accountId: string) => Promise<void>;
+    /** Applies a changed poll interval to a running polling timer. */
+    updatePolling?: (account: MailAccount) => Promise<void>;
     summarizer?: AiSummarizer;
   }
 ): Promise<void> {
@@ -293,7 +296,11 @@ export async function registerRoutes(
     const accounts = await deps.accounts.listActiveAccounts();
     return accounts
       .filter((account) => account.userId === demoUserId)
-      .map(({ encryptedSecretRef: _secret, ...account }) => account);
+      .map((account) => {
+        const { encryptedSecretRef: _secret, ...publicAccount } = account;
+        // How mail actually arrives (override > measured CAPABILITY > registry).
+        return { ...publicAccount, receiveMode: supportsImapIdle(account) ? "idle" : "poll" };
+      });
   });
 
   app.post("/accounts", async (request, reply) => {
@@ -377,6 +384,24 @@ export async function registerRoutes(
     account.updatedAt = new Date();
     await deps.accounts.updateAccount(account);
 
+    const { encryptedSecretRef: _secret, ...publicAccount } = account;
+    return publicAccount;
+  });
+
+  // How often a server without IDLE is checked.
+  app.patch("/accounts/:id/polling", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const { minutes } = z.object({
+      minutes: z.union([z.literal(1), z.literal(5), z.literal(15)])
+    }).parse(request.body);
+    const account = await deps.accounts.getAccount(params.id);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    account.pollIntervalMinutes = minutes;
+    account.updatedAt = new Date();
+    await deps.accounts.updateAccount(account);
+    await deps.updatePolling?.(account);
     const { encryptedSecretRef: _secret, ...publicAccount } = account;
     return publicAccount;
   });
