@@ -7,6 +7,8 @@ import type { IncomingMessageSummary } from "../domain/types.js";
 export interface ReplyLaterMark {
   accountId: string;
   providerMessageId: string;
+  /** Folder holding it; UIDs repeat across folders. Older saves lack it: INBOX. */
+  mailbox: string;
   /** Its Message-ID header, so sending a reply can clear the mark. */
   messageId?: string;
   markedAt: string;
@@ -58,8 +60,9 @@ export function answeredInInbox(
 
 const persistRetryMs = 60_000;
 
-const markKey = (accountId: string, providerMessageId: string) =>
-  `${accountId}:${providerMessageId}`;
+const inbox = "INBOX";
+const markKey = (accountId: string, providerMessageId: string, mailbox: string) =>
+  JSON.stringify([accountId, mailbox, providerMessageId]);
 
 /**
  * "Reply later" marks and "remind me if nobody answers" follow-ups, kept on
@@ -89,8 +92,9 @@ export class FollowUpStore {
     if (this.filePath) {
       try {
         const saved = JSON.parse(await readFile(this.filePath, "utf8")) as Partial<Saved>;
-        for (const mark of saved.replyLater ?? []) {
-          this.marks.set(markKey(mark.accountId, mark.providerMessageId), mark);
+        for (const item of saved.replyLater ?? []) {
+          const mark = { ...item, mailbox: item.mailbox ?? inbox };
+          this.marks.set(markKey(mark.accountId, mark.providerMessageId, mark.mailbox), mark);
         }
         for (const item of saved.followUps ?? []) this.followUps.set(item.id, item);
       } catch (error) {
@@ -113,8 +117,8 @@ export class FollowUpStore {
    * A mark belongs to the message whose Message-ID it saved: after a
    * UIDVALIDITY reset the same UID can name another message.
    */
-  isMarked(accountId: string, providerMessageId: string, messageId?: string): boolean {
-    const mark = this.marks.get(markKey(accountId, providerMessageId));
+  isMarked(accountId: string, providerMessageId: string, messageId?: string, mailbox = inbox): boolean {
+    const mark = this.marks.get(markKey(accountId, providerMessageId, mailbox));
     return mark !== undefined && (mark.messageId === undefined || mark.messageId === messageId);
   }
 
@@ -123,10 +127,11 @@ export class FollowUpStore {
       const mark: ReplyLaterMark = {
         accountId: message.accountId,
         providerMessageId: message.providerMessageId,
+        mailbox: message.mailbox,
         messageId: message.messageId,
         markedAt: new Date(this.clock.now()).toISOString()
       };
-      const key = markKey(mark.accountId, mark.providerMessageId);
+      const key = markKey(mark.accountId, mark.providerMessageId, mark.mailbox);
       const before = this.marks.get(key);
       this.marks.set(key, mark);
       try {
@@ -141,9 +146,9 @@ export class FollowUpStore {
     });
   }
 
-  async unmark(accountId: string, providerMessageId: string): Promise<boolean> {
+  async unmark(accountId: string, providerMessageId: string, mailbox = inbox): Promise<boolean> {
     return this.serial(async () => {
-      const key = markKey(accountId, providerMessageId);
+      const key = markKey(accountId, providerMessageId, mailbox);
       const before = this.marks.get(key);
       if (!before) return false;
       this.marks.delete(key);

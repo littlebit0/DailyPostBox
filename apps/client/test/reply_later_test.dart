@@ -27,6 +27,7 @@ class _Api extends MailApiClient {
   _Api() : super(baseUrl: 'http://127.0.0.1:1');
 
   final marks = <bool>[];
+  final markedMailboxes = <String?>[];
   // When set, each request waits for its gate before it finishes.
   List<Completer<void>>? gates;
   final followUpDaysSent = <int?>[];
@@ -45,8 +46,10 @@ class _Api extends MailApiClient {
     required String accountId,
     required String messageId,
     required bool marked,
+    String? mailbox,
   }) async {
     marks.add(marked);
+    markedMailboxes.add(mailbox);
     final gate = Completer<void>();
     gates?.add(gate);
     if (gates != null) await gate.future;
@@ -146,6 +149,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.marks, [true]);
     expect(find.byTooltip('나중에 답장 해제'), findsOneWidget);
+  });
+
+  testWidgets('a message in another folder is marked in that folder',
+      (tester) async {
+    final (container, api) = await _app(tester);
+    container.read(appRouterProvider).go('/accounts/account-1/messages/9?mailbox=Archive');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('나중에 답장'));
+    await tester.pumpAndSettle();
+    expect(api.markedMailboxes, ['Archive']);
   });
 
   testWidgets('a second tap waits for the first request', (tester) async {

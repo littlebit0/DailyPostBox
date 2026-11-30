@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/i18n/language_controller.dart';
+import '../accounts/folder_page.dart' show messageLocation;
 import '../../services/mail_api_client.dart';
 import '../../widgets/app_shell.dart';
 
@@ -64,7 +65,7 @@ class ReplyLaterPage extends ConsumerWidget {
                                   maxLines: 1, overflow: TextOverflow.ellipsis),
                               trailing: Text(item.message.receivedAtLabel),
                               onTap: () => context.go(
-                                '/accounts/${item.accountId}/messages/${Uri.encodeComponent(item.message.id)}',
+                                messageLocation(item.accountId, item.message.id, item.mailbox),
                                 extra: const {'disableTransition': true},
                               ),
                             ),

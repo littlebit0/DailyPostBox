@@ -680,7 +680,8 @@ export async function registerRoutes(
       replyLater: deps.followUps?.isMarked(
         message.accountId,
         message.providerMessageId,
-        message.messageId
+        message.messageId,
+        message.mailbox
       ) ?? false,
       body: content.text,
       bodyTruncated: content.truncated,
@@ -922,13 +923,9 @@ export async function registerRoutes(
     if (!account || account.userId !== demoUserId) {
       return reply.code(404).send({ error: "Account not found" });
     }
-    const stored = (await deps.accounts.listInbox(demoUserId)).find(
-      (item) => item.accountId === params.accountId && item.providerMessageId === params.messageId
-    );
+    const { mailbox } = mailboxQuery.parse(request.query);
     // Same as the detail view: search results can point at mail never imported.
-    const message = stored ?? (account.incomingProtocol === "imap" && canReadUnstoredMail(request)
-      ? await deps.fetchMessageSummary(account, params.messageId)
-      : null);
+    const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
     if (!message) return reply.code(404).send({ error: "Message not found" });
     await deps.followUps.mark(message);
     return reply.code(204).send();
@@ -937,7 +934,8 @@ export async function registerRoutes(
   app.delete("/accounts/:accountId/messages/:messageId/reply-later", async (request, reply) => {
     if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
     const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
-    await deps.followUps.unmark(params.accountId, params.messageId);
+    const { mailbox } = mailboxQuery.parse(request.query);
+    await deps.followUps.unmark(params.accountId, params.messageId, mailbox ?? inboxMailbox);
     return reply.code(204).send();
   });
 
@@ -951,12 +949,13 @@ export async function registerRoutes(
         item && item.accountId === mark.accountId && item.providerMessageId === mark.providerMessageId &&
           // After a UIDVALIDITY reset the UID may name other mail.
           (mark.messageId === undefined || item.messageId === mark.messageId) ? item : undefined;
-      const stored = messages.find((item) => matches(item));
+      // Stored mail is INBOX only; a UID from another folder names different mail there.
+      const stored = mark.mailbox === inboxMailbox ? messages.find((item) => matches(item)) : undefined;
       if (stored || !unstored) return { mark, message: stored };
       // Marked from a search result: read it from the server like the detail view.
       const account = await deps.accounts.getAccount(mark.accountId);
       const fetched = account?.incomingProtocol === "imap"
-        ? await deps.fetchMessageSummary(account, mark.providerMessageId).catch(() => null)
+        ? await deps.fetchMessageSummary(account, mark.providerMessageId, mark.mailbox).catch(() => null)
         : null;
       return { mark, message: matches(fetched) };
     }));

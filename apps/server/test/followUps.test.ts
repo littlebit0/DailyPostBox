@@ -110,8 +110,11 @@ async function app() {
     sender,
     sendQueue: new SendQueue(sender as never),
     // Mail on the server that was never imported (a search result).
-    fetchMessageSummary: async (_account: MailAccount, id: string) =>
-      id === "77" ? incoming({ providerMessageId: "77", messageId: "<old@x>" }) : null
+    fetchMessageSummary: async (_account: MailAccount, id: string, mailbox = "INBOX") =>
+      id === "77" ? incoming({ providerMessageId: "77", mailbox, messageId: "<old@x>" })
+        // UID 9 in Archive is other mail than the stored INBOX UID 9.
+        : id === "9" && mailbox === "Archive" ? incoming({ mailbox, messageId: "<archived@x>" })
+        : null
   } as never);
   return { server, followUps, accounts };
 }
@@ -456,4 +459,46 @@ test("a retried automatic unmark leaves a mark the user set again", async () => 
   await advance(60_000);
   assert.equal(store.isMarked("a1", "9", "<ask@x>"), true);
   store.stop();
+});
+
+test("reply later in another folder keeps that folder and leaves the INBOX UID alone", async () => {
+  const { server, followUps } = await app();
+  const url = "/accounts/a1/messages/77/reply-later?mailbox=Archive";
+  assert.equal((await server.inject({ method: "POST", url })).statusCode, 204);
+  assert.equal(followUps.isMarked("a1", "77", "<old@x>", "Archive"), true);
+  assert.equal(followUps.isMarked("a1", "77", "<old@x>"), false);
+  const listed = (await server.inject({ url: "/reply-later" })).json();
+  assert.deepEqual(listed.map((item: { id: string; mailbox: string }) => [item.id, item.mailbox]), [["77", "Archive"]]);
+  // Unmarking INBOX UID 77 must not clear the Archive mark.
+  await server.inject({ method: "DELETE", url: "/accounts/a1/messages/77/reply-later" });
+  assert.equal(followUps.isMarked("a1", "77", "<old@x>", "Archive"), true);
+  assert.equal((await server.inject({ method: "DELETE", url })).statusCode, 204);
+  assert.deepEqual((await server.inject({ url: "/reply-later" })).json(), []);
+});
+
+test("an Archive mark on UID 9 does not mark INBOX UID 9", async () => {
+  const { server, followUps } = await app();
+  assert.equal(
+    (await server.inject({ method: "POST", url: "/accounts/a1/messages/9/reply-later?mailbox=Archive" })).statusCode,
+    204
+  );
+  assert.equal(followUps.isMarked("a1", "9", "<archived@x>", "Archive"), true);
+  assert.equal(followUps.isMarked("a1", "9", "<ask@x>"), false);
+});
+
+test("saved marks without a folder load as INBOX", async () => {
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const filePath = join(await mkdtemp(join(tmpdir(), "follow-")), "follow-ups.json");
+  await writeFile(filePath, JSON.stringify({
+    replyLater: [{ accountId: "a1", providerMessageId: "9", messageId: "<ask@x>", markedAt: new Date().toISOString() }],
+    followUps: []
+  }));
+  const store = new FollowUpStore(filePath, async () => undefined);
+  await store.load();
+  assert.equal(store.isMarked("a1", "9", "<ask@x>"), true);
+  assert.equal(store.isMarked("a1", "9", "<ask@x>", "Archive"), false);
+  assert.equal(store.listMarks(new Set(["a1"]))[0]?.mailbox, "INBOX");
+  assert.equal(await store.unmark("a1", "9"), true);
 });

@@ -395,12 +395,14 @@ class MailApiClient {
     required String accountId,
     required String messageId,
     required bool marked,
+    String? mailbox,
   }) async {
     final path = '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/reply-later';
+    final query = mailboxQuery(mailbox);
     if (marked) {
-      await _dio.post(path);
+      await _dio.post(path, queryParameters: query);
     } else {
-      await _dio.delete(path);
+      await _dio.delete(path, queryParameters: query);
     }
   }
 
@@ -410,6 +412,7 @@ class MailApiClient {
       for (final item in response.data ?? const [])
         ReplyLaterItem(
           accountId: (item as Map<String, dynamic>)['accountId'] as String? ?? '',
+          mailbox: item['mailbox'] as String?,
           message: MailSummary.fromJson(item),
         ),
     ];
@@ -771,9 +774,12 @@ class MailApiClient {
 }
 
 class ReplyLaterItem {
-  const ReplyLaterItem({required this.accountId, required this.message});
+  const ReplyLaterItem({required this.accountId, required this.message, this.mailbox});
 
   final String accountId;
+
+  /// Folder holding it; null means INBOX.
+  final String? mailbox;
   final MailSummary message;
 }
 

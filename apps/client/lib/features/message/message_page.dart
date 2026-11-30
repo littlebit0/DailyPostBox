@@ -204,6 +204,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
               accountId: accountId,
               messageId: messageId,
               marked: marked,
+              mailbox: mailbox,
             ),
       );
       _queue = run.catchError((_) {});
