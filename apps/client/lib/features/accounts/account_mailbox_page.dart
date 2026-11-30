@@ -136,6 +136,10 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
   @override
   void initState() {
     super.initState();
+    // After the first frame: ref cannot read providers during initState here.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _retryFailedFolders();
+    });
     _configureRefreshTimer();
     // The menu bar sits above this widget; update it after the frame so an
     // ancestor is never marked dirty during build or tree finalization.
@@ -206,6 +210,21 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
       _refreshTimer = null;
       unawaited(_refresh());
     });
+  }
+
+  // A failed folder list (e.g. a brief IMAP outage) is retried when the user
+  // refreshes or comes back to the mailbox, never by the background poll.
+  // exists(): never starts a folder fetch that nothing has asked for.
+  void _retryFailedFolders() {
+    final folders = mailboxesProvider(widget.account.id);
+    if (ref.exists(folders) && ref.read(folders).hasError) {
+      ref.invalidate(folders);
+    }
+  }
+
+  Future<void> _manualRefresh() {
+    _retryFailedFolders();
+    return _refresh();
   }
 
   // Polls only after both requests finish, so a slow response is never
@@ -431,7 +450,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               ),
             IconButton(
               tooltip: strings.refresh,
-              onPressed: _refresh,
+              onPressed: _manualRefresh,
               icon: const Icon(Icons.refresh),
             ),
           ],
