@@ -52,6 +52,51 @@ class ThreadViewController extends Notifier<bool> {
 final threadViewProvider =
     NotifierProvider<ThreadViewController, bool>(ThreadViewController.new);
 
+const _recentSearchesKey = 'recent_searches';
+const maxRecentSearches = 8;
+
+/// Saved recent search queries, newest first; empty when unreadable.
+Future<List<String>> loadRecentSearches() async {
+  try {
+    return (await SharedPreferences.getInstance())
+            .getStringList(_recentSearchesKey) ??
+        const [];
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// The list loaded before the app starts; main() overrides it.
+final initialRecentSearchesProvider = Provider<List<String>>((ref) => const []);
+
+/// Kept only on this device, never sent to the server.
+class RecentSearchesController extends Notifier<List<String>> {
+  @override
+  List<String> build() => ref.read(initialRecentSearchesProvider);
+
+  Future<void> add(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    await _save([
+      trimmed,
+      for (final item in state)
+        if (item != trimmed) item,
+    ].take(maxRecentSearches).toList());
+  }
+
+  Future<void> clear() => _save(const []);
+
+  Future<void> _save(List<String> value) async {
+    state = value;
+    try {
+      await (await SharedPreferences.getInstance())
+          .setStringList(_recentSearchesKey, value);
+    } catch (_) {
+      // Still applies for this run if it cannot be saved.
+    }
+  }
+}
+
 /// Folders of an IMAP account (cached for offline use like the account list).
 final mailboxesProvider =
     FutureProvider.family<List<MailboxSummary>, String>((ref, accountId) {
@@ -88,6 +133,10 @@ class MarkReadOnOpenController extends Notifier<bool> {
     }
   }
 }
+
+final recentSearchesProvider =
+    NotifierProvider<RecentSearchesController, List<String>>(
+        RecentSearchesController.new);
 
 final markReadOnOpenProvider = NotifierProvider<MarkReadOnOpenController, bool>(
     MarkReadOnOpenController.new);
