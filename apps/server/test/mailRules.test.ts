@@ -81,13 +81,19 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
   const accounts = new InMemoryAccountRepository();
   await accounts.addAccount(account());
   await accounts.saveIncomingMessage(message("0", "known@example.com"));
+  // Only screening-pending history: the sender is still new.
+  await accounts.saveIncomingMessage(message("p", "pending@example.com", { screening: true }));
   const store = new MailRulesStore(undefined);
   await store.update({
     screening: true,
-    rules: [{ id: "", field: "from", contains: "@ads.example", moveTo: "trash" }]
+    rules: [
+      { id: "", field: "from", contains: "@ads.example", moveTo: "trash" },
+      { id: "", field: "from", contains: "@both.example", markRead: true, moveTo: "archive" }
+    ]
   });
   const notified: string[] = [];
   const moved: Array<[string, string]> = [];
+  const seen: string[] = [];
   const worker = new MailSyncWorker(
     accounts,
     {
@@ -95,10 +101,13 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
         await onBatch([
           message("1", "known@example.com"),
           message("2", "stranger@example.com"),
-          message("3", "deal@ads.example")
+          message("3", "deal@ads.example"),
+          message("4", "pending@example.com"),
+          message("5", "known@both.example")
         ]);
         return undefined;
-      }
+      },
+      setFlags: async (_a: MailAccount, _m: string, id: string) => { seen.push(id); }
     } as unknown as ImapReceiver,
     {} as Pop3Receiver,
     { notifyNewMessage: async (_t, item) => { notified.push(item.providerMessageId); } } as PushNotifier,
@@ -122,7 +131,9 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
   await new Promise((resolve) => setTimeout(resolve, 10));
   const stored = await accounts.listInbox("demo-user");
   assert.equal(stored.find((item) => item.providerMessageId === "2")?.screening, true);
-  assert.deepEqual(moved, [["3", "trash"]]);
+  assert.equal(stored.find((item) => item.providerMessageId === "4")?.screening, true);
+  assert.deepEqual(moved, [["3", "trash"], ["5", "archive"]]);
+  assert.deepEqual(seen, ["5"]);
   assert.deepEqual(notified, ["1"]);
 });
 
@@ -153,4 +164,32 @@ test("routes save rules and sender decisions; blocked mail leaves the list", asy
   await app.inject({ method: "PUT", url: "/senders", payload: { address: "Friend@X.example", decision: "allow" } });
   const list = (await app.inject({ url: "/accounts/a1/messages" })).json();
   assert.deepEqual(list.map((item: { id: string; screening?: boolean }) => [item.id, item.screening ?? false]), [["2", false]]);
+});
+
+test("a sender decision outranks rules for category and alerts", () => {
+  const settings = {
+    ...defaultMailRules,
+    senders: { "digest@x.example": "newsletter" as const },
+    rules: [{ id: "r1", field: "from" as const, contains: "digest", category: "person" as const }]
+  };
+  const outcome = applyRules(settings, message("1", "digest@x.example"), true);
+  assert.equal(outcome.message.category, "newsletter");
+  assert.equal(outcome.notify, false);
+});
+
+test("search results follow sender decisions", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  const store = new MailRulesStore(undefined);
+  await store.decide("spam@x.example", "block");
+  await store.decide("digest@x.example", "newsletter");
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    rules: store,
+    searchMessages: async () => [message("1", "spam@x.example"), message("2", "digest@x.example")]
+  } as never);
+  const found = (await app.inject({ url: "/accounts/a1/search?q=hi", remoteAddress: "127.0.0.1" })).json();
+  assert.deepEqual(found.map((item: { id: string; category: string }) => [item.id, item.category]), [["2", "newsletter"]]);
 });

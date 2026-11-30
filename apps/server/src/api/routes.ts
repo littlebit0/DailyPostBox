@@ -663,7 +663,7 @@ export async function registerRoutes(
     }
 
     const messages = await deps.searchMessages(account, query);
-    return messages
+    return applyDecisions(messages)
       .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
       .map((message) => ({
       ...message,

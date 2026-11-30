@@ -65,7 +65,6 @@ export function applyRules(
 
   // Blocked senders are hidden at list time; their mail never alerts.
   if (decision === "block") return { message: result, notify: false, markRead: false };
-  if (decision && decision !== "allow") result.category = decision;
   if (settings.screening && !decision && !knownSender) {
     result = { ...result, screening: true };
   }
@@ -77,6 +76,8 @@ export function applyRules(
     if (rule.markRead) markRead = true;
     if (rule.moveTo && !moveTo) moveTo = rule.moveTo;
   }
+  // The sender decision wins over rules, as effectiveMessage shows it later.
+  if (decision && decision !== "allow") result.category = decision;
 
   const notify = !result.screening && !markRead && !moveTo &&
     !(settings.muteNewsletters && result.category === "newsletter");
