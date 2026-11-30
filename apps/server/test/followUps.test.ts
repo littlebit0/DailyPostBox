@@ -398,3 +398,33 @@ test("a failed save is not written by a save queued right behind it", async () =
   assert.deepEqual(saved.replyLater.map((mark: { providerMessageId: string }) => mark.providerMessageId), ["2"]);
   store.stop();
 });
+
+test("an automatic unmark whose save failed is restored and retried until saved", async () => {
+  const { mkdtemp, readFile, mkdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const fs = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "follow-"));
+  await mkdir(join(dir, "data"));
+  const filePath = join(dir, "data", "follow-ups.json");
+  const realWriteFile = fs.writeFile;
+  let failNext = false;
+  const write = (async (...args: Parameters<typeof realWriteFile>) => {
+    if (failNext) {
+      failNext = false;
+      throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+    }
+    return realWriteFile(...args);
+  }) as typeof realWriteFile;
+  const { clock, advance } = fakeClock(Date.UTC(2026, 0, 1));
+  const store = new FollowUpStore(filePath, async () => undefined, clock, undefined, write);
+  await store.mark(incoming({ messageId: "<ask@x>" }));
+  failNext = true;
+  await assert.rejects(store.replied("a1", "<ask@x>"));
+  // Kept, matching the file, rather than vanishing until a restart.
+  assert.equal(store.isMarked("a1", "9", "<ask@x>"), true);
+  await advance(60_000);
+  assert.equal(store.isMarked("a1", "9", "<ask@x>"), false);
+  assert.deepEqual(JSON.parse(await readFile(filePath, "utf8")).replyLater, []);
+  store.stop();
+});

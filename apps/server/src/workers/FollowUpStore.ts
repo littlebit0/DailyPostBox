@@ -161,14 +161,22 @@ export class FollowUpStore {
   async replied(accountId: string, inReplyTo: string | undefined): Promise<void> {
     return this.serial(async () => {
       if (!inReplyTo) return;
-      let changed = false;
+      const removed: Array<[string, ReplyLaterMark]> = [];
       for (const [key, mark] of this.marks) {
         if (mark.accountId === accountId && mark.messageId === inReplyTo) {
           this.marks.delete(key);
-          changed = true;
+          removed.push([key, mark]);
         }
       }
-      if (changed) await this.persist();
+      if (removed.length === 0) return;
+      try {
+        await this.persist();
+      } catch (error) {
+        // Still in the file: keep it until a later try saves the removal.
+        for (const [key, mark] of removed) this.marks.set(key, mark);
+        this.retryLater(() => this.replied(accountId, inReplyTo));
+        throw error;
+      }
     });
   }
 
@@ -225,15 +233,25 @@ export class FollowUpStore {
     return this.serial(async () => {
       const answered = new Set([message.inReplyTo, ...(message.references ?? [])].filter(Boolean));
       if (answered.size === 0) return;
-      let changed = false;
+      const removed: FollowUp[] = [];
       for (const item of [...this.followUps.values()]) {
         if (item.accountId === message.accountId && answered.has(item.messageId)) {
           this.followUps.delete(item.id);
           this.disarm(item.id);
-          changed = true;
+          removed.push(item);
         }
       }
-      if (changed) await this.persist();
+      if (removed.length === 0) return;
+      try {
+        await this.persist();
+      } catch (error) {
+        for (const item of removed) {
+          this.followUps.set(item.id, item);
+          this.arm(item);
+        }
+        this.retryLater(() => this.incoming(message));
+        throw error;
+      }
     });
   }
 
@@ -251,6 +269,19 @@ export class FollowUpStore {
 
   stop(): void {
     for (const id of [...this.timers.keys()]) this.disarm(id);
+    for (const timer of this.retries) this.clock.clearTimeout(timer);
+    this.retries.clear();
+  }
+
+  private readonly retries = new Set<unknown>();
+
+  /** Retries an automatic change whose save failed, until one save works. */
+  private retryLater(change: () => Promise<void>): void {
+    const timer = this.clock.setTimeout(() => {
+      this.retries.delete(timer);
+      void change().catch(() => undefined);
+    }, persistRetryMs);
+    this.retries.add(timer);
   }
 
   private arm(item: FollowUp, notBefore = 0): void {
