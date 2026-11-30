@@ -2273,6 +2273,11 @@ class _FlagApi extends MailApiClient {
     );
   }
 
+  // No real server in tests: default rules, so no request stays pending.
+  @override
+  Future<NotificationSettings> fetchNotificationSettings() async =>
+      const NotificationSettings();
+
   // No real server in tests; an account without folders shows no move buttons.
   @override
   Future<List<MailboxSummary>> fetchMailboxes(String accountId) async => const [];

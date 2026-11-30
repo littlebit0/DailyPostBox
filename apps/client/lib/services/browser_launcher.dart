@@ -12,3 +12,12 @@ Future<bool> openExternalBrowser(String url) async {
     return false;
   }
 }
+
+/// Opens a downloaded file with the system's default app (e.g. Preview for PDF).
+Future<bool> openLocalFile(String path) async {
+  try {
+    return await launchUrl(Uri.file(path));
+  } catch (_) {
+    return false;
+  }
+}
