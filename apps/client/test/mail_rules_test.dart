@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,7 +23,10 @@ const _account = MailAccountSummary(
 );
 
 MailSummary _mail(String id,
-        {bool screening = false, String category = 'person'}) =>
+        {bool screening = false,
+        String category = 'person',
+        String? threadId,
+        int threadCount = 1}) =>
     MailSummary(
       id: id,
       sender: 'sender$id@example.com',
@@ -31,6 +36,8 @@ MailSummary _mail(String id,
       unread: false,
       category: category,
       screening: screening,
+      threadId: threadId,
+      threadCount: threadCount,
     );
 
 class _RulesApi extends MailApiClient {
@@ -38,6 +45,15 @@ class _RulesApi extends MailApiClient {
 
   MailRules rules = const MailRules();
   final decisions = <(String, String?)>[];
+  Completer<void>? decisionGate;
+  final threadRequests = <bool>[];
+
+  @override
+  Future<List<MailSummary>> fetchThread(String accountId, String threadId,
+      {bool screening = false}) async {
+    threadRequests.add(screening);
+    return const [];
+  }
 
   @override
   Future<MailRules> fetchMailRules() async => rules;
@@ -55,6 +71,7 @@ class _RulesApi extends MailApiClient {
   @override
   Future<void> decideSender(String address, String? decision) async {
     decisions.add((address, decision));
+    await decisionGate?.future;
   }
 
   @override
@@ -138,6 +155,39 @@ void main() {
     expect(find.widgetWithText(ChoiceChip, '심사 대기'), findsNothing);
     expect(find.text('subject 1'), findsOneWidget);
     expect(find.text('subject 2'), findsOneWidget);
+  });
+
+  testWidgets('a conversation opened from the screening tab includes screening mail',
+      (tester) async {
+    final (container, api) = await _app(tester, mails: () => [
+          _mail('1'),
+          _mail('2', screening: true, threadId: 't1', threadCount: 2),
+        ]);
+    container.read(appRouterProvider).go('/accounts/account-1/mail');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, '심사 대기'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('subject 2'));
+    await tester.pumpAndSettle();
+    expect(api.threadRequests, [true]);
+  });
+
+  testWidgets('deciding a sender after the message page closed is safe',
+      (tester) async {
+    final (container, api) = await _app(tester);
+    api.decisionGate = Completer();
+    container.read(appRouterProvider).go('/accounts/account-1/messages/2');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('보낸 사람 처리'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('차단(목록·알림에서 숨김)'));
+    await tester.pump();
+    container.read(appRouterProvider).go('/settings');
+    await tester.pumpAndSettle();
+    api.decisionGate!.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(api.decisions, [('new@example.com', 'block')]);
   });
 
   testWidgets('a sender is allowed or blocked from the message',

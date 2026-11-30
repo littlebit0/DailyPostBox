@@ -253,7 +253,8 @@ class SenderDecisionMenu extends ConsumerWidget {
       {super.key, required this.sender, required this.onDecided});
 
   final String sender;
-  final VoidCallback onDecided;
+  /// Gets the container: the page may close before the request ends.
+  final void Function(ProviderContainer container) onDecided;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -262,9 +263,10 @@ class SenderDecisionMenu extends ConsumerWidget {
       tooltip: strings.senderDecision,
       icon: const Icon(Icons.person_search_outlined),
       onSelected: (decision) async {
+        final container = ProviderScope.containerOf(context, listen: false);
         await _save(context, ref,
             (client) => client.decideSender(senderAddressOf(sender), decision));
-        onDecided();
+        onDecided(container);
       },
       itemBuilder: (context) => [
         for (final decision in const [

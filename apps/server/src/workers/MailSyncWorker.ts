@@ -436,15 +436,23 @@ export class MailSyncWorker {
     // first import of older mail must not screen every past sender.
     if (rules && (arrived.arrivedAt ?? arrived.receivedAt) >= account.createdAt) {
       const address = senderAddress(arrived.from);
-      const knownSender = (await this.accounts.listInbox(account.userId)).some(
-        (item) => item.accountId === account.id &&
-          item.providerMessageId !== arrived.providerMessageId &&
-          // Mail still waiting in screening is not history the user accepted.
-          !item.screening &&
-          senderAddress(item.from) === address
-      );
-      outcome = applyRules(rules, arrived, knownSender);
-      message = outcome.message;
+      const inbox = await this.accounts.listInbox(account.userId);
+      const stored = inbox.find((item) => item.accountId === account.id &&
+        item.providerMessageId === arrived.providerMessageId);
+      // Refetched mail (e.g. a sync after IDLE) keeps what arrival decided;
+      // rules changed since apply to new mail only.
+      if (stored) {
+        message = { ...arrived, category: stored.category, screening: stored.screening };
+      } else {
+        const knownSender = inbox.some(
+          (item) => item.accountId === account.id &&
+            // Mail still waiting in screening is not history the user accepted.
+            !item.screening &&
+            senderAddress(item.from) === address
+        );
+        outcome = applyRules(rules, arrived, knownSender);
+        message = outcome.message;
+      }
     }
     const isNew = await this.accounts.saveIncomingMessage(message);
     if (isNew && outcome) await this.runRuleActions(account, message, outcome);

@@ -295,9 +295,8 @@ class _MessagePageState extends ConsumerState<MessagePage> {
             if (message.value case final item?)
               SenderDecisionMenu(
                 sender: item.sender,
-                onDecided: () {
-                  ref.invalidate(accountMessagesProvider(accountId));
-                },
+                onDecided: (container) =>
+                    container.invalidate(accountMessagesProvider(accountId)),
               ),
             if (message.value case final item?) ...[
               IconButton(

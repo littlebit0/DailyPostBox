@@ -264,7 +264,8 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     final accountId = widget.account.id;
     context.go(
       threaded && message.threadCount > 1
-          ? '/accounts/$accountId/threads/${Uri.encodeComponent(message.threadId!)}'
+          ? MailApiClient.threadPath(accountId, message.threadId!,
+              screening: _category == 'screening')
           : '/accounts/$accountId/messages/${Uri.encodeComponent(message.id)}',
       extra: const {'disableTransition': true},
     );

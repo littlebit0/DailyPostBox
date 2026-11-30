@@ -84,12 +84,15 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
   await accounts.saveIncomingMessage(message("0", "known@example.com"));
   // Only screening-pending history: the sender is still new.
   await accounts.saveIncomingMessage(message("p", "pending@example.com", { screening: true }));
+  // Stored before the newsletter rule existed; a refetch must not reclassify it.
+  await accounts.saveIncomingMessage(message("r", "old@shop.example", { category: "notification" }));
   const store = new MailRulesStore(undefined);
   await store.update({
     screening: true,
     rules: [
       { id: "", field: "from", contains: "@ads.example", moveTo: "trash" },
-      { id: "", field: "from", contains: "@both.example", markRead: true, moveTo: "archive" }
+      { id: "", field: "from", contains: "@both.example", markRead: true, moveTo: "archive" },
+      { id: "", field: "from", contains: "@shop.example", category: "newsletter" }
     ]
   });
   const notified: string[] = [];
@@ -104,7 +107,8 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
           message("2", "stranger@example.com"),
           message("3", "deal@ads.example"),
           message("4", "pending@example.com"),
-          message("5", "known@both.example")
+          message("5", "known@both.example"),
+          message("r", "old@shop.example")
         ]);
         return undefined;
       },
@@ -135,6 +139,7 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
   assert.equal(stored.find((item) => item.providerMessageId === "4")?.screening, true);
   assert.deepEqual(moved, [["3", "trash"], ["5", "archive"]]);
   assert.deepEqual(seen, ["5"]);
+  assert.equal(stored.find((item) => item.providerMessageId === "r")?.category, "notification");
   assert.deepEqual(notified, ["1"]);
 });
 
@@ -232,4 +237,22 @@ test("a woken snooze from a sender blocked meanwhile stays silent", async () => 
     await notifyWokenMessage({ accounts, push, rules }, { accountId: "a1", messageKey: id, wakeAt: later.toISOString() });
   }
   assert.deepEqual(pushed, ["2"]);
+});
+
+test("screening mail stays out of normal conversations and their counts", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  await accounts.saveIncomingMessage(message("1", "me@x.example", { messageId: "<a@x>" }));
+  await accounts.saveIncomingMessage(message("2", "new@x.example", {
+    messageId: "<b@x>", inReplyTo: "<a@x>", references: ["<a@x>"], screening: true
+  }));
+  const app = Fastify();
+  await registerRoutes(app, { accounts, snoozes: new SnoozeStore(undefined, () => undefined), rules: new MailRulesStore(undefined) } as never);
+  const list = (await app.inject({ url: "/accounts/a1/messages" })).json();
+  assert.deepEqual(list.map((item: { id: string; threadCount: number }) => [item.id, item.threadCount]).sort(), [["1", 1], ["2", 2]]);
+  const threadId = encodeURIComponent(list[0].threadId);
+  const ids = async (query: string) =>
+    (await app.inject({ url: `/accounts/a1/threads/${threadId}${query}` })).json().map((item: { id: string }) => item.id);
+  assert.deepEqual(await ids(""), ["1"]);
+  assert.deepEqual(await ids("?screening=true"), ["1", "2"]);
 });

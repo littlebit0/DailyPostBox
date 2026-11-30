@@ -184,17 +184,20 @@ class MailApiClient {
         .toList();
   }
 
-  static String threadPath(String accountId, String threadId) =>
-      '/accounts/$accountId/threads/${Uri.encodeComponent(threadId)}';
+  /// [screening]: opened from the screening tab, so screening mail is included.
+  static String threadPath(String accountId, String threadId,
+          {bool screening = false}) =>
+      '/accounts/$accountId/threads/${Uri.encodeComponent(threadId)}${screening ? '?screening=true' : ''}';
 
   Future<List<MailSummary>> fetchThread(
     String accountId,
-    String threadId,
-  ) async {
+    String threadId, {
+    bool screening = false,
+  }) async {
     List<MailSummary> parse(List<dynamic> data) => data
         .map((item) => MailSummary.fromJson(item as Map<String, dynamic>))
         .toList();
-    final path = threadPath(accountId, threadId);
+    final path = threadPath(accountId, threadId, screening: screening);
     try {
       return parse(await _getCached<List<dynamic>>(path) ?? []);
     } catch (error) {
@@ -205,7 +208,8 @@ class MailApiClient {
       final data = cached?.data;
       if (data is! List<dynamic>) rethrow;
       final messages = parse(data)
-          .where((item) => item.threadId == threadId)
+          .where((item) =>
+              item.threadId == threadId && (screening || !item.screening))
           .toList()
           .reversed
           .toList();
