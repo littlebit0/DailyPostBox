@@ -185,6 +185,23 @@ test("schedule, list, edit and cancel through the API", async () => {
   await scheduled.stop();
 });
 
+test("a schedule with picked files is refused instead of dropping them", async () => {
+  const { server, scheduled } = await app();
+  const response = await server.inject({
+    method: "POST",
+    url: "/mail/schedule",
+    payload: {
+      ...draft(),
+      sendAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      attachments: [{ filename: "a.txt", contentType: "text/plain", data: "aGk=" }]
+    }
+  });
+  assert.equal(response.statusCode, 400);
+  assert.equal(response.json().code, "attachments_unsupported");
+  assert.equal(scheduled.countFor("a1"), 0);
+  await scheduled.stop();
+});
+
 test("editing a failed mail's text does not send it; a new time does", async () => {
   const start = Date.UTC(2026, 0, 1);
   const { clock, advance } = fakeClock(start);

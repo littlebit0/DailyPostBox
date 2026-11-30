@@ -1233,7 +1233,11 @@ export async function registerRoutes(
 
   app.post("/mail/schedule", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
     if (!scheduled) return reply.code(404).send({ error: "Not available" });
-    const { sendAt: rawSendAt, ...parsed } = scheduleSchema.parse(request.body);
+    const { sendAt: rawSendAt, attachments: uploads, ...parsed } = scheduleSchema.parse(request.body);
+    // Scheduled mail is stored without file content; refuse rather than send it without the files.
+    if (uploads?.length) {
+      return reply.code(400).send({ error: "Attachments cannot be scheduled", code: "attachments_unsupported" });
+    }
     const draft = parsed as OutgoingMessageDraft;
     const account = await deps.accounts.getAccount(draft.accountId);
     if (!account || account.userId !== demoUserId) {
