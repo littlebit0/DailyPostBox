@@ -462,16 +462,25 @@ class _AccountDetail extends ConsumerWidget {
           ],
         ),
         const SizedBox(height: 16),
-        SwitchListTile(
+        ListTile(
           contentPadding: EdgeInsets.zero,
           title: Text(strings.accountNotifications),
-          value: account.notificationsEnabled,
-          onChanged: (enabled) async {
-            await ref
-                .read(mailApiClientProvider)
-                .setAccountNotifications(account.id, enabled);
-            ref.invalidate(accountsProvider);
-          },
+          trailing: SegmentedButton<String>(
+            segments: [
+              for (final level in const ['all', 'vip', 'off'])
+                ButtonSegment(
+                  value: level,
+                  label: Text(strings.notificationLevel(level)),
+                ),
+            ],
+            selected: {account.notificationLevel},
+            onSelectionChanged: (value) async {
+              await ref
+                  .read(mailApiClientProvider)
+                  .setAccountNotificationLevel(account.id, value.first);
+              ref.invalidate(accountsProvider);
+            },
+          ),
         ),
         _InfoRow(
           label: strings.lastSynced,
@@ -485,6 +494,28 @@ class _AccountDetail extends ConsumerWidget {
             label: strings.receiveMode,
             value: _receiveModeLabel(account, strings),
           ),
+          if (account.receiveMode == 'poll')
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(strings.pollInterval),
+              trailing: DropdownButton<int>(
+                value: account.pollIntervalMinutes ?? 1,
+                items: [
+                  for (final minutes in const [1, 5, 15])
+                    DropdownMenuItem(
+                      value: minutes,
+                      child: Text(strings.pollEvery(minutes)),
+                    ),
+                ],
+                onChanged: (minutes) async {
+                  if (minutes == null) return;
+                  await ref
+                      .read(mailApiClientProvider)
+                      .setPollInterval(account.id, minutes);
+                  ref.invalidate(accountsProvider);
+                },
+              ),
+            ),
         ],
         const SizedBox(height: 24),
         _SignatureEditor(key: ValueKey(account.id), account: account),
@@ -503,11 +534,14 @@ class _AccountDetail extends ConsumerWidget {
 /// Saves a signature and refreshes caches; lives in the provider scope so it
 /// completes even if the editor widget is disposed mid-request.
 final _saveSignatureProvider = Provider<
-    Future<void> Function(String accountId, String signature)>((ref) {
-  return (accountId, signature) async {
+    Future<void> Function(String accountId, String signature,
+        {bool? useForNew, bool? useForReplies})>((ref) {
+  return (accountId, signature, {useForNew, useForReplies}) async {
     await ref.read(mailApiClientProvider).updateAccountSignature(
           accountId: accountId,
           signature: signature,
+          useForNew: useForNew,
+          useForReplies: useForReplies,
         );
     ref.invalidate(accountsProvider);
     ref.invalidate(composeAccountsProvider);
@@ -525,6 +559,8 @@ class _SignatureEditor extends ConsumerStatefulWidget {
 
 class _SignatureEditorState extends ConsumerState<_SignatureEditor> {
   late final _controller = TextEditingController(text: widget.account.signature);
+  late bool _forNew = widget.account.signatureForNew;
+  late bool _forReplies = widget.account.signatureForReplies;
   bool _saving = false;
 
   @override
@@ -539,7 +575,12 @@ class _SignatureEditorState extends ConsumerState<_SignatureEditor> {
     final save = ref.read(_saveSignatureProvider);
     setState(() => _saving = true);
     try {
-      await save(widget.account.id, _controller.text);
+      await save(
+        widget.account.id,
+        _controller.text,
+        useForNew: _forNew,
+        useForReplies: _forReplies,
+      );
       if (!mounted) return;
       messenger?.showSnackBar(SnackBar(content: Text(strings.signatureSaved)));
     } catch (error) {
@@ -569,6 +610,20 @@ class _SignatureEditorState extends ConsumerState<_SignatureEditor> {
             border: const OutlineInputBorder(),
           ),
         ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          value: _forNew,
+          onChanged: (value) => setState(() => _forNew = value ?? true),
+          title: Text(strings.signatureForNew),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          value: _forReplies,
+          onChanged: (value) => setState(() => _forReplies = value ?? true),
+          title: Text(strings.signatureForReplies),
+        ),
         const SizedBox(height: 8),
         FilledButton(
           onPressed: _saving ? null : _save,
@@ -580,9 +635,20 @@ class _SignatureEditorState extends ConsumerState<_SignatureEditor> {
 }
 
 String _receiveModeLabel(MailAccountSummary account, AppStrings strings) {
-  final idle = account.idleSupported;
+  // The server's decision wins; older servers only report the capability.
+  final idle = switch (account.receiveMode) {
+    'idle' => true,
+    'poll' => false,
+    _ => account.idleSupported,
+  };
   if (idle == null) return strings.receiveUnknown;
-  final mode = idle ? strings.receiveRealtime : strings.receivePolling;
+  if (!idle) {
+    final every = strings.pollEvery(account.pollIntervalMinutes ?? 1);
+    return account.lastSyncedAtLabel.isEmpty
+        ? every
+        : '$every · ${strings.lastChecked(account.lastSyncedAtLabel)}';
+  }
+  final mode = strings.receiveRealtime;
   final checked = account.capabilitiesCheckedAtLabel;
   return checked.isEmpty
       ? mode
