@@ -1051,6 +1051,7 @@ export async function registerRoutes(
         calendarReply: answer.ics,
         ...(message.messageId ? { inReplyTo: message.messageId, references: message.references ?? [] } : {})
       });
+      if (deps.metrics) deps.metrics.sends += 1;
     } catch (error) {
       request.log.warn({ err: error }, "invite reply failed");
       return reply.code(502).send({ error: "The reply could not be sent" });
@@ -1836,6 +1837,8 @@ export async function registerRoutes(
         subject: mailto.subject ?? "unsubscribe",
         text: mailto.body ?? "unsubscribe"
       });
+      // Not through afterSent (no follow-up or contacts), so counted here.
+      if (deps.metrics) deps.metrics.sends += 1;
       await recordUnsubscribe(message.from, unsubscribeOptions.parse(request.body ?? {}).autoArchive);
       return reply.code(202).send({ ok: true });
     }

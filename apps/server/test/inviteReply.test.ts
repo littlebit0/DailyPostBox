@@ -1,3 +1,4 @@
+import { ServerMetrics } from "../src/metrics/ServerMetrics.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import Fastify from "fastify";
@@ -103,6 +104,7 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     messageId: "<inv@example.test>"
   } as IncomingMessageSummary;
   const sent: OutgoingMessageDraft[] = [];
+  const metrics = new ServerMetrics();
   const folderLookups: Array<[string, string | undefined]> = [];
   const app = Fastify();
   await registerRoutes(app, {
@@ -125,7 +127,8 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     },
     startAccountSync: async () => undefined,
     resumeAccountSync: async () => undefined,
-    stopAccountSync: async () => undefined
+    stopAccountSync: async () => undefined,
+    metrics
   } as never);
 
   const response = await app.inject({
@@ -138,6 +141,8 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     [["boss@example.test"], "Accepted: 주간 회의", "<inv@example.test>"]
   ]);
   assert.match(sent[0].calendarReply ?? "", /PARTSTAT=ACCEPTED/);
+  // An accepted invite reply is a send like any other (cost measurement).
+  assert.equal(metrics.sends, 1);
 
   const bad = await app.inject({
     method: "POST",
