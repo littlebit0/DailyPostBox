@@ -13,6 +13,7 @@ declare module "mailparser" {
   export interface SimpleParserOptions {
     keepCidLinks?: boolean;
     maxHtmlLengthToParse?: number;
+    skipHtmlToText?: boolean;
   }
 
   export function simpleParser(

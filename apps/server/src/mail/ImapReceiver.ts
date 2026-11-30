@@ -1012,17 +1012,27 @@ function signedAttachment(
 
 // The signed MIME entity, parsed like a whole message. HTML stays raw here
 // and goes through sanitizeHtml on its way out, like any other body.
-async function parseSignedContent(
+export async function parseSignedContent(
   content: Buffer
 ): Promise<Pick<IncomingMessageContent, "text" | "truncated" | "links" | "html" | "attachments">> {
-  const parsed = await simpleParser(content, {
-    keepCidLinks: true,
-    maxHtmlLengthToParse: ImapReceiver.maxBodyBytes
-  });
-  const html = typeof parsed.html === "string" && parsed.html ? parsed.html : undefined;
+  let parsed;
+  try {
+    parsed = await simpleParser(content, {
+      keepCidLinks: true,
+      maxHtmlLengthToParse: ImapReceiver.maxBodyBytes
+    });
+  } catch {
+    // HTML too long to turn into text throws: parse again without that step,
+    // so the text, attachments and signature status still come through.
+    parsed = await simpleParser(content, { keepCidLinks: true, skipHtmlToText: true });
+  }
+  let html = typeof parsed.html === "string" && parsed.html ? parsed.html : undefined;
+  // Same cap as other mail: an oversized HTML body is left out and marked truncated.
+  const truncated = html !== undefined && Buffer.byteLength(html) > ImapReceiver.maxBodyBytes;
+  if (truncated) html = undefined;
   return {
     text: cleanMessageText(parsed.text ?? ""),
-    truncated: false,
+    truncated,
     links: html ? extractMessageLinks(html) : [],
     html,
     attachments: (parsed.attachments ?? []).map(signedAttachment)

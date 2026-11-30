@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
-import { ImapReceiver } from "../src/mail/ImapReceiver.js";
+import { ImapReceiver, parseSignedContent } from "../src/mail/ImapReceiver.js";
 import { sanitizeHtml } from "../src/mail/safeHtml.js";
 
 const opaque = readFileSync(new URL("./fixtures/smime/opaque-signed.eml", import.meta.url));
@@ -101,4 +101,22 @@ test("encrypted mail has no readable body and is marked encrypted", async () => 
   ).fetchMessageContent({} as never, "INBOX", "9");
   assert.equal(pgp.text, "");
   assert.equal(pgp.security.encrypted, "openpgp");
+});
+
+test("an oversized HTML body inside signed content does not fail the message", async () => {
+  const big = `<p>${"a".repeat(2_200_000)}</p>`;
+  const entity = Buffer.from(
+    'Content-Type: multipart/mixed; boundary="m"\r\n\r\n' +
+      // A text part first: mailparser then converts the HTML to text too,
+      // which is what throws for HTML over the limit.
+      '--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n안녕하세요\r\n' +
+      '--m\r\nContent-Type: text/html; charset=utf-8\r\n\r\n' + big + "\r\n" +
+      '--m\r\nContent-Type: application/octet-stream; name="a.bin"\r\nContent-Disposition: attachment; filename="a.bin"\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC\r\n' +
+      "--m--\r\n"
+  );
+  const result = await parseSignedContent(entity);
+  assert.equal(result.truncated, true);
+  assert.equal(result.html, undefined);
+  assert.match(result.text, /안녕하세요/);
+  assert.deepEqual(result.attachments.map((item) => item.part), ["0.1"]);
 });
