@@ -459,8 +459,8 @@ export class MailSyncWorker {
     if (isNew && outcome && !message.screening) {
       await this.options.rules!.rememberSender(account.id, senderAddress(message.from));
     }
-    const moved = isNew && outcome ? await this.runRuleActions(account, message, outcome) : false;
-    if (outcome && (!outcome.notify || moved)) return;
+    const handled = isNew && outcome ? await this.runRuleActions(account, message, outcome) : false;
+    if (outcome && (!outcome.notify || handled)) return;
     if (!notify || !isNew || account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
     // Push delivery must never block or tear down the IMAP watcher.
@@ -473,17 +473,19 @@ export class MailSyncWorker {
   }
 
   // Rule actions run on the mail server; a failure leaves the message as is.
-  // Resolves to whether the message was moved away.
+  // Resolves to whether the message was marked read or moved away, so needs no alert.
   private async runRuleActions(
     account: MailAccount,
     message: IncomingMessageSummary,
     outcome: RuleOutcome
   ): Promise<boolean> {
+    let markedRead = false;
     let moved = false;
     try {
       // Mark read first: the moved copy keeps the flag.
       if (outcome.markRead && typeof this.imap.setFlags === "function") {
         await this.imap.setFlags(account, message.mailbox, message.providerMessageId, { seen: true });
+        markedRead = true;
         await this.accounts.updateMessageFlags(account.id, message.providerMessageId, { seen: true });
       }
       if (outcome.moveTo && this.options.moveMessage) {
@@ -497,7 +499,7 @@ export class MailSyncWorker {
         error: error instanceof Error ? error.message : String(error)
       });
     }
-    return moved;
+    return markedRead || moved;
   }
 
   /** Resolves when the account's background backfill (if any) has ended. */

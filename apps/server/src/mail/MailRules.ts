@@ -85,8 +85,8 @@ export function applyRules(
   // Mail that still comes after unsubscribing goes straight to the archive.
   if (!moveTo && settings.unsubscribed?.[address]?.autoArchive) moveTo = "archive";
 
-  // A move silences the alert only once it happened; the worker checks that.
-  const notify = !result.screening && !markRead &&
+  // A move or mark-read silences the alert only once it happened; the worker checks that.
+  const notify = !result.screening &&
     !(settings.muteNewsletters && result.category === "newsletter");
   return { message: result, notify, markRead, moveTo };
 }

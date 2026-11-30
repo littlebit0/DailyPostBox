@@ -44,6 +44,8 @@ class _RulesApi extends MailApiClient {
   _RulesApi() : super(baseUrl: 'http://127.0.0.1:1');
 
   MailRules rules = const MailRules();
+  bool failRules = false;
+  Completer<void>? saveGate;
   final decisions = <(String, String?)>[];
   Completer<void>? decisionGate;
   final threadRequests = <bool>[];
@@ -56,11 +58,15 @@ class _RulesApi extends MailApiClient {
   }
 
   @override
-  Future<MailRules> fetchMailRules() async => rules;
+  Future<MailRules> fetchMailRules() async {
+    if (failRules) throw StateError('offline');
+    return rules;
+  }
 
   @override
   Future<MailRules> saveMailRules(
       {bool? screening, bool? muteNewsletters, List<MailRule>? rules}) async {
+    await saveGate?.future;
     return this.rules = MailRules(
       screening: screening ?? this.rules.screening,
       muteNewsletters: muteNewsletters ?? this.rules.muteNewsletters,
@@ -222,5 +228,41 @@ void main() {
     expect(api.rules.rules.single.contains, 'invoice');
     expect(api.rules.rules.single.markRead, isTrue);
     expect(find.textContaining('"invoice"'), findsOneWidget);
+  });
+
+  testWidgets('a second rule delete waits until the first is saved',
+      (tester) async {
+    final (container, api) = await _app(tester);
+    api.rules = const MailRules(rules: [
+      MailRule(id: 'r1', field: 'from', contains: 'one', markRead: true),
+      MailRule(id: 'r2', field: 'from', contains: 'two', markRead: true),
+    ]);
+    container.read(appRouterProvider).go('/settings');
+    await tester.pumpAndSettle();
+    api.saveGate = Completer();
+    final deletes = find.byTooltip('규칙 삭제');
+    await tester.ensureVisible(deletes.first);
+    await tester.tap(deletes.first);
+    await tester.pump();
+    await tester.tap(deletes.last, warnIfMissed: false);
+    await tester.pump();
+    api.saveGate!.complete();
+    await tester.pumpAndSettle();
+    expect(api.rules.rules.map((rule) => rule.id), ['r2']);
+  });
+
+  testWidgets('mail rules load again when settings reopen after a failure',
+      (tester) async {
+    final (container, api) = await _app(tester);
+    api.failRules = true;
+    container.read(appRouterProvider).go('/settings');
+    await tester.pumpAndSettle();
+    expect(find.text('새 발신자 심사'), findsNothing);
+    api.failRules = false;
+    container.read(appRouterProvider).go('/accounts/account-1/mail');
+    await tester.pumpAndSettle();
+    container.read(appRouterProvider).go('/settings');
+    await tester.pumpAndSettle();
+    expect(find.text('새 발신자 심사'), findsOneWidget);
   });
 }
