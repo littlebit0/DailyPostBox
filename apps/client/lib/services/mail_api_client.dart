@@ -687,6 +687,13 @@ class MailApiClient {
     );
   }
 
+  Future<StoredData> fetchStoredData(String accountId) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/accounts/$accountId/stored-data',
+    );
+    return StoredData.fromJson(response.data ?? const {});
+  }
+
   Future<void> setAccountNotificationLevel(String accountId, String level) async {
     await _dio.patch(
       '/accounts/$accountId/notifications',
@@ -1592,6 +1599,53 @@ class MessageLink {
       label: json['label'] as String? ?? '',
     );
   }
+}
+
+/// What the server keeps for one account (the "my data" screen).
+class StoredData {
+  const StoredData({
+    required this.credential,
+    required this.credentialStorage,
+    required this.storedMessages,
+    required this.bodiesStored,
+    required this.sentRecipients,
+    required this.snoozes,
+    required this.queuedSends,
+    required this.aiSummary,
+    this.scheduledSends = 0,
+    this.replyLaterMarks = 0,
+    this.followUps = 0,
+  });
+
+  factory StoredData.fromJson(Map<String, dynamic> json) {
+    int count(String key) => (json[key] as num?)?.toInt() ?? 0;
+    return StoredData(
+      credential: json['credential'] as String? ?? '',
+      credentialStorage: json['credentialStorage'] as String? ?? 'development',
+      storedMessages: count('storedMessages'),
+      // Unknown means assume the worst.
+      bodiesStored: json['bodiesStored'] as bool? ?? true,
+      sentRecipients: count('sentRecipients'),
+      snoozes: count('snoozes'),
+      queuedSends: count('queuedSends'),
+      aiSummary: json['aiSummary'] as bool? ?? false,
+      scheduledSends: count('scheduledSends'),
+      replyLaterMarks: count('replyLaterMarks'),
+      followUps: count('followUps'),
+    );
+  }
+
+  final String credential;
+  final String credentialStorage;
+  final int storedMessages;
+  final bool bodiesStored;
+  final int sentRecipients;
+  final int snoozes;
+  final int queuedSends;
+  final bool aiSummary;
+  final int scheduledSends;
+  final int replyLaterMarks;
+  final int followUps;
 }
 
 class MailAccountSummary {

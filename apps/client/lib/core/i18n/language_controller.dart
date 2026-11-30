@@ -451,6 +451,55 @@ class AppStrings {
   String get revokeNotCompleted => _ko
       ? '계정은 삭제했지만 제공자의 앱 접근 해제는 끝내지 못했습니다. 제공자의 보안 설정에서 DailyPostBox 접근을 직접 해제하세요.'
       : 'The account was deleted, but app access at the provider could not be revoked. Remove DailyPostBox in the provider security settings.';
+  String get myData => _ko ? '내 데이터' : 'My data';
+  String get myDataDescription => _ko
+      ? '서버가 계정별로 보관하는 정보'
+      : 'What the server keeps for each account';
+  String get myDataPrinciple => _ko
+      ? '메일 내용은 광고, 판매, AI 학습에 쓰지 않습니다. 계정을 삭제하면 아래 정보와 자격 증명이 모두 지워지고, Google 계정은 앱 접근 권한도 해제합니다.'
+      : 'Mail content is never used for ads, sale, or AI training. Deleting an account removes everything below with its credentials, and revokes app access for Google accounts.';
+  String get myDataNoAccounts =>
+      _ko ? '연결된 계정이 없습니다.' : 'No accounts connected.';
+  String get myDataLoadFailed =>
+      _ko ? '보관 정보를 불러오지 못했습니다.' : 'Could not load the stored data.';
+  String storedCredential(String authMode, String storage) {
+    final kind = switch (authMode) {
+      'oauth2' => _ko ? 'OAuth 토큰' : 'OAuth token',
+      'app-password' => _ko ? '앱 비밀번호' : 'App password',
+      _ => _ko ? '비밀번호' : 'Password',
+    };
+    final how = storage == 'encrypted'
+        ? (_ko ? '암호화해 저장' : 'stored encrypted')
+        : (_ko ? '개발용 저장소에 암호화 없이 저장' : 'kept unencrypted in the development store');
+    return _ko ? '자격 증명: $kind, $how' : 'Credential: $kind, $how';
+  }
+  String storedMessages(int count) => _ko
+      ? '메일 요약 $count통: 보낸 사람, 제목, 미리보기, 받은 시각, 읽음·별표 상태, 대화 묶음 정보, 수신 거부 주소'
+      : '$count mail summaries: sender, subject, preview, time, read/star state, thread headers, unsubscribe address';
+  String get bodiesNotStored => _ko
+      ? '본문·첨부: 서버에 보관하지 않고 열 때마다 메일 서버에서 가져옵니다'
+      : 'Bodies and attachments: not kept, fetched from the mail server when opened';
+  String storedRecipients(int count) => _ko
+      ? '보낸 주소 $count개 (받는 사람 자동 완성용)'
+      : '$count addresses you sent to (for recipient suggestions)';
+  String storedSnoozes(int count) =>
+      _ko ? '다시 알림 $count개' : '$count snoozed messages';
+  String storedQueuedSends(int count) => _ko
+      ? '발송 대기·결과 보관 중인 메일 $count통 (최대 10분)'
+      : '$count sends waiting or kept with their result (up to 10 minutes)';
+  String storedScheduledSends(int count) => _ko
+      ? '예약한 메일 $count통: 받는 사람·제목·본문을 보낼 때까지 보관'
+      : '$count scheduled mails: recipients, subject and text kept until sent';
+  String storedReplyLater(int count) =>
+      _ko ? '나중에 답장 표시 $count개' : '$count reply-later marks';
+  String storedFollowUps(int count) => _ko
+      ? '답장 기다리는 보낸 메일 $count통: 받는 사람·제목'
+      : '$count sent mails awaiting a reply: recipients and subject';
+  String get aiSummaryData => _ko
+      ? 'AI 요약: 요약을 누를 때만 그 메일 본문을 AI 제공자로 보냅니다'
+      : 'AI summary: a body goes to the AI provider only when you ask for its summary';
+  String get keptUntilDeleted =>
+      _ko ? '보관 기간: 계정을 삭제할 때까지' : 'Kept until the account is deleted';
   String get signature => _ko ? '서명' : 'Signature';
   String get signatureHint => _ko
       ? '새 메일 끝에 자동으로 붙습니다. 비워 두면 서명을 붙이지 않습니다.'
