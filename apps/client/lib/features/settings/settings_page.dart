@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
+import '../../services/badge_service.dart';
 import '../../services/push_service.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
@@ -140,6 +143,14 @@ class SettingsPage extends ConsumerWidget {
                     },
                   ),
                 ),
+                if (Platform.isAndroid)
+                  SwitchListTile(
+                    secondary: const Icon(Icons.widgets_outlined),
+                    value: ref.watch(widgetShowsMailProvider),
+                    onChanged: ref.read(widgetShowsMailProvider.notifier).set,
+                    title: Text(strings.widgetShowsMail),
+                    subtitle: Text(strings.widgetShowsMailDescription),
+                  ),
                 const AiSettingsSection(),
                 const MailRulesSection(),
                 ExpansionTile(

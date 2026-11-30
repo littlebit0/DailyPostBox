@@ -27,7 +27,9 @@ export class ApnsPushNotifier implements PushNotifier {
     private readonly config: ApnsConfig,
     private readonly removeTarget: (target: PushTarget) => Promise<void>,
     private readonly openSession: (origin: string) => ClientHttp2Session = connect,
-    private readonly wait: (ms: number) => Promise<void> = delay
+    private readonly wait: (ms: number) => Promise<void> = delay,
+    /** Unread mail for the app icon badge; omitted, the badge is left as it is. */
+    private readonly unreadCount?: (userId: string) => Promise<number>
   ) {
     this.key = createPrivateKey(config.privateKeyPem);
   }
@@ -37,20 +39,37 @@ export class ApnsPushNotifier implements PushNotifier {
     message: IncomingMessageSummary,
     options: PushOptions = {}
   ): Promise<void> {
-    await this.deliverAll(targets, apnsPayload(message, options));
+    await this.deliverAll(targets, (badge) => apnsPayload(message, options, badge));
   }
 
   async notifySummary(targets: PushTarget[], summary: PushSummary): Promise<void> {
-    await this.deliverAll(targets, apnsSummaryPayload(summary));
+    await this.deliverAll(targets, (badge) => apnsSummaryPayload(summary, badge));
   }
 
-  private async deliverAll(targets: PushTarget[], payload: object): Promise<void> {
+  /** [payload] gets each user's unread count as the app icon badge. */
+  private async deliverAll(
+    targets: PushTarget[],
+    payload: (badge?: number) => object
+  ): Promise<void> {
     const appleTargets = targets.filter(
       (target) => target.platform === "macos" || target.platform === "ios"
     );
     if (appleTargets.length === 0) return;
-    const body = JSON.stringify(payload);
-    await Promise.all(appleTargets.map((target) => this.deliver(target, body)));
+
+    // One body per user: the badge is that user's unread count.
+    const bodies = new Map<string, Promise<string>>();
+    const bodyFor = (userId: string) => {
+      let body = bodies.get(userId);
+      if (!body) {
+        body = (this.unreadCount ? this.unreadCount(userId).catch(() => undefined) : Promise.resolve(undefined))
+          .then((badge) => JSON.stringify(payload(badge)));
+        bodies.set(userId, body);
+      }
+      return body;
+    };
+    await Promise.all(
+      appleTargets.map(async (target) => this.deliver(target, await bodyFor(target.userId)))
+    );
   }
 
   // Never rejects: transport errors, timeouts, throttling and APNs outages
@@ -177,10 +196,19 @@ export function apnsProviderToken(
   return `${header}.${claims}.${signature.toString("base64url")}`;
 }
 
+/** Unread mail as the app lists it: snoozed (hidden) mail is not counted. */
+export function unreadBadgeCount(
+  messages: IncomingMessageSummary[],
+  isHidden: (message: IncomingMessageSummary) => boolean
+): number {
+  return messages.filter((message) => message.seen !== true && !isHidden(message)).length;
+}
+
 /** "N new messages" for a burst or for mail held during the quiet hours. */
-export function apnsSummaryPayload(summary: PushSummary) {
+export function apnsSummaryPayload(summary: PushSummary, badge?: number) {
   return {
     aps: {
+      ...(badge === undefined ? {} : { badge }),
       alert: {
         title: summary.afterQuiet ? "방해 금지 동안 온 메일" : "새 메일",
         body: `${summary.emailAddress}에 새 메일 ${summary.count}통`
@@ -192,11 +220,16 @@ export function apnsSummaryPayload(summary: PushSummary) {
   };
 }
 
-export function apnsPayload(message: IncomingMessageSummary, options: PushOptions = {}) {
+export function apnsPayload(
+  message: IncomingMessageSummary,
+  options: PushOptions = {},
+  badge?: number
+) {
   // Without preview the lock screen shows neither sender nor subject.
   const preview = options.preview !== false;
   const payload = {
     aps: {
+      ...(badge === undefined ? {} : { badge }),
       alert: {
         title: preview ? message.from || "새 메일" : "새 메일",
         body: preview ? message.subject || "(제목 없음)" : "새 메일이 도착했습니다"

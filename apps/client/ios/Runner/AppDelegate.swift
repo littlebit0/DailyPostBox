@@ -35,6 +35,18 @@ import UserNotifications
       }
     }
     pushChannel = channel
+    // App icon badge: the unread count while the app runs (pushes carry it otherwise).
+    FlutterMethodChannel(
+      name: "dailypostbox/badge",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    ).setMethodCallHandler { call, result in
+      guard call.method == "setBadge", let count = call.arguments as? Int else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      UIApplication.shared.applicationIconBadgeNumber = max(0, count)
+      result(nil)
+    }
   }
 
   private func requestDeviceToken(result: @escaping FlutterResult) {

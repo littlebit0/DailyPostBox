@@ -466,6 +466,11 @@ class AppStrings {
   String get revokeNotCompleted => _ko
       ? '계정은 삭제했지만 제공자의 앱 접근 해제는 끝내지 못했습니다. 제공자의 보안 설정에서 DailyPostBox 접근을 직접 해제하세요.'
       : 'The account was deleted, but app access at the provider could not be revoked. Remove DailyPostBox in the provider security settings.';
+  String get widgetShowsMail =>
+      _ko ? '위젯에 최근 메일 표시' : 'Show recent mail in the widget';
+  String get widgetShowsMailDescription => _ko
+      ? '홈 화면 위젯에 안 읽은 메일의 보낸 사람과 제목을 보여줍니다. 화면을 보는 누구나 볼 수 있습니다.'
+      : 'Shows senders and subjects of unread mail on the home screen widget, visible to anyone who sees the screen.';
   String get bcc => _ko ? '숨은 참조' : 'Bcc';
   String get addCcBcc => _ko ? '참조·숨은 참조 추가' : 'Add Cc/Bcc';
   String get myData => _ko ? '내 데이터' : 'My data';

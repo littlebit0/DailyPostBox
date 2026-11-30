@@ -8,7 +8,7 @@ import { Pop3Receiver } from "./mail/Pop3Receiver.js";
 import { SmtpSender } from "./mail/SmtpSender.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ApnsPushNotifier } from "./notifications/ApnsPushNotifier.js";
+import { ApnsPushNotifier, unreadBadgeCount } from "./notifications/ApnsPushNotifier.js";
 import { NoopPushNotifier } from "./notifications/PushNotifier.js";
 import type { PushNotifier } from "./notifications/PushNotifier.js";
 import { InMemoryAccountRepository } from "./workers/AccountRepository.js";
@@ -23,7 +23,7 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
-import { MailRulesStore, stillAlerts } from "./mail/MailRules.js";
+import { MailRulesStore, effectiveMessage, stillAlerts } from "./mail/MailRules.js";
 import { applyRoleOverrides, targetMailbox } from "./mail/mailboxes.js";
 import { answeredInInbox, FollowUpStore } from "./workers/FollowUpStore.js";
 import { ScheduledSendStore } from "./mail/ScheduledSendStore.js";
@@ -266,12 +266,30 @@ function createFcmNotifier(): PushNotifier {
   if (!env.FCM_SERVICE_ACCOUNT_PATH) return new NoopPushNotifier();
   try {
     const serviceAccount = JSON.parse(readFileSync(env.FCM_SERVICE_ACCOUNT_PATH, "utf8")) as FcmServiceAccount;
-    return new FcmPushNotifier(serviceAccount, (target) => accounts.deletePushTarget(target));
+    return new FcmPushNotifier(
+      serviceAccount,
+      (target) => accounts.deletePushTarget(target),
+      undefined,
+      undefined,
+      undefined,
+      unreadForBadge
+    );
   } catch (error) {
     // Never log the key file's contents.
     app.log.warn({ code: (error as NodeJS.ErrnoException).code }, "FCM_SERVICE_ACCOUNT_PATH is unreadable; Android push is disabled.");
     return new NoopPushNotifier();
   }
+}
+
+// Called only after startup, when snoozes exists. Counts what the list
+// shows: snoozed mail and blocked senders' mail are hidden there. The rules
+// are read once: get() clones them.
+async function unreadForBadge(userId: string): Promise<number> {
+  const messages = await accounts.listInbox(userId);
+  const settings = rules.get();
+  return unreadBadgeCount(messages, (message) =>
+    snoozes.isHidden(message.accountId, message.providerMessageId) ||
+    effectiveMessage(settings, message) === null);
 }
 
 function createPushNotifier(): PushNotifier {
@@ -288,6 +306,9 @@ function createPushNotifier(): PushNotifier {
       topic: env.APNS_TOPIC,
       production: env.APNS_PRODUCTION === "true"
     },
-    (target) => accounts.deletePushTarget(target)
+    (target) => accounts.deletePushTarget(target),
+    undefined,
+    undefined,
+    unreadForBadge
   );
 }
