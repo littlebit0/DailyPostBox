@@ -31,6 +31,7 @@ class _Api extends MailApiClient {
   List<Completer<void>>? gates;
   final followUpDaysSent = <int?>[];
   final cancelled = <String>[];
+  var failCancel = false;
   List<FollowUpItem> followUps = [
     FollowUpItem(
         id: 'f1',
@@ -71,6 +72,7 @@ class _Api extends MailApiClient {
 
   @override
   Future<void> cancelFollowUp(String id) async {
+    if (failCancel) throw StateError('disk full');
     cancelled.add(id);
     followUps = [];
   }
@@ -175,6 +177,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.cancelled, ['f1']);
     expect(find.text('Plan'), findsNothing);
+  });
+
+  testWidgets('a reminder that could not be cancelled says so', (tester) async {
+    final (container, api) = await _app(tester);
+    api.failCancel = true;
+    container.read(appRouterProvider).go('/reply-later');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('알림 취소'));
+    await tester.pumpAndSettle();
+    expect(find.text('알림을 취소하지 못했습니다'), findsOneWidget);
+    expect(find.text('Plan'), findsOneWidget);
   });
 
   testWidgets('the composer sends the chosen no-reply reminder',

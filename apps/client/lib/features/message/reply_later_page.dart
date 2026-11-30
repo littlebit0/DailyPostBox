@@ -99,10 +99,17 @@ class ReplyLaterPage extends ConsumerWidget {
                                   final container = ProviderScope.containerOf(
                                       context,
                                       listen: false);
-                                  await container
-                                      .read(mailApiClientProvider)
-                                      .cancelFollowUp(item.id)
-                                      .catchError((Object _) {});
+                                  final messenger =
+                                      ScaffoldMessenger.maybeOf(context);
+                                  try {
+                                    await container
+                                        .read(mailApiClientProvider)
+                                        .cancelFollowUp(item.id);
+                                  } catch (_) {
+                                    messenger?.showSnackBar(SnackBar(
+                                        content: Text(
+                                            strings.cancelFollowUpFailed)));
+                                  }
                                   container.invalidate(followUpsProvider);
                                 },
                                 icon: const Icon(Icons.alarm_off),

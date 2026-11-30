@@ -364,6 +364,8 @@ class AppStrings {
   String get replyLaterLoadFailed => _ko ? '목록을 불러오지 못했습니다' : 'Could not load the list';
   String remindsAt(String time) => _ko ? '$time까지 답장 없으면 알림' : 'Reminds $time if unanswered';
   String get cancelFollowUp => _ko ? '알림 취소' : 'Cancel reminder';
+  String get cancelFollowUpFailed =>
+      _ko ? '알림을 취소하지 못했습니다' : 'Could not cancel the reminder';
   String get followUpSetting => _ko ? '답장 없으면 알림' : 'Remind if no reply';
   String followUpDays(int? days) => days == null
       ? (_ko ? '끔' : 'Off')

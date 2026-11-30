@@ -309,3 +309,30 @@ test("a reply-later mark whose save failed is rolled back both ways", async () =
   assert.equal(store.isMarked("a1", "9", "<a@x>"), true);
   store.stop();
 });
+
+test("a follow-up whose cancel failed to save stays listed and still reminds", async () => {
+  const { mkdtemp, writeFile, rm, mkdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "follow-"));
+  await mkdir(join(dir, "data"));
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const due: FollowUp[] = [];
+  const store = new FollowUpStore(join(dir, "data", "follow-ups.json"), async (item) => {
+    due.push(item);
+  }, clock);
+  const item = await store.addFollowUp({
+    accountId: "a1", messageId: "<sent@x>", subject: "Plan", to: [], dueAt: new Date(start + day).toISOString()
+  });
+  await rm(join(dir, "data"), { recursive: true });
+  await writeFile(join(dir, "data"), "x");
+  await assert.rejects(store.cancelFollowUp(item.id));
+  assert.equal(store.listFollowUps(new Set(["a1"])).length, 1);
+  // Once the disk works again, the reminder still fires.
+  await rm(join(dir, "data"));
+  await mkdir(join(dir, "data"));
+  await advance(day);
+  assert.equal(due.length, 1);
+  store.stop();
+});

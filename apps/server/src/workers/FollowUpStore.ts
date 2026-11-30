@@ -178,9 +178,18 @@ export class FollowUpStore {
   }
 
   async cancelFollowUp(id: string): Promise<boolean> {
-    if (!this.followUps.delete(id)) return false;
+    const item = this.followUps.get(id);
+    if (!item) return false;
+    this.followUps.delete(id);
     this.disarm(id);
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      // Still in the file, so it would come back after a restart: keep it.
+      this.followUps.set(id, item);
+      this.arm(item);
+      throw error;
+    }
     return true;
   }
 
