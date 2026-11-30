@@ -254,10 +254,18 @@ class OfflineQueue extends Notifier<OfflineState> {
     return item;
   }
 
+  /// Throws [OutboxSaveError] (and drops the change) when it cannot be
+  /// saved: it would be lost on restart, so the caller must not show it.
   Future<void> queueFlags(PendingFlagChange change) async {
     await ensureLoaded();
     state = (outbox: state.outbox, flags: [...state.flags, change]);
-    await _save();
+    if (!await _save()) {
+      state = (
+        outbox: state.outbox,
+        flags: [for (final item in state.flags) if (!identical(item, change)) item],
+      );
+      throw const OutboxSaveError();
+    }
   }
 
   /// false while that mail is being sent or once the server accepted it

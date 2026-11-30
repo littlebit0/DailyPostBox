@@ -439,6 +439,17 @@ void main() {
     expect(container.read(offlineQueueProvider).outbox, isEmpty);
   });
 
+  test('queueFlags fails loudly and keeps nothing when it cannot be saved', () async {
+    final container = containerWith(File('/dev/null/offline-queue.json'));
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    await expectLater(
+      queue.queueFlags(const PendingFlagChange(accountId: 'a1', messageId: '9', seen: true)),
+      throwsA(isA<OutboxSaveError>()),
+    );
+    expect(container.read(offlineQueueProvider).flags, isEmpty);
+  });
+
   test('a removal that cannot be saved keeps the mail and says so', () async {
     final dirPath = '${dir.path}/ro';
     Directory(dirPath).createSync();

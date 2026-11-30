@@ -201,17 +201,21 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       // The queue has no folder, so only inbox mail waits (a folder UID
       // replayed against the inbox would change another message).
       if (isMailApiConnectionError(error) && mailbox == null) {
-        await container.read(offlineQueueProvider.notifier).queueFlags(PendingFlagChange(
-              accountId: id,
-              messageId: messageId,
-              seen: seen,
-              flagged: flagged,
-            ));
-        if (!mounted) return;
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text(ref.read(appStringsProvider).flagQueuedOffline)),
-        );
-        return;
+        try {
+          await container.read(offlineQueueProvider.notifier).queueFlags(PendingFlagChange(
+                accountId: id,
+                messageId: messageId,
+                seen: seen,
+                flagged: flagged,
+              ));
+          if (!mounted) return;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text(ref.read(appStringsProvider).flagQueuedOffline)),
+          );
+          return;
+        } on OutboxSaveError {
+          // Not on disk: undo it on screen like any other failure below.
+        }
       }
       if (!mounted) return;
       setState(() {
