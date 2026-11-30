@@ -1119,7 +1119,7 @@ export async function registerRoutes(
             }
           }
         } catch (error) {
-          request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save follow-up");
+          log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save follow-up");
         }
         try {
           await deps.accounts.recordSentRecipients(account.id, result.accepted, new Date());
