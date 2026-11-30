@@ -399,6 +399,8 @@ class AppStrings {
       ? '${field == 'from' ? '보낸 사람' : '제목'}에 "$contains" → ${actions.join(', ')}'
       : '${field == 'from' ? 'Sender' : 'Subject'} has "$contains" → ${actions.join(', ')}';
   String get deleteRule => _ko ? '규칙 삭제' : 'Delete rule';
+  String get senderDecisions => _ko ? '보낸 사람 처리' : 'Sender decisions';
+  String get forgetSenderDecision => _ko ? '처리 지우기' : 'Forget decision';
   String get rulesSaveFailed => _ko ? '규칙을 저장하지 못했습니다' : 'Could not save the rules';
   String get cancel => _ko ? '취소' : 'Cancel';
   String get statusIdle => _ko ? '대기' : 'Idle';

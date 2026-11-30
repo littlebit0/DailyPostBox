@@ -827,7 +827,8 @@ export async function registerRoutes(
       if (destination.path.toUpperCase() === inboxMailbox && newUid) {
         try {
           const summary = await deps.fetchMessageSummary(account, newUid, destination.path);
-          if (summary) await deps.accounts.saveIncomingMessage(summary);
+          // The move record keeps what arrival decided (category, screening).
+          if (summary) await deps.accounts.saveIncomingMessage((await withArrivalState(account, [summary]))[0]);
         } catch (error) {
           // The move itself succeeded; the next sync may still pick it up.
           request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "moved mail not stored");
