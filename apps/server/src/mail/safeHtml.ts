@@ -156,15 +156,14 @@ export function isTrackingPixel(src: string, attribs: Record<string, string>): b
     return true;
   }
   const size = (attr: string | undefined, prop: string): number | undefined => {
-    const fromAttr = attr?.trim().match(/^(\d+(?:\.\d+)?)(?:px)?$/);
-    if (fromAttr) return Number(fromAttr[1]);
+    // Inline CSS wins over the HTML attribute, as in the browser.
     // CSS allows a bare number only for 0 (width:0), so other unitless values are ignored.
     const fromStyle = style.match(
       new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*(\\d+(?:\\.\\d+)?)(px)?\\s*(?:!important\\s*)?(?:;|$)`)
     );
-    if (!fromStyle) return undefined;
-    const value = Number(fromStyle[1]);
-    return fromStyle[2] || value === 0 ? value : undefined;
+    if (fromStyle && (fromStyle[2] || Number(fromStyle[1]) === 0)) return Number(fromStyle[1]);
+    const fromAttr = attr?.trim().match(/^(\d+(?:\.\d+)?)(?:px)?$/);
+    return fromAttr ? Number(fromAttr[1]) : undefined;
   };
   const width = size(attribs.width, "width");
   const height = size(attribs.height, "height");

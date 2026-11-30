@@ -196,3 +196,10 @@ test("isTrackingPixel treats opacity:0 !important as hidden", () => {
   assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "opacity:0!important" }), true);
   assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "opacity: 0 !important;" }), true);
 });
+
+test("isTrackingPixel uses inline CSS size before the HTML attributes", () => {
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif",
+    { width: "600", height: "400", style: "width:1px;height:1px" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif",
+    { width: "1", height: "1", style: "width:600px;height:400px" }), false);
+});
