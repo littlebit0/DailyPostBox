@@ -396,3 +396,21 @@ test("a cancel whose save failed keeps the mail listed and scheduled", async () 
   assert.deepEqual(sent, ["keep"]);
   await store.stop();
 });
+
+test("a scheduled mail over 1 MiB can still be edited", async () => {
+  const { server, scheduled } = await app();
+  const big = "a".repeat(2 * 1024 * 1024);
+  const created = await server.inject({
+    method: "POST",
+    url: "/mail/schedule",
+    payload: { ...draft(), text: big, sendAt: new Date(Date.now() + 60 * 60_000).toISOString() }
+  });
+  assert.equal(created.statusCode, 201);
+  const edited = await server.inject({
+    method: "PATCH",
+    url: `/mail/scheduled/${created.json().id}`,
+    payload: { subject: "renamed", text: big }
+  });
+  assert.equal(edited.statusCode, 200);
+  await scheduled.stop();
+});

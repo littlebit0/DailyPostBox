@@ -909,7 +909,8 @@ export async function registerRoutes(
 
   // New time (also reschedules a failed one) and/or new text; the forward
   // and account stay as scheduled.
-  app.patch("/mail/scheduled/:id", async (request, reply) => {
+  // Edits resend the whole body, so they need the same limit as scheduling.
+  app.patch("/mail/scheduled/:id", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
     if (!scheduled) return reply.code(404).send({ error: "Not available" });
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const body = z.object({
