@@ -189,3 +189,26 @@ test("status goes pending, sending, sent and hides the draft on success", async 
   assert.equal(info?.status, "sent");
   assert.equal(info?.draft, undefined);
 });
+
+test("a retry with the same idempotency key returns the first send, not a second one", async () => {
+  const sent: string[] = [];
+  const sender = { send: async (_a: unknown, draft: { subject: string }) => { sent.push(draft.subject); return { messageId: "<m>", accepted: [] }; } };
+  const sendQueue = new SendQueue(sender as never);
+  const accounts = new InMemoryAccountRepository();
+  const now = new Date();
+  await accounts.addAccount({ id: "account-1", userId: "u", providerId: "naver", emailAddress: "u@example.com",
+    authMode: "app-password", incomingProtocol: "imap", encryptedSecretRef: "x", syncStatus: "idle",
+    createdAt: now, updatedAt: now } as MailAccount);
+  const app = Fastify();
+  await registerRoutes(app, { accounts, sender: sender as never, sendQueue } as never);
+  const send = (key?: string) => app.inject({ method: "POST", url: "/mail/send",
+    payload: { accountId: "account-1", to: ["a@example.com"], subject: "hi", text: "b", delaySeconds: 0,
+      ...(key ? { idempotencyKey: key } : {}) } });
+  const first = (await send("key-12345678")).json();
+  const again = (await send("key-12345678")).json();
+  assert.equal(again.id, first.id);
+  const other = (await send("key-87654321")).json();
+  assert.notEqual(other.id, first.id);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(sent, ["hi", "hi"]);
+});

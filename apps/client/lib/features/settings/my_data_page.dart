@@ -65,6 +65,9 @@ class _AccountData extends ConsumerWidget {
                   strings.storedRecipients(stored.sentRecipients),
                   strings.storedSnoozes(stored.snoozes),
                   strings.storedQueuedSends(stored.queuedSends),
+                  strings.storedScheduledSends(stored.scheduledSends),
+                  strings.storedReplyLater(stored.replyLaterMarks),
+                  strings.storedFollowUps(stored.followUps),
                   if (stored.aiSummary) strings.aiSummaryData,
                   strings.keptUntilDeleted,
                 ])

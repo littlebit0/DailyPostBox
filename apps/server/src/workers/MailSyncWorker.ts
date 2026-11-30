@@ -6,7 +6,14 @@ import type {
 } from "../mail/ImapReceiver.js";
 import type { Pop3Receiver } from "../mail/Pop3Receiver.js";
 import type { PushNotifier } from "../notifications/PushNotifier.js";
-import type { AccountRepository } from "./AccountRepository.js";
+import type { AccountRepository, MessageChanges } from "./AccountRepository.js";
+import {
+  applyRules,
+  senderAddress,
+  type MailRulesStore,
+  type RuleOutcome
+} from "../mail/MailRules.js";
+import type { NotificationCenter } from "../notifications/NotificationCenter.js";
 import { supportsImapIdle } from "../providers/resolveConnectionSettings.js";
 import {
   applySyncFailure,
@@ -20,12 +27,28 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  /** Screening, sender decisions and user rules for new mail. */
+  rules?: Pick<MailRulesStore, "get" | "rememberMoved" | "isKnownSender" | "rememberSender">;
+  /** Moves a stored message for a rule ("archive", "trash" or a folder path); false: not moved. */
+  moveMessage?: (account: MailAccount, message: IncomingMessageSummary, target: string) => Promise<boolean>;
+  /** Called once per newly stored message (follow-up tracking). */
+  onStored?: (message: IncomingMessageSummary) => Promise<void> | void;
+  /** Notification rules; without it every new message alerts at once. */
+  notifications?: NotificationCenter;
+  /** Wait after an IDLE flag/expunge event before reconciling (default 2000). */
+  reconcileDelayMs?: number;
 }
 
 export class MailSyncWorker {
   private static readonly backfillBatch = 50;
   private readonly stopHandlers = new Map<string, () => Promise<void>>();
   private readonly pollingTimers = new Map<string, NodeJS.Timeout>();
+  // Watch-to-poll switches in progress; stopAccount() drops them.
+  private readonly modeSwitches = new Map<string, object>();
+  // Catch-up syncs right after a switch to watching: the mail they find
+  // arrived before the watcher, so no IDLE event announced it.
+  private readonly announceNextSync = new Set<string>();
+  private readonly reconcileTimers = new Map<string, NodeJS.Timeout>();
   // accountId -> running backfill; stopAccount/stop drop the token to cancel it.
   private readonly backfills = new Map<string, { token: object; done: Promise<void>; saving?: Promise<unknown> }>();
   private readonly syncPromises = new Map<string, Promise<void>>();
@@ -51,7 +74,12 @@ export class MailSyncWorker {
 
   async startAccount(account: MailAccount): Promise<void> {
     if (supportsImapIdle(account)) {
+      // Switching a polled account (e.g. after re-validation found IDLE).
+      let fromPolling = false;
       if (!this.stopHandlers.has(account.id)) {
+        fromPolling = this.pollingTimers.has(account.id);
+        // A poll the old timer starts while the watcher connects must still announce.
+        if (fromPolling) this.announceNextSync.add(account.id);
         await this.startImapAccount(account);
       }
       // The watcher stopped on rejected credentials; a sync would fail the
@@ -59,6 +87,13 @@ export class MailSyncWorker {
       if (!this.stopHandlers.has(account.id) &&
         account.syncErrorCode === "authentication") {
         return;
+      }
+      if (fromPolling) {
+        // A poll already running took its UID snapshot before the watcher opened
+        // the mailbox: let it finish, then sync anew and announce what it finds,
+        // since that mail raised no IDLE event.
+        await this.syncPromises.get(account.id)?.catch(() => undefined);
+        this.announceNextSync.add(account.id);
       }
       await this.syncAccount(account).catch(() => undefined);
       return;
@@ -70,6 +105,17 @@ export class MailSyncWorker {
     const stillWanted = this.pendingStarts.get(account.id) === start;
     if (stillWanted) this.pendingStarts.delete(account.id);
     if (!stillWanted || this.pollingTimers.has(account.id)) {
+      return;
+    }
+    // The first sync's login may have shown IDLE support: watch right away,
+    // then catch up on mail that arrived between that sync and the watcher
+    // (IDLE only reports mail after it opens the mailbox).
+    if (supportsImapIdle(account)) {
+      if (!this.stopHandlers.has(account.id)) {
+        await this.startImapAccount(account);
+        this.announceNextSync.add(account.id);
+        await this.syncAccount(account).catch(() => undefined);
+      }
       return;
     }
 
@@ -92,7 +138,10 @@ export class MailSyncWorker {
 
     const token = {};
     this.syncTokens.set(account.id, token);
-    const sync = this.performSync(account, token).finally(() => {
+    const sync = this.performSync(account, token).then(
+      // The sync's login measured CAPABILITY; a polled server with IDLE gets a watcher.
+      () => this.matchReceiveMode(account).catch(() => undefined)
+    ).finally(() => {
       if (this.syncPromises.get(account.id) === sync) {
         this.syncPromises.delete(account.id);
       }
@@ -111,9 +160,10 @@ export class MailSyncWorker {
     // after the first import is announced here. Older mail a later poll
     // reaches for the first time (beyond a small first import) is history:
     // only mail that reached the server after the account was added counts.
+    const catchUp = this.announceNextSync.delete(account.id);
     const polled = account.lastSyncedAt !== undefined &&
       account.incomingProtocol === "imap" &&
-      !supportsImapIdle(account);
+      (catchUp || !supportsImapIdle(account));
     // Set once a changed UIDVALIDITY dropped the saved mail; the re-import
     // restores mail the user already had, so it announces nothing.
     let recovering = false;
@@ -178,6 +228,8 @@ export class MailSyncWorker {
 
       if (account.incomingProtocol === "imap" && isCurrent()) {
         this.startBackfill(account);
+        // Polled accounts learn about changes made elsewhere only here.
+        await this.reconcileMessages(account, result?.uidValidity);
       }
 
       if (!isCurrent()) return;
@@ -204,6 +256,8 @@ export class MailSyncWorker {
     await Promise.all(saving);
     for (const timer of this.pollingTimers.values()) clearInterval(timer);
     this.pollingTimers.clear();
+    for (const timer of this.reconcileTimers.values()) clearTimeout(timer);
+    this.reconcileTimers.clear();
 
     await Promise.all(
       [...this.stopHandlers.values()].map((stop) => stop().catch(() => undefined))
@@ -213,6 +267,8 @@ export class MailSyncWorker {
 
   async stopAccount(accountId: string): Promise<void> {
     this.pendingStarts.delete(accountId);
+    this.modeSwitches.delete(accountId);
+    this.announceNextSync.delete(accountId);
     this.syncPromises.delete(accountId);
     this.syncTokens.delete(accountId);
     const backfill = this.backfills.get(accountId);
@@ -225,6 +281,8 @@ export class MailSyncWorker {
       clearInterval(timer);
       this.pollingTimers.delete(accountId);
     }
+    clearTimeout(this.reconcileTimers.get(accountId));
+    this.reconcileTimers.delete(accountId);
 
     const stop = this.stopHandlers.get(accountId);
     if (stop) {
@@ -293,11 +351,17 @@ export class MailSyncWorker {
           account,
           this.options.mailbox,
           async (message) => this.handleIncoming(account, message),
-          scheduleReconnect
+          scheduleReconnect,
+          () => this.scheduleReconcile(account)
         );
         reconnectDelay = this.options.imapReconnectBaseDelayMs;
         if (account.incomingCapabilities) {
           await this.accounts.updateAccount(account).catch(() => undefined);
+        }
+        // A server that turned out to have no IDLE is polled instead.
+        if (!supportsImapIdle(account)) {
+          void this.matchReceiveMode(account).catch(() => undefined);
+          return;
         }
         // Mail that arrived while disconnected raised no IDLE event. A sync
         // already running may have taken its UID snapshot before the outage,
@@ -309,6 +373,11 @@ export class MailSyncWorker {
           })().catch(() => undefined);
         }
       } catch (error) {
+        // Measured as having no IDLE meanwhile: poll instead of reconnecting forever.
+        if (!supportsImapIdle(account)) {
+          void this.matchReceiveMode(account).catch(() => undefined);
+          return;
+        }
         scheduleReconnect(error instanceof Error ? error : new Error(String(error)));
       }
     };
@@ -325,6 +394,67 @@ export class MailSyncWorker {
     await connect();
   }
 
+  // IDLE reports changes one by one; a burst (e.g. "mark all read") becomes one reconcile.
+  private scheduleReconcile(account: MailAccount): void {
+    if (this.reconcileTimers.has(account.id)) return;
+    this.reconcileTimers.set(account.id, setTimeout(() => {
+      this.reconcileTimers.delete(account.id);
+      void this.reconcileMessages(account);
+    }, this.options.reconcileDelayMs ?? 2_000));
+  }
+
+  /**
+   * Applies read/star changes made in other apps to stored INBOX mail and
+   * drops mail that was moved or deleted there. Never fails the caller.
+   */
+  async reconcileMessages(account: MailAccount, uidValidity?: string): Promise<void> {
+    if (account.incomingProtocol !== "imap" || typeof this.imap.fetchFlagStates !== "function") return;
+    const mailbox = this.options.mailbox;
+    // A sync that sees a new UIDVALIDITY re-imports mail under reused UIDs;
+    // results fetched under the old numbering must then be thrown away.
+    const startUidValidity = account.uidValidity;
+    try {
+      const stored = (await this.accounts.listInbox(account.userId)).filter(
+        (message) => message.accountId === account.id && message.mailbox === mailbox
+      );
+      const uids = stored
+        .map((message) => Number(message.providerMessageId))
+        .filter((uid) => Number.isInteger(uid) && uid > 0);
+      if (uids.length === 0) return;
+      const states = await this.imap.fetchFlagStates(
+        account,
+        mailbox,
+        uids,
+        uidValidity ?? account.syncedUidValidity ?? account.uidValidity
+      );
+      // The account may have been deleted while the server answered.
+      const current = await this.accounts.getAccount(account.id);
+      if (!current) return;
+      if (account.uidValidity !== startUidValidity ||
+        current.uidValidity !== startUidValidity) return;
+      const changes: MessageChanges = { deleted: [], flags: [] };
+      for (const message of stored) {
+        const state = states.get(Number(message.providerMessageId));
+        if (!state) {
+          changes.deleted.push(message.providerMessageId);
+        } else if (
+          state.seen !== (message.seen ?? false) ||
+          state.flagged !== (message.flagged ?? false)
+        ) {
+          changes.flags.push([message.providerMessageId, state]);
+        }
+      }
+      if (changes.deleted.length > 0 || changes.flags.length > 0) {
+        await this.accounts.applyMessageChanges(account.id, changes);
+      }
+    } catch (error) {
+      console.warn("imap:reconcile-failed", {
+        accountId: account.id,
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+
   // Servers without IDLE get new mail by periodic sync instead of a watcher
   // that would fail and reconnect forever.
   private startImapPolling(account: MailAccount): void {
@@ -339,17 +469,113 @@ export class MailSyncWorker {
         return;
       }
       void this.syncAccount(account).catch(() => undefined);
-    }, this.options.pop3PollIntervalMs);
+    }, account.pollIntervalMinutes
+      ? account.pollIntervalMinutes * 60_000
+      : this.options.pop3PollIntervalMs);
     this.pollingTimers.set(account.id, timer);
+  }
+
+  /** Restarts a polling timer with the account's (new) interval. */
+  async updatePolling(account: MailAccount): Promise<void> {
+    const timer = this.pollingTimers.get(account.id);
+    if (!timer) return;
+    clearInterval(timer);
+    this.pollingTimers.delete(account.id);
+    this.startImapPolling(account);
+  }
+
+  // The registry only guesses IDLE support; once a login reported the real
+  // CAPABILITY, switch between watching and polling to match it.
+  private async matchReceiveMode(account: MailAccount): Promise<void> {
+    if (account.incomingProtocol !== "imap") return;
+    const watching = this.stopHandlers.has(account.id);
+    const polling = this.pollingTimers.has(account.id);
+    if (supportsImapIdle(account) && polling) {
+      clearInterval(this.pollingTimers.get(account.id));
+      this.pollingTimers.delete(account.id);
+      // A watcher may already run (e.g. started by a re-validation).
+      if (!watching) {
+        await this.startImapAccount(account);
+        // Mail between this sync's UID snapshot and the watcher's start
+        // raised no IDLE event: sync once more after the current one ends.
+        void (async () => {
+          await this.syncPromises.get(account.id)?.catch(() => undefined);
+          if (!this.stopHandlers.has(account.id)) return;
+          this.announceNextSync.add(account.id);
+          await this.syncAccount(account);
+        })().catch(() => undefined);
+      }
+    } else if (!supportsImapIdle(account) && watching) {
+      // stopAccount() during the logout below cancels the switch.
+      const token = {};
+      this.modeSwitches.set(account.id, token);
+      const stop = this.stopHandlers.get(account.id);
+      this.stopHandlers.delete(account.id);
+      await stop?.().catch(() => undefined);
+      if (this.modeSwitches.get(account.id) !== token) return;
+      this.modeSwitches.delete(account.id);
+      if (!this.pollingTimers.has(account.id)) this.startImapPolling(account);
+    }
   }
 
   private async handleIncoming(
     account: MailAccount,
-    message: IncomingMessageSummary,
+    arrived: IncomingMessageSummary,
     notify = true
   ): Promise<void> {
+    let message = arrived;
+    let outcome: RuleOutcome | undefined;
+    const rules = this.options.rules?.get();
+    // Only mail that reached the server after the account was added: the
+    // first import of older mail must not screen every past sender.
+    if (rules && (arrived.arrivedAt ?? arrived.receivedAt) >= account.createdAt) {
+      const address = senderAddress(arrived.from);
+      const inbox = await this.accounts.listInbox(account.userId);
+      const stored = inbox.find((item) => item.accountId === account.id &&
+        item.providerMessageId === arrived.providerMessageId);
+      // Refetched mail (e.g. a sync after IDLE) keeps what arrival decided;
+      // rules changed since apply to new mail only.
+      if (stored) {
+        message = { ...arrived, category: stored.category, screening: stored.screening };
+      } else {
+        const knownSender = this.options.rules!.isKnownSender(account.id, address) || inbox.some(
+          (item) => item.accountId === account.id &&
+            // Mail still waiting in screening is not history the user accepted.
+            !item.screening &&
+            senderAddress(item.from) === address
+        );
+        outcome = applyRules(rules, arrived, knownSender);
+        message = outcome.message;
+      }
+    }
     const isNew = await this.accounts.saveIncomingMessage(message);
-    if (!notify || !isNew || account.notificationsEnabled === false) return;
+    // Accepted senders stay known after their mail is archived or deleted.
+    if (isNew && outcome && !message.screening) {
+      await this.options.rules!.rememberSender(account.id, senderAddress(message.from));
+    }
+    // A reply ends a "remind me if nobody answers" follow-up, whatever
+    // screening or rules then do with it: the answer did arrive.
+    if (isNew) {
+      void Promise.resolve()
+        .then(() => this.options.onStored?.(message))
+        .catch(() => undefined);
+    }
+    const handled = isNew && outcome ? await this.runRuleActions(account, message, outcome) : false;
+    // Screened, blocked, muted-newsletter or rule-handled mail never alerts,
+    // whatever the notification center would allow.
+    if (outcome && (!outcome.notify || handled)) return;
+    if (!notify || !isNew) return;
+    // Level, VIPs, quiet hours and grouping are applied by the center.
+    if (this.options.notifications) {
+      void this.options.notifications.incoming(account, message).catch((error: unknown) => {
+        console.warn("push:notify-failed", {
+          accountId: account.id,
+          error: error instanceof Error ? error.message : String(error)
+        });
+      });
+      return;
+    }
+    if (account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
     // Push delivery must never block or tear down the IMAP watcher.
     void this.push.notifyNewMessage(targets, message).catch((error: unknown) => {
@@ -358,6 +584,42 @@ export class MailSyncWorker {
         error: error instanceof Error ? error.message : String(error)
       });
     });
+  }
+
+  // Rule actions run on the mail server; a failure leaves the message as is.
+  // Resolves to whether the message was marked read or moved away, so needs no alert.
+  private async runRuleActions(
+    account: MailAccount,
+    message: IncomingMessageSummary,
+    outcome: RuleOutcome
+  ): Promise<boolean> {
+    let markedRead = false;
+    let moved = false;
+    const warn = (error: unknown) => console.warn("rules:action-failed", {
+      accountId: account.id,
+      error: error instanceof Error ? error.message : String(error)
+    });
+    // Each action on its own: a refused flag must not stop the move.
+    // Mark read first: the moved copy keeps the flag.
+    if (outcome.markRead && typeof this.imap.setFlags === "function") {
+      try {
+        await this.imap.setFlags(account, message.mailbox, message.providerMessageId, { seen: true });
+        markedRead = true;
+        await this.accounts.updateMessageFlags(account.id, message.providerMessageId, { seen: true });
+      } catch (error) {
+        warn(error);
+      }
+    }
+    if (outcome.moveTo && this.options.moveMessage) {
+      try {
+        moved = await this.options.moveMessage(account, message, outcome.moveTo);
+        // The stored copy goes with the move; other-folder lists read this instead.
+        if (moved) await this.options.rules?.rememberMoved(account.id, message);
+      } catch (error) {
+        warn(error);
+      }
+    }
+    return markedRead || moved;
   }
 
   /** Resolves when the account's background backfill (if any) has ended. */
@@ -446,8 +708,17 @@ export class MailSyncWorker {
         if (!active()) return;
         // A sync that saw a new UIDVALIDITY meanwhile dropped this mail; saving would restore it.
         if (tracked && account.uidValidity !== expectedUidValidity) return;
+        // Reconcile or a move may have dropped mail since the snapshot; saving would restore it.
+        const stillStored = new Set(
+          (await this.accounts.listInbox(account.userId))
+            .filter((item) => item.accountId === account.id && item.mailbox === mailbox)
+            .map((item) => item.providerMessageId)
+        );
+        if (!active()) return;
         // Concurrent saves share one coalesced file write instead of one per message.
-        entry.saving = Promise.all(batch.map((message) => {
+        entry.saving = Promise.all(batch.filter(
+          (message) => stillStored.has(message.providerMessageId)
+        ).map((message) => {
           const found = fetched.get(message.providerMessageId);
           return this.accounts.saveIncomingMessage({
             ...message,
