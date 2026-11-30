@@ -34,6 +34,9 @@ interface HeldMessage {
   providerMessageId: string;
   /** Sender, so the rules in force when the quiet hours end decide. */
   from?: string;
+  /** What arrival decided, for sender decisions made while it waited. */
+  category?: IncomingMessageSummary["category"];
+  screening?: boolean;
 }
 
 interface SavedState {
@@ -101,6 +104,16 @@ export function decide(
   return isQuiet(settings.quietHours, now) ? "hold" : "deliver";
 }
 
+function heldFrom(message: IncomingMessageSummary): HeldMessage {
+  return {
+    accountId: message.accountId,
+    providerMessageId: message.providerMessageId,
+    from: message.from,
+    ...(message.category !== undefined ? { category: message.category } : {}),
+    ...(message.screening ? { screening: true } : {})
+  };
+}
+
 export interface NotificationCenterOptions {
   /** Saved settings and held mail; in memory only when missing. */
   filePath?: string;
@@ -109,6 +122,8 @@ export interface NotificationCenterOptions {
   /** How often held mail is checked against the quiet hours (default 60 s). */
   quietCheckMs?: number;
   now?: () => Date;
+  /** Sender decisions made while an alert waited; false drops it (blocked sender). */
+  stillAlerts?: (message: { accountId: string; from?: string; category?: IncomingMessageSummary["category"]; screening?: boolean }) => boolean;
 }
 
 /**
@@ -166,11 +181,7 @@ export class NotificationCenter {
     const decision = decide(account, message, this.settings, this.now());
     if (decision === "skip") return;
     if (decision === "hold") {
-      this.held.push({
-        accountId: account.id,
-        providerMessageId: message.providerMessageId,
-        from: message.from
-      });
+      this.held.push(heldFrom(message));
       try {
         await this.persist();
       } finally {
@@ -228,10 +239,11 @@ export class NotificationCenter {
     const deliver: IncomingMessageSummary[] = [];
     let held = false;
     for (const message of group.messages) {
+      if (!this.stillAlerts(message)) continue;
       const decision = decide(account, message, this.settings, now);
       if (decision === "deliver") deliver.push(message);
       if (decision === "hold") {
-        this.held.push({ accountId, providerMessageId: message.providerMessageId, from: message.from });
+        this.held.push(heldFrom(message));
         held = true;
       }
     }
@@ -320,6 +332,7 @@ export class NotificationCenter {
     this.armQuietTimer();
     const byAccount = new Map<string, HeldMessage[]>();
     for (const item of held) {
+      if (!this.stillAlerts(item)) continue;
       byAccount.set(item.accountId, [...(byAccount.get(item.accountId) ?? []), item]);
     }
     for (const [accountId, items] of byAccount) {
@@ -335,6 +348,10 @@ export class NotificationCenter {
       ).length;
       if (count > 0) await this.deliver(account, count, true);
     }
+  }
+
+  private stillAlerts(message: Parameters<NonNullable<NotificationCenterOptions["stillAlerts"]>>[0]): boolean {
+    return this.options.stillAlerts?.(message) ?? true;
   }
 
   private persist(): Promise<void> {

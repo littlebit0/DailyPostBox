@@ -61,6 +61,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           child: ThreadPage(
             accountId: state.pathParameters['accountId']!,
             threadId: state.pathParameters['threadId']!,
+            screening: state.uri.queryParameters['screening'] == 'true',
           ),
         ),
       ),

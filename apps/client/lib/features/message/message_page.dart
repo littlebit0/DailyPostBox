@@ -9,6 +9,7 @@ import '../../services/mail_api_client.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/folder_page.dart';
 import '../../widgets/app_shell.dart';
+import '../settings/mail_rules_section.dart';
 import '../settings/notification_settings_section.dart';
 import 'attachment_list.dart';
 import 'html_message_body.dart';
@@ -379,6 +380,12 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                             icon: Icon(vip ? Icons.person_remove_alt_1 : Icons.person_add_alt_1),
                           );
                         }),
+                    if (message.value case final item?)
+                      SenderDecisionMenu(
+                        sender: item.sender,
+                        onDecided: (container) =>
+                            container.invalidate(accountMessagesProvider(accountId)),
+                      ),
                     if (message.value case final item?) ...[
                       IconButton(
                         tooltip: strings.reply,

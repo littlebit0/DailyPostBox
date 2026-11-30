@@ -354,7 +354,8 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
   void _openMessage(MailSummary message, {bool threaded = false}) {
     final accountId = widget.account.id;
     context.go(
-      inboxMessageRoute(accountId, message, threaded: threaded),
+      inboxMessageRoute(accountId, message,
+          threaded: threaded, screening: _category == 'screening'),
       extra: const {'disableTransition': true},
     );
   }
@@ -514,6 +515,10 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     final strings = ref.watch(appStringsProvider);
     // _messageList refills this when rows are shown.
     _shownItems = const [];
+    final hasScreening =
+        (messages.valueOrNull ?? const <MailSummary>[]).any((m) => m.screening);
+    // The screening tab is gone once its last mail is decided: show all again.
+    if (!hasScreening && _category == 'screening') _category = null;
 
     return _withShortcuts(
       Column(
@@ -600,6 +605,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               ('person', strings.categoryPerson),
               ('notification', strings.categoryNotification),
               ('newsletter', strings.categoryNewsletter),
+              if (hasScreening) ('screening', strings.categoryScreening),
             ])
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
@@ -726,7 +732,8 @@ class _MissingAccount extends ConsumerWidget {
 /// Where tapping an inbox row goes. With conversation view on, a single stored
 /// message opens as a conversation too: it adds the user's own replies from
 /// Sent, which the stored count does not include.
-String inboxMessageRoute(String accountId, MailSummary message, {required bool threaded}) =>
+String inboxMessageRoute(String accountId, MailSummary message,
+        {required bool threaded, bool screening = false}) =>
     threaded && message.threadId != null
-        ? '/accounts/$accountId/threads/${Uri.encodeComponent(message.threadId!)}'
+        ? MailApiClient.threadPath(accountId, message.threadId!, screening: screening)
         : '/accounts/$accountId/messages/${Uri.encodeComponent(message.id)}';

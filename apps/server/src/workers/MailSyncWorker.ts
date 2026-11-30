@@ -7,6 +7,12 @@ import type {
 import type { Pop3Receiver } from "../mail/Pop3Receiver.js";
 import type { PushNotifier } from "../notifications/PushNotifier.js";
 import type { AccountRepository, MessageChanges } from "./AccountRepository.js";
+import {
+  applyRules,
+  senderAddress,
+  type MailRulesStore,
+  type RuleOutcome
+} from "../mail/MailRules.js";
 import type { NotificationCenter } from "../notifications/NotificationCenter.js";
 import { supportsImapIdle } from "../providers/resolveConnectionSettings.js";
 import {
@@ -21,6 +27,10 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  /** Screening, sender decisions and user rules for new mail. */
+  rules?: Pick<MailRulesStore, "get" | "rememberMoved" | "isKnownSender" | "rememberSender">;
+  /** Moves a stored message for a rule ("archive", "trash" or a folder path); false: not moved. */
+  moveMessage?: (account: MailAccount, message: IncomingMessageSummary, target: string) => Promise<boolean>;
   /** Called once per newly stored message (follow-up tracking). */
   onStored?: (message: IncomingMessageSummary) => Promise<void> | void;
   /** Notification rules; without it every new message alerts at once. */
@@ -510,16 +520,50 @@ export class MailSyncWorker {
 
   private async handleIncoming(
     account: MailAccount,
-    message: IncomingMessageSummary,
+    arrived: IncomingMessageSummary,
     notify = true
   ): Promise<void> {
+    let message = arrived;
+    let outcome: RuleOutcome | undefined;
+    const rules = this.options.rules?.get();
+    // Only mail that reached the server after the account was added: the
+    // first import of older mail must not screen every past sender.
+    if (rules && (arrived.arrivedAt ?? arrived.receivedAt) >= account.createdAt) {
+      const address = senderAddress(arrived.from);
+      const inbox = await this.accounts.listInbox(account.userId);
+      const stored = inbox.find((item) => item.accountId === account.id &&
+        item.providerMessageId === arrived.providerMessageId);
+      // Refetched mail (e.g. a sync after IDLE) keeps what arrival decided;
+      // rules changed since apply to new mail only.
+      if (stored) {
+        message = { ...arrived, category: stored.category, screening: stored.screening };
+      } else {
+        const knownSender = this.options.rules!.isKnownSender(account.id, address) || inbox.some(
+          (item) => item.accountId === account.id &&
+            // Mail still waiting in screening is not history the user accepted.
+            !item.screening &&
+            senderAddress(item.from) === address
+        );
+        outcome = applyRules(rules, arrived, knownSender);
+        message = outcome.message;
+      }
+    }
     const isNew = await this.accounts.saveIncomingMessage(message);
-    // A reply ends a "remind me if nobody answers" follow-up.
+    // Accepted senders stay known after their mail is archived or deleted.
+    if (isNew && outcome && !message.screening) {
+      await this.options.rules!.rememberSender(account.id, senderAddress(message.from));
+    }
+    // A reply ends a "remind me if nobody answers" follow-up, whatever
+    // screening or rules then do with it: the answer did arrive.
     if (isNew) {
       void Promise.resolve()
         .then(() => this.options.onStored?.(message))
         .catch(() => undefined);
     }
+    const handled = isNew && outcome ? await this.runRuleActions(account, message, outcome) : false;
+    // Screened, blocked, muted-newsletter or rule-handled mail never alerts,
+    // whatever the notification center would allow.
+    if (outcome && (!outcome.notify || handled)) return;
     if (!notify || !isNew) return;
     // Level, VIPs, quiet hours and grouping are applied by the center.
     if (this.options.notifications) {
@@ -540,6 +584,42 @@ export class MailSyncWorker {
         error: error instanceof Error ? error.message : String(error)
       });
     });
+  }
+
+  // Rule actions run on the mail server; a failure leaves the message as is.
+  // Resolves to whether the message was marked read or moved away, so needs no alert.
+  private async runRuleActions(
+    account: MailAccount,
+    message: IncomingMessageSummary,
+    outcome: RuleOutcome
+  ): Promise<boolean> {
+    let markedRead = false;
+    let moved = false;
+    const warn = (error: unknown) => console.warn("rules:action-failed", {
+      accountId: account.id,
+      error: error instanceof Error ? error.message : String(error)
+    });
+    // Each action on its own: a refused flag must not stop the move.
+    // Mark read first: the moved copy keeps the flag.
+    if (outcome.markRead && typeof this.imap.setFlags === "function") {
+      try {
+        await this.imap.setFlags(account, message.mailbox, message.providerMessageId, { seen: true });
+        markedRead = true;
+        await this.accounts.updateMessageFlags(account.id, message.providerMessageId, { seen: true });
+      } catch (error) {
+        warn(error);
+      }
+    }
+    if (outcome.moveTo && this.options.moveMessage) {
+      try {
+        moved = await this.options.moveMessage(account, message, outcome.moveTo);
+        // The stored copy goes with the move; other-folder lists read this instead.
+        if (moved) await this.options.rules?.rememberMoved(account.id, message);
+      } catch (error) {
+        warn(error);
+      }
+    }
+    return markedRead || moved;
   }
 
   /** Resolves when the account's background backfill (if any) has ended. */

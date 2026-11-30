@@ -35,11 +35,11 @@ final accountMessagesProvider =
 const _syncingStatuses = {'syncing', 'validating'};
 
 final threadMessagesProvider = FutureProvider.autoDispose
-    .family<List<MailSummary>, ({String accountId, String threadId})>(
-        (ref, key) {
+    .family<List<MailSummary>,
+        ({String accountId, String threadId, bool screening})>((ref, key) {
   return ref
       .watch(mailApiClientProvider)
-      .fetchThread(key.accountId, key.threadId);
+      .fetchThread(key.accountId, key.threadId, screening: key.screening);
 });
 
 const _threadViewKey = 'thread_view';

@@ -8,6 +8,7 @@ import '../../services/push_service.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 import '../../widgets/app_shell.dart';
+import 'mail_rules_section.dart';
 import '../message/templates.dart';
 import '../message/privacy_settings.dart';
 import 'notification_settings_section.dart';
@@ -100,6 +101,7 @@ class SettingsPage extends ConsumerWidget {
                     },
                   ),
                 ),
+                const MailRulesSection(),
                 ExpansionTile(
                   leading: const Icon(Icons.text_snippet_outlined),
                   title: Text(strings.templates),

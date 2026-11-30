@@ -96,6 +96,7 @@ Future<ProviderContainer> _open(
   String location, {
   bool markReadOnOpen = true,
   List<MessageRequest>? requests,
+  List<MailSummary> folderItems = const [_summary],
 }) async {
   await tester.binding.setSurfaceSize(const Size(1400, 900));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -107,7 +108,7 @@ Future<ProviderContainer> _open(
         accountMessagesProvider.overrideWith((ref, id) async => const []),
         mailboxesProvider.overrideWith((ref, id) async => _folders),
         folderMessagesProvider
-            .overrideWith((ref, key) async => const [_summary]),
+            .overrideWith((ref, key) async => folderItems),
         initialMarkReadOnOpenProvider.overrideWithValue(markReadOnOpen),
         messageProvider.overrideWith((ref, request) async {
           requests?.add(request);
@@ -216,6 +217,27 @@ void main() {
     final page = tester.widget<MessagePage>(find.byType(MessagePage));
     expect(page.mailbox, 'Work/2026');
     expect(requests.last.mailbox, 'Work/2026');
+  });
+
+  testWidgets('mail a rule moved before screening is labelled in the folder',
+      (tester) async {
+    await _open(
+      tester,
+      _MoveApi(),
+      folderLocation('account-1', 'Work/2026'),
+      folderItems: const [
+        MailSummary(
+          id: '9',
+          sender: 'new@example.com',
+          subject: 'Hello',
+          snippet: '',
+          receivedAtLabel: 'now',
+          unread: true,
+          screening: true,
+        ),
+      ],
+    );
+    expect(find.text('심사 대기'), findsOneWidget);
   });
 
   testWidgets('folder mail is read from the server again on every open',

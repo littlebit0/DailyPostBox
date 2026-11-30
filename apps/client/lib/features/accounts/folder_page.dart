@@ -116,6 +116,19 @@ class FolderPage extends ConsumerWidget {
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              // A rule moved it here before the sender was
+                              // decided: say so, as the inbox's screening tab does.
+                              if (message.screening) ...[
+                                Text(
+                                  strings.categoryScreening,
+                                  style: TextStyle(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .tertiary,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
                               if (message.flagged) ...[
                                 const Icon(Icons.star,
                                     size: 18, color: Colors.amber),

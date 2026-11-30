@@ -15,6 +15,7 @@ import { InMemoryAccountRepository } from "./workers/AccountRepository.js";
 import type { AccountRepository } from "./workers/AccountRepository.js";
 import { LocalFileAccountRepository } from "./workers/LocalFileAccountRepository.js";
 import { SnoozeStore } from "./workers/SnoozeStore.js";
+import { notifyWokenMessage } from "./workers/snoozeWake.js";
 import { MailSyncWorker } from "./workers/MailSyncWorker.js";
 import { createAiSummarizer } from "./ai/AiSummarizer.js";
 import { SendQueue } from "./mail/SendQueue.js";
@@ -22,6 +23,8 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
+import { MailRulesStore, stillAlerts } from "./mail/MailRules.js";
+import { applyRoleOverrides, targetMailbox } from "./mail/mailboxes.js";
 import { answeredInInbox, FollowUpStore } from "./workers/FollowUpStore.js";
 import { ScheduledSendStore } from "./mail/ScheduledSendStore.js";
 import { CompositePushNotifier, EventStreamNotifier } from "./notifications/EventStreamNotifier.js";
@@ -51,6 +54,11 @@ const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
 const events = new EventStreamNotifier();
 const push = new CompositePushNotifier([createPushNotifier(), createFcmNotifier(), events]);
+const rules = new MailRulesStore(
+  localDataPath ? join(dirname(localDataPath), "mail-rules.json") : undefined
+);
+await rules.load();
+
 const notifications = new NotificationCenter(
   push,
   (userId) => accounts.listPushTargets(userId),
@@ -58,7 +66,9 @@ const notifications = new NotificationCenter(
   {
     filePath: localDataPath
       ? join(dirname(localDataPath), "notification-settings.json")
-      : undefined
+      : undefined,
+    // A sender blocked while its alert waited (grouping, quiet hours) stays silent.
+    stillAlerts: (message) => stillAlerts(rules.get(), message)
   }
 );
 await notifications.load();
@@ -86,6 +96,20 @@ const followUps = new FollowUpStore(
 await followUps.load();
 
 const worker = new MailSyncWorker(accounts, imap, pop3, push, {
+  rules,
+  // A rule's "move": archive/trash resolve through the folder roles, like the
+  // move route; the stored copy goes once the server moved it.
+  moveMessage: async (account, message, target) => {
+    const mailboxes = applyRoleOverrides(await imap.listMailboxes(account), account.mailboxRoles);
+    const destination = target === "archive" || target === "trash"
+      ? targetMailbox(mailboxes, target)
+      : mailboxes.find((item) => item.path === target);
+    // No such folder (e.g. no archive role): the caller alerts as for unmoved mail.
+    if (!destination || destination.path === message.mailbox) return false;
+    await imap.moveMessage(account, message.mailbox, message.providerMessageId, destination.path);
+    await accounts.deleteMessage(account.id, message.providerMessageId);
+    return true;
+  },
   mailbox: "INBOX",
   pop3PollIntervalMs: 60_000,
   imapReconnectBaseDelayMs: 1_000,
@@ -96,19 +120,7 @@ const worker = new MailSyncWorker(accounts, imap, pop3, push, {
 
 const snoozes = new SnoozeStore(
   localDataPath ? join(dirname(localDataPath), "snoozes.json") : undefined,
-  async (entry) => {
-    const message = (await accounts.listInbox("demo-user")).find(
-      (item) => item.accountId === entry.accountId &&
-        item.providerMessageId === entry.messageKey
-    );
-    // The message may have been removed since it was snoozed.
-    if (!message) return;
-    // Respects the per-account notification switch (#63); the user asked for
-    // this reminder, so VIP-only and quiet hours do not hold it back.
-    const account = await accounts.getAccount(entry.accountId);
-    if (!account || accountLevel(account) === "off") return;
-    await notifications.notifyOne("demo-user", message);
-  }
+  (entry) => notifyWokenMessage({ accounts, notifications, rules }, entry)
 );
 await snoozes.load();
 
@@ -133,6 +145,7 @@ await registerRoutes(app, {
   sendQueue,
   accounts,
   snoozes,
+  rules,
   followUps,
   scheduled,
   events,

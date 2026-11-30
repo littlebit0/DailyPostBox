@@ -27,6 +27,7 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
+import { effectiveMessage, type MailRulesStore } from "../mail/MailRules.js";
 import { answeredInInbox, maxFollowUpDays, type FollowUpStore } from "../workers/FollowUpStore.js";
 import {
   maxScheduleAheadMs,
@@ -184,6 +185,8 @@ export async function registerRoutes(
     sendQueue?: SendQueue;
     accounts: AccountRepository;
     snoozes: SnoozeStore;
+    /** Screening, sender decisions and rules; missing in older tests. */
+    rules?: MailRulesStore;
     /** Reply-later marks and no-reply follow-ups; missing in older tests. */
     followUps?: FollowUpStore;
     /** Mail to send at a chosen time; missing in tests that do not schedule. */
@@ -266,12 +269,33 @@ export async function registerRoutes(
     return updated;
   }
   // Hides pending snoozes and floats woken messages to the top.
-  const visibleMessages = (messages: IncomingMessageSummary[]) => messages
+  // Blocked senders are hidden; later sender decisions override what was
+  // decided when the mail arrived (category, screening).
+  const applyDecisions = (messages: IncomingMessageSummary[]) => {
+    const settings = deps.rules?.get();
+    if (!settings) return messages;
+    return messages.flatMap((message) => {
+      const shown = effectiveMessage(settings, message);
+      return shown ? [shown] : [];
+    });
+  };
+  const visibleMessages = (messages: IncomingMessageSummary[]) => applyDecisions(messages)
     .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
     .sort((a, b) =>
       deps.snoozes.sortTime(b.accountId, b.providerMessageId, b.receivedAt) -
       deps.snoozes.sortTime(a.accountId, a.providerMessageId, a.receivedAt)
     );
+  // IMAP results lack what arrival decided (screening, rule category): the
+  // stored copy has it, or for mail a rule moved away, the record by Message-ID.
+  async function withArrivalState(account: MailAccount, messages: IncomingMessageSummary[]) {
+    const stored = await deps.accounts.listInbox(demoUserId);
+    return messages.map((message) => {
+      const copy = stored.find((item) => item.accountId === account.id &&
+        item.mailbox === message.mailbox && item.providerMessageId === message.providerMessageId) ??
+        deps.rules?.movedState(account.id, message.messageId);
+      return copy ? { ...message, category: copy.category, screening: copy.screening } : message;
+    });
+  }
   // Stored INBOX mail first; other mailboxes and search results are read live
   // from IMAP behind the search gate and never imported.
   const findMessage = (
@@ -392,6 +416,7 @@ export async function registerRoutes(
       : "skipped";
     await deps.accounts.deleteAccount(params.id);
     await deps.snoozes.removeAccount(params.id);
+    await deps.rules?.removeAccount(params.id);
     await deps.followUps?.removeAccount(params.id);
     await deps.scheduled?.removeAccount(params.id);
     await deps.notifications?.forgetAccount(params.id);
@@ -587,10 +612,13 @@ export async function registerRoutes(
       return reply.code(404).send({ error: "Account not found" });
     }
 
+    // The screening tab opens the whole conversation; other lists leave screening mail out.
+    const { screening } = z.object({ screening: z.literal("true").optional() }).parse(request.query);
     const messages = await deps.accounts.listInbox(demoUserId);
     const inThread = withThreadInfo(
       visibleMessages(messages.filter((message) => message.accountId === params.id))
-    ).filter((message) => message.threadId === params.threadId);
+    ).filter((message) => message.threadId === params.threadId &&
+      (screening !== undefined || !message.screening));
     const sent = inThread.length > 0
       ? await sentReplies(request, account, inThread, params.threadId)
       : [];
@@ -712,8 +740,8 @@ export async function registerRoutes(
     if (!(await deps.listMailboxes(account)).some((item) => item.path === mailbox)) {
       return reply.code(404).send({ error: "Mailbox not found" });
     }
-    const messages = await deps.listMailboxMessages(account, mailbox);
-    return messages.map((message) => ({
+    const messages = await withArrivalState(account, await deps.listMailboxMessages(account, mailbox));
+    return applyDecisions(messages).map((message) => ({
       ...message,
       id: message.providerMessageId,
       receivedAt: message.receivedAt.toISOString(),
@@ -756,6 +784,42 @@ export async function registerRoutes(
     return accountMailboxes(account);
   });
 
+  const ruleSchema = z.object({
+    id: z.string().max(64).default(""),
+    field: z.enum(["from", "subject"]),
+    contains: z.string().trim().min(1).max(200),
+    category: z.enum(["person", "notification", "newsletter"]).optional(),
+    markRead: z.boolean().optional(),
+    moveTo: z.string().min(1).max(1000).optional()
+  }).refine((rule) => rule.category || rule.markRead || rule.moveTo, {
+    message: "A rule needs at least one action."
+  });
+
+  app.get("/mail-rules", async (_request, reply) => {
+    if (!deps.rules) return reply.code(404).send({ error: "Not available" });
+    return deps.rules.get();
+  });
+
+  app.put("/mail-rules", async (request, reply) => {
+    if (!deps.rules) return reply.code(404).send({ error: "Not available" });
+    const body = z.object({
+      screening: z.boolean().optional(),
+      muteNewsletters: z.boolean().optional(),
+      rules: z.array(ruleSchema).max(100).optional()
+    }).parse(request.body);
+    return deps.rules.update(body);
+  });
+
+  // Allow, block or classify one sender; null forgets the decision.
+  app.put("/senders", async (request, reply) => {
+    if (!deps.rules) return reply.code(404).send({ error: "Not available" });
+    const body = z.object({
+      address: z.string().min(3).max(320),
+      decision: z.enum(["allow", "block", "person", "notification", "newsletter"]).nullable()
+    }).parse(request.body);
+    return deps.rules.decide(body.address, body.decision);
+  });
+
   app.get("/accounts/:id/search", async (request, reply) => {
     if (!canReadUnstoredMail(request)) {
       return reply.code(403).send({ error: "Search is only available locally." });
@@ -793,7 +857,7 @@ export async function registerRoutes(
       }
       throw error;
     }
-    return messages
+    return applyDecisions(await withArrivalState(account, messages))
       .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
       .map((message) => ({
       ...message,
@@ -945,7 +1009,8 @@ export async function registerRoutes(
       if (destination.path.toUpperCase() === inboxMailbox && newUid) {
         try {
           const summary = await deps.fetchMessageSummary(account, newUid, destination.path);
-          if (summary) await deps.accounts.saveIncomingMessage(summary);
+          // The move record keeps what arrival decided (category, screening).
+          if (summary) await deps.accounts.saveIncomingMessage((await withArrivalState(account, [summary]))[0]);
         } catch (error) {
           // The move itself succeeded; the next sync may still pick it up.
           request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "moved mail not stored");
@@ -954,6 +1019,8 @@ export async function registerRoutes(
     }
 
     if (found.stored) {
+      // Other-folder lists read the category and screening from this record.
+      if (destination) await deps.rules?.rememberMoved(account.id, message);
       await deps.accounts.deleteMessage(account.id, message.providerMessageId);
       await deps.snoozes.cancel(account.id, message.providerMessageId);
     }
@@ -1113,7 +1180,10 @@ export async function registerRoutes(
         : null;
       return { mark, message: matches(fetched) };
     }));
-    return found.flatMap(({ mark, message }) => {
+    const settings = deps.rules?.get();
+    return found.flatMap(({ mark, message: item }) => {
+      // Blocked senders stay hidden here as in every other list.
+      const message = item && settings ? effectiveMessage(settings, item) : item;
       // Moved or deleted since: nothing left to answer here.
       return message
         ? [{

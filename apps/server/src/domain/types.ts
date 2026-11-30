@@ -110,6 +110,8 @@ export interface IncomingMessageSummary {
   // undefined: not checked yet (synced before this field existed); null: no header.
   unsubscribe?: ListUnsubscribe | null;
   category?: "person" | "notification" | "newsletter";
+  /** From a new sender while screening was on; waits for allow/block/classify. */
+  screening?: boolean;
   messageId?: string;
   inReplyTo?: string;
   references?: string[];

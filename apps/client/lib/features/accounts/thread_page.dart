@@ -26,10 +26,12 @@ class ThreadPage extends ConsumerStatefulWidget {
     super.key,
     required this.accountId,
     required this.threadId,
+    this.screening = false,
   });
 
   final String accountId;
   final String threadId;
+  final bool screening;
 
   @override
   ConsumerState<ThreadPage> createState() => _ThreadPageState();
@@ -44,12 +46,19 @@ class _ThreadPageState extends ConsumerState<ThreadPage> {
     final accountId = widget.accountId;
     final strings = ref.watch(appStringsProvider);
     final messages = ref.watch(
-      threadMessagesProvider((accountId: accountId, threadId: widget.threadId)),
+      threadMessagesProvider((
+        accountId: accountId,
+        threadId: widget.threadId,
+        screening: widget.screening,
+      )),
     );
 
     return AppShell(
       selectedDestinationId: AppShell.accountDestinationId(accountId),
-      cachePaths: [MailApiClient.threadPath(accountId, widget.threadId)],
+      cachePaths: [
+        MailApiClient.threadPath(accountId, widget.threadId,
+            screening: widget.screening)
+      ],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -74,6 +83,7 @@ class _ThreadPageState extends ConsumerState<ThreadPage> {
                       accountId: accountId,
                       message: message,
                       threadId: widget.threadId,
+                      screening: widget.screening,
                       expanded: expanded.contains(key),
                       onToggle: () => setState(() {
                         if (!expanded.remove(key)) expanded.add(key);
@@ -100,9 +110,11 @@ class _ThreadMessage extends ConsumerStatefulWidget {
     required this.expanded,
     required this.onToggle,
     required this.threadId,
+    required this.screening,
   });
 
   final String threadId;
+  final bool screening;
   final String accountId;
   final MailSummary message;
   final bool expanded;
@@ -131,7 +143,11 @@ class _ThreadMessageState extends ConsumerState<_ThreadMessage> {
         .then((_) {
       container.invalidate(accountMessagesProvider(accountId));
       container.invalidate(
-        threadMessagesProvider((accountId: accountId, threadId: threadId)),
+        threadMessagesProvider((
+          accountId: accountId,
+          threadId: threadId,
+          screening: widget.screening,
+        )),
       );
     }).catchError((Object _) {
       // Stays unread; opening the full message tries again.
