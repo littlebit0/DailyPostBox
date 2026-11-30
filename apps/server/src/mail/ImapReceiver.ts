@@ -6,11 +6,13 @@ import type {
 } from "imapflow";
 import { simpleParser } from "mailparser";
 import { detectMessageSecurity } from "./messageSecurity.js";
+import { verifySignedMessage } from "./signatureVerification.js";
 import { parseAuthenticationFailures } from "./authenticationResults.js";
 import type { OAuthTokenManager } from "../auth/OAuthTokenManager.js";
 import type {
   AttachmentDownload,
   CalendarInvite,
+  SignatureCheck,
   IncomingMessageAttachment,
   IncomingMessageContent,
   IncomingMessageLink,
@@ -65,6 +67,7 @@ export interface ImapSyncResult {
 
 export class ImapReceiver implements MailReceiver {
   private static readonly maxBodyBytes = 2 * 1024 * 1024;
+  private static readonly maxSignedSourceBytes = 10 * 1024 * 1024;
 
   constructor(
     private readonly secrets: SecretResolver,
@@ -252,6 +255,14 @@ export class ImapReceiver implements MailReceiver {
       );
 
       const security = detectMessageSecurity(message.bodyStructure);
+      if (security.signed) {
+        security.signature = await this.checkSignature(
+          client,
+          providerMessageId,
+          message.envelope?.from?.[0]?.address ?? ""
+        );
+        security.verified = security.signature?.status === "verified";
+      }
       const attachments = extractAttachments(message.bodyStructure);
       const thread = toThreadHeaders(message);
       const bodyParts = selectBodyParts(message.bodyStructure);
@@ -658,6 +669,27 @@ export class ImapReceiver implements MailReceiver {
       stopped = true;
       await client.logout().catch(() => undefined);
     };
+  }
+
+  // Signature checks read the whole source; one that fails or is too big
+  // stays unchecked rather than hiding the message.
+  private async checkSignature(
+    client: ImapFlow,
+    uid: string,
+    from: string
+  ): Promise<SignatureCheck | undefined> {
+    try {
+      const download = await client.download(uid, undefined, {
+        uid: true,
+        maxBytes: ImapReceiver.maxSignedSourceBytes
+      });
+      if (!download?.content) return undefined;
+      const raw = await readBodyStream(download.content);
+      if (raw.length >= ImapReceiver.maxSignedSourceBytes) return undefined;
+      return (await verifySignedMessage(raw, from)) ?? undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   // A broken invite part must never hide the message body.

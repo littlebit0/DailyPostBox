@@ -358,9 +358,30 @@ class AppStrings {
       : 'The new password is checked before saving. Stored mail and settings are kept.';
   String get reconnectSucceeded =>
       _ko ? '다시 연결했습니다. 메일을 가져오는 중입니다.' : 'Reconnected. Fetching mail now.';
-  String get signedMailStatus => _ko
-      ? '서명된 메일 · 서명 검증은 아직 지원하지 않습니다'
-      : 'Signed message · signature verification is not supported yet';
+  String signatureStatus(String? status, String? signer, [String? keySource]) =>
+      switch (status) {
+        'verified' when keySource == 'autocrypt' => _ko
+            ? '서명 확인됨 · 메일에 함께 온 키로 확인해 내용이 바뀌지 않았다는 뜻이며, 키 주인은 확인하지 않았습니다'
+            : 'Signature verified with the key sent in the message: unchanged, but the key owner is not confirmed',
+        'verified' => _ko
+            ? '서명 확인됨${signer == null ? '' : ' · $signer'}'
+            : 'Signature verified${signer == null ? '' : ' · $signer'}',
+        'invalid' => _ko
+            ? '서명이 맞지 않습니다 · 보낸 뒤 내용이 바뀌었을 수 있습니다'
+            : 'Signature does not match · the message may have been changed',
+        'mismatch' => _ko
+            ? '서명한 사람이 보낸 사람과 다릅니다${signer == null ? '' : ' · $signer'}'
+            : 'Signed by someone other than the sender${signer == null ? '' : ' · $signer'}',
+        'untrusted' => _ko
+            ? '서명은 맞지만 신뢰할 수 있는 인증서가 아닙니다'
+            : 'Signature is valid, but the certificate is not trusted',
+        'unknown_signer' => _ko
+            ? '서명된 메일 · 확인할 공개 키가 메일에 없습니다'
+            : 'Signed message · no public key in the message to check it',
+        _ => _ko
+            ? '서명된 메일 · 이 서명 형식은 확인하지 못했습니다'
+            : 'Signed message · this signature could not be checked',
+      };
   String get encryptedMailStatus => _ko
       ? '암호화된 메일 · 복호화는 아직 지원하지 않습니다'
       : 'Encrypted message · decryption is not supported yet';
