@@ -1,16 +1,22 @@
 import 'dart:async';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
+import '../../services/offline_queue.dart';
 import '../../widgets/app_shell.dart';
 import 'failed_sends.dart';
+import 'message_page.dart' show messageProvider;
 import 'pending_sends.dart';
 import 'recipient_field.dart';
 import 'reply_draft.dart';
+import 'reply_later_page.dart' show followUpDayOptions;
+import 'templates.dart';
+import 'scheduled_page.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 
 final composeAccountsProvider = FutureProvider<List<MailAccountSummary>>((ref) {
@@ -56,11 +62,87 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   final _ccController = TextEditingController();
   final _subjectController = TextEditingController();
   final _bodyController = TextEditingController();
+  // Days until "nobody answered" reminds; null is off.
+  int? _followUpDays;
   String? _accountId;
   String _signature = '';
   bool _signatureInitialized = false;
   bool _sending = false;
   ForwardOf? _forwardOf;
+  final _files = <ComposeAttachment>[];
+  // Picked files still being read; sending now would leave them out.
+  bool _readingFiles = false;
+  List<String> _missingFiles = const [];
+
+  Future<void> _attachFiles() async {
+    final picked = await openFiles();
+    if (picked.isEmpty || !mounted) return;
+    setState(() => _readingFiles = true);
+    final added = <ComposeAttachment>[];
+    final tooLarge = <String>[];
+    final unreadable = <String>[];
+    try {
+      // Sizes first: a file that cannot be sent is never read into memory.
+      // A file that cannot even be measured (deleted, drive gone) is skipped.
+      final sizes = <int?>[];
+      for (final file in picked) {
+        try {
+          sizes.add(await file.length());
+        } catch (_) {
+          sizes.add(null);
+        }
+      }
+      final accepted = acceptWithinLimit(
+        [for (final size in sizes) size ?? 0],
+        _attachedBytes,
+        maxMailAttachmentBytes,
+        slotsLeft: maxMailAttachments - _files.length,
+      );
+      for (var i = 0; i < picked.length; i++) {
+        final file = picked[i];
+        if (sizes[i] == null) {
+          unreadable.add(file.name);
+          continue;
+        }
+        if (!accepted[i]) {
+          tooLarge.add(file.name);
+          continue;
+        }
+        try {
+          added.add(ComposeAttachment(
+            filename: file.name,
+            contentType: file.mimeType ?? contentTypeForFilename(file.name),
+            bytes: await file.readAsBytes(),
+          ));
+        } catch (_) {
+          unreadable.add(file.name);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _readingFiles = false);
+    }
+    if (!mounted) return;
+    setState(() => _files.addAll(added));
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    if (tooLarge.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(strings.filesNotAttached(
+          tooLarge,
+          formatAttachmentSize(maxMailAttachmentBytes),
+          maxMailAttachments,
+        )),
+      ));
+    }
+    if (unreadable.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.filesUnreadable(unreadable))));
+    }
+  }
+
+  int get _attachedBytes =>
+      _files.fold(0, (sum, file) => sum + file.size) +
+      (_forwardOf?.attachments ?? const <MessageAttachment>[])
+          .fold(0, (sum, item) => sum + item.size);
 
   @override
   void initState() {
@@ -69,6 +151,10 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     final draft = widget.initialDraft;
     final reply = widget.reply;
     _forwardOf = draft?.forwardOf ?? reply?.forwardOf;
+    // Only a value the picker offers (the API also takes others).
+    _followUpDays = followUpDayOptions.contains(draft?.followUpDays) ? draft?.followUpDays : null;
+    _files.addAll(draft?.attachments ?? const []);
+    _missingFiles = draft?.missingAttachments ?? const [];
     if (draft != null) {
       _toController.text = draft.to;
       commitRecipientText(_toAddresses, _toController);
@@ -112,9 +198,35 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           ),
           title: Text(strings.compose),
           actions: [
+            PopupMenuButton<Object>(
+              tooltip: strings.templates,
+              icon: const Icon(Icons.text_snippet_outlined),
+              onSelected: (choice) => choice is MailTemplate
+                  ? _insertTemplate(choice)
+                  : _saveAsTemplate(),
+              itemBuilder: (context) => [
+                for (final template in ref.read(templatesProvider))
+                  PopupMenuItem<Object>(value: template, child: Text(template.name)),
+                if (ref.read(templatesProvider).isNotEmpty) const PopupMenuDivider(),
+                PopupMenuItem<Object>(
+                  value: 'save',
+                  child: Text(strings.saveAsTemplate),
+                ),
+              ],
+            ),
+            IconButton(
+              tooltip: strings.attachFiles,
+              onPressed: _sending || _readingFiles ? null : _attachFiles,
+              icon: const Icon(Icons.attach_file),
+            ),
+            IconButton(
+              tooltip: strings.sendLater,
+              onPressed: _sending || _readingFiles ? null : _scheduleSend,
+              icon: const Icon(Icons.schedule_send_outlined),
+            ),
             IconButton(
               tooltip: strings.send,
-              onPressed: _sending ? null : _send,
+              onPressed: _sending || _readingFiles ? null : _send,
               icon: _sending
                   ? const SizedBox.square(
                       dimension: 20,
@@ -146,12 +258,19 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                 children: [
                   DropdownButtonFormField<String>(
                     initialValue: _accountId,
+                    // Long addresses (or large text) shorten instead of
+                    // pushing the field off a phone screen.
+                    isExpanded: true,
                     decoration: InputDecoration(labelText: strings.from),
                     items: [
                       for (final account in items)
                         DropdownMenuItem(
                           value: account.id,
-                          child: Text(account.emailAddress),
+                          child: Text(
+                            account.emailAddress,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                     ],
                     // Forwarded parts are read from the original account's mailbox.
@@ -182,6 +301,22 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                     controller: _subjectController,
                     decoration: InputDecoration(labelText: strings.subject),
                   ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.alarm),
+                    title: Text(strings.followUpSetting),
+                    trailing: DropdownButton<int?>(
+                      value: _followUpDays,
+                      items: [
+                        for (final days in followUpDayOptions)
+                          DropdownMenuItem(
+                            value: days,
+                            child: Text(strings.followUpDays(days)),
+                          ),
+                      ],
+                      onChanged: (days) => setState(() => _followUpDays = days),
+                    ),
+                  ),
                   if (_forwardOf case final forward?
                       when !forward.isEmpty) ...[
                     const SizedBox(height: 12),
@@ -209,6 +344,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                                     if (a.part != attachment.part) a,
                                 ],
                                 includeOriginal: forward.includeOriginal,
+                                mailbox: forward.mailbox,
                               );
                             }),
                           ),
@@ -222,6 +358,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                               _forwardOf = ForwardOf(
                                 messageId: forward.messageId,
                                 attachments: forward.attachments,
+                                mailbox: forward.mailbox,
                               );
                             }),
                           ),
@@ -236,6 +373,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                         ),
                       ),
                   ],
+                  ..._attachmentSection(context, strings, items),
                   const SizedBox(height: 12),
                   TextField(
                     controller: _bodyController,
@@ -265,8 +403,83 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     );
   }
 
-  String _signatureOf(List<MailAccountSummary> items, String? accountId) =>
-      items.where((a) => a.id == accountId).firstOrNull?.signature ?? '';
+  // A recovered failed reply/forward has no `reply`, but its draft keeps the
+  // thread or forward fields.
+  bool get _isReplyOrForward =>
+      widget.reply != null ||
+      widget.initialDraft?.inReplyTo != null ||
+      widget.initialDraft?.forwardOf != null;
+
+  // Replies and forwards follow the account's "replies" choice.
+  String _signatureOf(List<MailAccountSummary> items, String? accountId) {
+    final account = items.where((a) => a.id == accountId).firstOrNull;
+    if (account == null) return '';
+    final wanted = _isReplyOrForward
+        ? account.signatureForReplies
+        : account.signatureForNew;
+    return wanted ? account.signature : '';
+  }
+
+  void _insertTemplate(MailTemplate template) {
+    final applied = applyTemplate(
+      template,
+      subject: _subjectController.text,
+      body: _bodyController.text,
+    );
+    setState(() {
+      _subjectController.text = applied.subject;
+      _bodyController.value = TextEditingValue(
+        text: applied.body,
+        // Cursor right after the inserted text, before signature and quote.
+        selection: TextSelection.collapsed(offset: template.body.length),
+      );
+    });
+  }
+
+  /// Saves what the user wrote (without the signature or a reply quote).
+  Future<void> _saveAsTemplate() async {
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    final body = templateTextOf(
+      _bodyController.text,
+      quote: widget.initialDraft == null ? widget.reply?.body ?? '' : '',
+      signature: _signature,
+      // Only a recovered reply/forward carries a quote to cut; a new mail's
+      // own "> " lines stay.
+      recovered: widget.initialDraft != null && _isReplyOrForward,
+    );
+    final name = TextEditingController(text: _subjectController.text.trim());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(strings.saveAsTemplate),
+        content: TextField(
+          controller: name,
+          autofocus: true,
+          decoration: InputDecoration(labelText: strings.templateName),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(strings.save),
+          ),
+        ],
+      ),
+    );
+    final label = name.text.trim();
+    name.dispose();
+    if (confirmed != true || label.isEmpty) return;
+    await ref.read(templatesProvider.notifier).save(MailTemplate(
+          name: label,
+          subject: _subjectController.text,
+          body: body,
+        ));
+    messenger.showSnackBar(SnackBar(content: Text(strings.templateSaved(label))));
+  }
 
   void _useSignatureOf(List<MailAccountSummary> items, String? accountId) {
     final next = _signatureOf(items, accountId);
@@ -295,9 +508,76 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     _signature = next;
   }
 
-  Future<void> _send() async {
+  /// Picks a time and hands the mail to the server, which sends it then
+  /// even if this app is closed.
+  Future<void> _scheduleSend() async {
     final accountId = _accountId;
     if (accountId == null || _sending) return;
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    // Scheduled mail carries no uploaded files yet: keep the draft instead of
+    // sending it later without them.
+    if (_files.isNotEmpty || _readingFiles) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.scheduleWithoutFiles)));
+      return;
+    }
+    if (commitRecipientText(_toAddresses, _toController)) setState(() {});
+    final to = List<String>.unmodifiable(_toAddresses);
+    if (to.isEmpty || hasInvalidRecipient(to)) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(to.isEmpty ? strings.recipientRequired : strings.invalidRecipient),
+      ));
+      return;
+    }
+    final sendAt = await pickSendTime(context);
+    if (sendAt == null || !mounted) return;
+    setState(() => _sending = true);
+    try {
+      await ref.read(mailApiClientProvider).scheduleMail(
+            accountId: accountId,
+            to: to,
+            cc: _addresses(_ccController.text),
+            subject: _subjectController.text,
+            body: _bodyController.text,
+            sendAt: sendAt,
+            followUpDays: _followUpDays,
+            inReplyTo: widget.initialDraft?.inReplyTo ?? widget.reply?.inReplyTo,
+            references: widget.initialDraft?.references ??
+                widget.reply?.references ??
+                const <String>[],
+            forwardOf: switch (_forwardOf) {
+              final f? when f.includeOriginal =>
+                ForwardOf(
+                  messageId: f.messageId,
+                  attachments: const [],
+                  includeOriginal: true,
+                  mailbox: f.mailbox,
+                ),
+              final f => f,
+            },
+          );
+    } catch (error) {
+      // The draft stays on screen so the user can pick another time.
+      if (mounted) setState(() => _sending = false);
+      messenger.showSnackBar(SnackBar(
+        content: Text(strings.sendFailed(friendlyError(error, strings))),
+      ));
+      return;
+    }
+    messenger.showSnackBar(SnackBar(
+      content: Text(strings.scheduledFor(formatSendTime(sendAt, strings))),
+    ));
+    if (!mounted) return;
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go('/accounts/$accountId/mail');
+    }
+  }
+
+  Future<void> _send() async {
+    final accountId = _accountId;
+    if (accountId == null || _sending || _readingFiles) return;
     final strings = ref.read(appStringsProvider);
     final messenger = ScaffoldMessenger.of(context);
     void report(String message) =>
@@ -310,6 +590,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       return;
     }
 
+    if (_attachedBytes > maxMailAttachmentBytes) {
+      report(strings.attachmentsTooLarge(formatAttachmentSize(maxMailAttachmentBytes)));
+      return;
+    }
+
+    final files = List<ComposeAttachment>.unmodifiable(_files);
     final client = ref.read(mailApiClientProvider);
     final delay = ref.read(undoSendDelayProvider);
     final router = GoRouter.of(context);
@@ -321,25 +607,74 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         widget.initialDraft?.references ?? widget.reply?.references ?? const <String>[];
 
     setState(() => _sending = true);
+    final idempotencyKey =
+        '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}';
+    // Captured once: what is sent and what goes to the outbox under the same
+    // key must be the same mail, even if the fields change while waiting.
+    final sentDraft = ComposeDraft(
+      accountId: accountId,
+      to: to.join(', '),
+      cc: _ccController.text,
+      subject: _subjectController.text,
+      body: _bodyController.text,
+      inReplyTo: inReplyTo,
+      references: references,
+      followUpDays: _followUpDays,
+    );
     final SendReceipt receipt;
     try {
       receipt = await client.sendMail(
+        idempotencyKey: idempotencyKey,
         accountId: accountId,
         to: to,
-        cc: _addresses(_ccController.text),
-        subject: _subjectController.text,
-        body: _bodyController.text,
+        cc: _addresses(sentDraft.cc),
+        subject: sentDraft.subject,
+        body: sentDraft.body,
         delaySeconds: delay,
+        followUpDays: sentDraft.followUpDays,
         inReplyTo: inReplyTo,
         references: references,
         // Parts already travel inside original.eml; listing them too would duplicate them.
         forwardOf: switch (_forwardOf) {
           final f? when f.includeOriginal =>
-            ForwardOf(messageId: f.messageId, attachments: const [], includeOriginal: true),
+            ForwardOf(
+              messageId: f.messageId,
+              attachments: const [],
+              includeOriginal: true,
+              mailbox: f.mailbox,
+            ),
           final f => f,
         },
+        attachments: files,
       );
     } catch (error) {
+      // Offline: keep it in the outbox and send it once the server is back
+      // (forwards need the server to fetch the original, and the outbox
+      // does not keep attached files, so those wait here).
+      if (isMailApiConnectionError(error) &&
+          (_forwardOf?.isEmpty ?? true) &&
+          files.isEmpty) {
+        try {
+          // Same key as the attempt above: if the server did accept it and
+          // only the response was lost, the retry returns that send.
+          await container
+              .read(offlineQueueProvider.notifier)
+              .queueMail(sentDraft, idempotencyKey: idempotencyKey);
+        } on OutboxSaveError {
+          // Not on disk: keep the composer so the mail is not lost.
+          if (mounted) setState(() => _sending = false);
+          report(strings.outboxSaveFailed);
+          return;
+        }
+        report(strings.outboxQueued);
+        if (!mounted) return;
+        if (context.canPop()) {
+          context.pop();
+        } else {
+          context.go('/accounts/$accountId/mail');
+        }
+        return;
+      }
       // The draft stays on screen so the user can fix it and retry.
       if (mounted) setState(() => _sending = false);
       report(strings.sendFailed(friendlyError(error, strings)));
@@ -371,7 +706,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     }
 
     // Detached from this page on purpose: the composer closes right after sending.
-    unawaited(_reportFailure(client, receipt, strings, messenger, router, failedSends));
+    unawaited(_reportFailure(
+        client, receipt, strings, messenger, router, failedSends, files,
+        onSent: inReplyTo == null
+            // A sent reply clears the original's "reply later" mark on the server.
+            ? null
+            : () => container.invalidate(messageProvider)));
 
     // Pushed pages (recovery compose) pop so the composer underneath keeps its input.
     if (!mounted) return;
@@ -380,6 +720,57 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     } else {
       context.go('/accounts/$accountId/mail');
     }
+  }
+
+  List<Widget> _attachmentSection(
+    BuildContext context,
+    AppStrings strings,
+    List<MailAccountSummary> accounts,
+  ) {
+    if (_files.isEmpty && _missingFiles.isEmpty) return const [];
+    final total = _attachedBytes;
+    final providerId = accounts
+        .where((account) => account.id == _accountId)
+        .firstOrNull
+        ?.providerId;
+    final limit = providerAttachmentLimits[providerId] ?? maxMailAttachmentBytes;
+    final error = Theme.of(context).colorScheme.error;
+    return [
+      const SizedBox(height: 12),
+      Text(
+        strings.attachedFilesSummary(_files.length, formatAttachmentSize(total)),
+        style: Theme.of(context).textTheme.labelLarge,
+      ),
+      const SizedBox(height: 4),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final file in _files)
+            InputChip(
+              avatar: const Icon(Icons.attach_file, size: 18),
+              label: Text('${file.filename} (${formatAttachmentSize(file.size)})'),
+              deleteButtonTooltipMessage: strings.removeAttachment(file.filename),
+              onDeleted: () => setState(() => _files.remove(file)),
+            ),
+        ],
+      ),
+      if (total > maxMailAttachmentBytes)
+        Text(
+          strings.attachmentsTooLarge(formatAttachmentSize(maxMailAttachmentBytes)),
+          style: TextStyle(color: error),
+        )
+      else if (total > limit)
+        Text(
+          strings.attachmentsOverProviderLimit(formatAttachmentSize(limit)),
+          style: TextStyle(color: error),
+        ),
+      if (_missingFiles.isNotEmpty)
+        Text(
+          strings.reattachFiles(_missingFiles),
+          style: TextStyle(color: error),
+        ),
+    ];
   }
 
   List<String> _addresses(String value) => value
@@ -397,10 +788,16 @@ Future<void> _reportFailure(
   ScaffoldMessengerState messenger,
   GoRouter router,
   FailedSendsNotifier failedSends,
-) async {
+  List<ComposeAttachment> files, {
+  void Function()? onSent,
+}) async {
   final outcome = await awaitSendOutcome(client, receipt);
-  final draft = outcome?.draft;
-  if (outcome == null || draft == null) return;
+  if (outcome == null) onSent?.call();
+  final serverDraft = outcome?.draft;
+  if (outcome == null || serverDraft == null) return;
+  // The server drops the bytes; the app still has them for the retry.
+  final draft =
+      files.isEmpty ? serverDraft : serverDraft.withAttachments(files);
   final item = FailedSend(id: receipt.id, draft: draft, error: outcome.error ?? '');
   // Also kept in the app-level list: a later send's clearSnackBars() must not lose it.
   failedSends.add(item);
@@ -439,4 +836,88 @@ Future<SendOutcome?> awaitSendOutcome(
     delay = delay * 2 > maxInterval ? maxInterval : delay * 2;
   }
   return null;
+}
+
+/// What a template keeps from a draft: the user's own text, without the
+/// managed signature block or a reply/forward quote. A recovered draft has
+/// lost the quote boundary, so everything from its signature (which sits
+/// above the quote) or from the first quoted/forwarded block is cut.
+String templateTextOf(
+  String body, {
+  required String quote,
+  required String signature,
+  required bool recovered,
+}) {
+  var text = body;
+  var cutQuoted = recovered;
+  if (quote.isNotEmpty) {
+    if (text.endsWith(quote)) {
+      text = text.substring(0, text.length - quote.length);
+    } else {
+      // The user edited the quote: cut from where it starts (its first line),
+      // or, if that is gone too, as for a recovered draft.
+      final head = quote.split('\n').firstWhere((line) => line.trim().isNotEmpty, orElse: () => '');
+      final at = head.isEmpty ? -1 : text.indexOf(head);
+      if (at >= 0) {
+        text = text.substring(0, at);
+      } else {
+        cutQuoted = true;
+      }
+    }
+  }
+  final block = (_signatureSeparator + signature).trimRight();
+  if (signature.isNotEmpty && text.trimRight().endsWith(block)) {
+    text = text.trimRight();
+    text = text.substring(0, text.length - block.length);
+  }
+  if (cutQuoted) {
+    final cuts = [
+      text.indexOf(_signatureSeparator),
+      text.indexOf(RegExp(r'^---------- ', multiLine: true)),
+      text.indexOf(RegExp(r'^> ', multiLine: true)),
+    ].where((index) => index >= 0);
+    if (cuts.isNotEmpty) text = text.substring(0, cuts.reduce((a, b) => a < b ? a : b));
+  }
+  return text.trimRight();
+}
+
+/// Content type from the file name when the picker gives none; the server
+/// and the recipient's app fall back to the name for anything else.
+String contentTypeForFilename(String filename) {
+  final dot = filename.lastIndexOf('.');
+  final ext = dot < 0 ? '' : filename.substring(dot + 1).toLowerCase();
+  return switch (ext) {
+    'pdf' => 'application/pdf',
+    'png' => 'image/png',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'gif' => 'image/gif',
+    'webp' => 'image/webp',
+    'txt' => 'text/plain',
+    'csv' => 'text/csv',
+    'zip' => 'application/zip',
+    _ => 'application/octet-stream',
+  };
+}
+
+/// Which of [sizes] fit, in order, while the running total stays within
+/// [limit] given [used] bytes already attached, and at most [slotsLeft] more
+/// files are taken.
+List<bool> acceptWithinLimit(
+  List<int> sizes,
+  int used,
+  int limit, {
+  int slotsLeft = maxMailAttachments,
+}) {
+  var total = used;
+  var slots = slotsLeft;
+  final accepted = <bool>[];
+  for (final size in sizes) {
+    final fits = slots > 0 && total + size <= limit;
+    if (fits) {
+      total += size;
+      slots -= 1;
+    }
+    accepted.add(fits);
+  }
+  return accepted;
 }
