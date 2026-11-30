@@ -342,3 +342,57 @@ test("editing the text drops a stale HTML body; a renumbered mailbox stops a for
   await assert.rejects(scheduled.onDue(scheduled.get(forward.id)!), /changed on the server/);
   await scheduled.stop();
 });
+
+test("mail moved later while waiting for a slot is sent at its new time", async () => {
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(undefined, clock);
+  const releases: Array<() => void> = [];
+  const sent: string[] = [];
+  store.onDue = (entry) => new Promise<void>((resolve) => {
+    sent.push(entry.draft.subject);
+    releases.push(resolve);
+  });
+  const ids = [];
+  for (let i = 0; i < 5; i += 1) ids.push((await store.add("a1", draft(`m${i}`), new Date(start + 60_000))).id);
+  await advance(60_000);
+  assert.equal(sent.length, 4);
+  // The fifth waits for a slot; the user moves it an hour later.
+  await store.update(ids[4], { sendAt: new Date(start + 60 * 60_000) });
+  while (releases.length > 0) {
+    releases.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.deepEqual(sent, ["m0", "m1", "m2", "m3"]);
+  assert.equal(store.get(ids[4])?.status, "scheduled");
+  await advance(60 * 60_000);
+  assert.deepEqual(sent, ["m0", "m1", "m2", "m3", "m4"]);
+  releases.shift()?.();
+  await store.stop();
+});
+
+test("a cancel whose save failed keeps the mail listed and scheduled", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "scheduled-"));
+  const filePath = join(dir, "data", "scheduled-sends.json");
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const store = new ScheduledSendStore(filePath, clock);
+  const sent: string[] = [];
+  store.onDue = async (entry) => {
+    sent.push(entry.draft.subject);
+  };
+  const entry = await store.add("a1", draft("keep"), new Date(start + 60_000));
+  const { rm } = await import("node:fs/promises");
+  await rm(join(dir, "data"), { recursive: true });
+  await writeFile(join(dir, "data"), "x");
+  await assert.rejects(store.cancel(entry.id));
+  // Still on disk, so it must still be shown (and can be cancelled again).
+  assert.equal(store.get(entry.id)?.status, "scheduled");
+  // Once the disk works again, it is still sent at its time.
+  await rm(join(dir, "data"));
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(join(dir, "data"));
+  await advance(60_000);
+  assert.deepEqual(sent, ["keep"]);
+  await store.stop();
+});

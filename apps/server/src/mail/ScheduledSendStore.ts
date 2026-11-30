@@ -151,7 +151,14 @@ export class ScheduledSendStore {
     if (!entry || entry.status === "sending") return false;
     this.disarm(id);
     this.entries.delete(id);
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      // The file still has it, so a restart would send it: keep it listed.
+      this.entries.set(id, entry);
+      if (entry.status === "scheduled") this.arm(entry);
+      throw error;
+    }
     return true;
   }
 
@@ -200,6 +207,12 @@ export class ScheduledSendStore {
     const entry = this.entries.get(id);
     if (!entry || entry.status !== "scheduled") {
       this.release();
+      return;
+    }
+    // Moved later while waiting for the slot: its new timer sends it.
+    if (Date.parse(entry.sendAt) > this.clock.now()) {
+      this.release();
+      if (!this.timers.has(id)) this.arm(entry);
       return;
     }
     entry.status = "sending";
