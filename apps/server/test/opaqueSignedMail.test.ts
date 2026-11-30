@@ -120,3 +120,13 @@ test("an oversized HTML body inside signed content does not fail the message", a
   assert.match(result.text, /안녕하세요/);
   assert.deepEqual(result.attachments.map((item) => item.part), ["0.1"]);
 });
+
+test("an oversized plain text body inside signed content is cut at the body limit", async () => {
+  const entity = Buffer.from(
+    "Content-Type: text/plain; charset=utf-8\r\n\r\n" + "가나다라\n".repeat(200_000)
+  );
+  const result = await parseSignedContent(entity);
+  assert.equal(result.truncated, true);
+  assert.ok(Buffer.byteLength(result.text) <= ImapReceiver.maxBodyBytes);
+  assert.ok(!result.text.includes("�"));
+});

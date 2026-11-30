@@ -1027,11 +1027,19 @@ export async function parseSignedContent(
     parsed = await simpleParser(content, { keepCidLinks: true, skipHtmlToText: true });
   }
   let html = typeof parsed.html === "string" && parsed.html ? parsed.html : undefined;
-  // Same cap as other mail: an oversized HTML body is left out and marked truncated.
-  const truncated = html !== undefined && Buffer.byteLength(html) > ImapReceiver.maxBodyBytes;
-  if (truncated) html = undefined;
+  // Same cap as other mail: an oversized HTML body is left out, and plain
+  // text is cut at the byte limit; either marks the body truncated.
+  const htmlTooBig = html !== undefined && Buffer.byteLength(html) > ImapReceiver.maxBodyBytes;
+  if (htmlTooBig) html = undefined;
+  let text = parsed.text ?? "";
+  const textTooBig = Buffer.byteLength(text) > ImapReceiver.maxBodyBytes;
+  if (textTooBig) {
+    // A cut inside a multi-byte character decodes to U+FFFD: drop it.
+    text = Buffer.from(text).subarray(0, ImapReceiver.maxBodyBytes).toString("utf8").replace(/\uFFFD+$/, "");
+  }
+  const truncated = htmlTooBig || textTooBig;
   return {
-    text: cleanMessageText(parsed.text ?? ""),
+    text: cleanMessageText(text),
     truncated,
     links: html ? extractMessageLinks(html) : [],
     html,
