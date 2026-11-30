@@ -964,6 +964,7 @@ class MessageDetail {
     this.unsubscribeMailto,
     this.html = '',
     this.remoteImageCount = 0,
+    this.trackerCount = 0,
     this.seen = false,
     this.flagged = false,
     this.attachments = const [],
@@ -1005,6 +1006,9 @@ class MessageDetail {
   final String body;
   final String html;
   final int remoteImageCount;
+
+  /// Tracking pixels the server removed from the HTML body.
+  final int trackerCount;
   final List<MessageLink> links;
   final List<String> authenticationFailures;
   final String receivedAtLabel;
@@ -1032,6 +1036,7 @@ class MessageDetail {
       body: json['body'] as String? ?? '',
       html: json['html'] as String? ?? '',
       remoteImageCount: json['remoteImageCount'] as int? ?? 0,
+      trackerCount: json['trackerCount'] as int? ?? 0,
       links: (json['bodyLinks'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(MessageLink.fromJson)
