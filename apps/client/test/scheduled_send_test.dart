@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -115,6 +117,33 @@ void main() {
     expect([at.year, at.month, at.day, at.hour, at.minute],
         [tomorrow.year, tomorrow.month, tomorrow.day, 9, 0]);
     expect(find.byType(ComposePage), findsNothing);
+  });
+
+  testWidgets('send later with attached files keeps the draft and says why',
+      (tester) async {
+    final (container, api) = await _app(tester);
+    container.read(appRouterProvider).push(
+          '/compose/recover',
+          extra: ComposeDraft(
+            accountId: 'account-1',
+            to: 'friend@example.com',
+            subject: 'Plan',
+            body: 'see file',
+            attachments: [
+              ComposeAttachment(
+                filename: 'a.txt',
+                contentType: 'text/plain',
+                bytes: Uint8List.fromList([1, 2, 3]),
+              ),
+            ],
+          ),
+        );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('나중에 보내기'));
+    await tester.pumpAndSettle();
+    expect(api.scheduled, isEmpty);
+    expect(find.textContaining('파일을 첨부한 메일은 아직 예약할 수 없습니다'), findsOneWidget);
+    expect(find.byType(ComposePage), findsOneWidget);
   });
 
   testWidgets('the scheduled list shows failures and cancels', (tester) async {

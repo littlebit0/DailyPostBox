@@ -197,7 +197,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
             ),
             IconButton(
               tooltip: strings.sendLater,
-              onPressed: _sending ? null : _scheduleSend,
+              onPressed: _sending || _readingFiles ? null : _scheduleSend,
               icon: const Icon(Icons.schedule_send_outlined),
             ),
             IconButton(
@@ -393,6 +393,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     if (accountId == null || _sending) return;
     final strings = ref.read(appStringsProvider);
     final messenger = ScaffoldMessenger.of(context);
+    // Scheduled mail carries no uploaded files yet: keep the draft instead of
+    // sending it later without them.
+    if (_files.isNotEmpty || _readingFiles) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.scheduleWithoutFiles)));
+      return;
+    }
     if (commitRecipientText(_toAddresses, _toController)) setState(() {});
     final to = List<String>.unmodifiable(_toAddresses);
     if (to.isEmpty || hasInvalidRecipient(to)) {

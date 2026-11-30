@@ -448,6 +448,9 @@ class AppStrings {
   String get scheduledChangeFailed =>
       _ko ? '예약을 바꾸지 못했습니다. 이미 보내는 중일 수 있습니다.' : 'Could not change it; it may be sending now.';
   String get sendLater => _ko ? '나중에 보내기' : 'Send later';
+  String get scheduleWithoutFiles => _ko
+      ? '파일을 첨부한 메일은 아직 예약할 수 없습니다. 첨부를 빼거나 지금 보내세요.'
+      : 'Mail with attached files cannot be scheduled yet. Remove the files or send now.';
   String scheduledFor(String time) => _ko ? '$time에 보내도록 예약했습니다' : 'Scheduled for $time';
   String sendsAt(String time) => _ko ? '$time에 보냄' : 'Sends $time';
   String scheduledFailed(String error) =>
