@@ -12,6 +12,7 @@ import 'features/message/privacy_settings.dart';
 import 'features/accounts/account_providers.dart';
 import 'features/message/templates.dart';
 import 'services/badge_service.dart';
+import 'services/offline_queue.dart';
 import 'services/push_service.dart';
 
 Future<void> main() async {
@@ -54,6 +55,7 @@ class DailyPostBoxApp extends ConsumerWidget {
     final language = ref.watch(languageControllerProvider);
     final strings = ref.watch(appStringsProvider);
     ref.watch(badgeSyncProvider);
+    ref.watch(offlineFlushProvider);
     ref.watch(pushWiringProvider);
 
     return MaterialApp.router(

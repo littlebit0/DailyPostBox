@@ -104,6 +104,7 @@ class _Api extends MailApiClient {
     bool? seen,
     bool? flagged,
     String? mailbox,
+    String? uidValidity,
   }) async {
     if (failUndo && seen == false) {
       failUndo = false;

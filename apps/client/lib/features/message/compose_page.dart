@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
+import '../../services/offline_queue.dart';
 import '../../widgets/app_shell.dart';
 import 'failed_sends.dart';
 import 'message_page.dart' show messageProvider;
@@ -599,16 +600,31 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         widget.initialDraft?.references ?? widget.reply?.references ?? const <String>[];
 
     setState(() => _sending = true);
+    final idempotencyKey =
+        '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}';
+    // Captured once: what is sent and what goes to the outbox under the same
+    // key must be the same mail, even if the fields change while waiting.
+    final sentDraft = ComposeDraft(
+      accountId: accountId,
+      to: to.join(', '),
+      cc: _ccController.text,
+      subject: _subjectController.text,
+      body: _bodyController.text,
+      inReplyTo: inReplyTo,
+      references: references,
+      followUpDays: _followUpDays,
+    );
     final SendReceipt receipt;
     try {
       receipt = await client.sendMail(
+        idempotencyKey: idempotencyKey,
         accountId: accountId,
         to: to,
-        cc: _addresses(_ccController.text),
-        subject: _subjectController.text,
-        body: _bodyController.text,
+        cc: _addresses(sentDraft.cc),
+        subject: sentDraft.subject,
+        body: sentDraft.body,
         delaySeconds: delay,
-        followUpDays: _followUpDays,
+        followUpDays: sentDraft.followUpDays,
         inReplyTo: inReplyTo,
         references: references,
         // Parts already travel inside original.eml; listing them too would duplicate them.
@@ -625,6 +641,33 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         attachments: files,
       );
     } catch (error) {
+      // Offline: keep it in the outbox and send it once the server is back
+      // (forwards need the server to fetch the original, and the outbox
+      // does not keep attached files, so those wait here).
+      if (isMailApiConnectionError(error) &&
+          (_forwardOf?.isEmpty ?? true) &&
+          files.isEmpty) {
+        try {
+          // Same key as the attempt above: if the server did accept it and
+          // only the response was lost, the retry returns that send.
+          await container
+              .read(offlineQueueProvider.notifier)
+              .queueMail(sentDraft, idempotencyKey: idempotencyKey);
+        } on OutboxSaveError {
+          // Not on disk: keep the composer so the mail is not lost.
+          if (mounted) setState(() => _sending = false);
+          report(strings.outboxSaveFailed);
+          return;
+        }
+        report(strings.outboxQueued);
+        if (!mounted) return;
+        if (context.canPop()) {
+          context.pop();
+        } else {
+          context.go('/accounts/$accountId/mail');
+        }
+        return;
+      }
       // The draft stays on screen so the user can fix it and retry.
       if (mounted) setState(() => _sending = false);
       report(strings.sendFailed(friendlyError(error, strings)));

@@ -43,6 +43,7 @@ class _SendApi extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
     int? followUpDays,
     List<ComposeAttachment> attachments = const [],
   }) async =>
@@ -372,6 +373,7 @@ class _UndoApi extends _SendApi {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
     int? followUpDays,
     List<ComposeAttachment> attachments = const [],
   }) async =>

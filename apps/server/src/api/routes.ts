@@ -83,6 +83,8 @@ const sendSchema = z.object({
     .default(defaultUndoDelaySeconds),
   inReplyTo: z.string().regex(/^<[^<>\s]+>$/).optional(),
   references: z.array(z.string().regex(/^<[^<>\s]+>$/)).optional(),
+  // Same key = same mail: a retry after a lost response must not send twice.
+  idempotencyKey: z.string().min(8).max(100).optional(),
   // Remind me after this many days if nobody answers.
   followUpDays: z.number().int().min(1).max(maxFollowUpDays).optional(),
   forwardOf: z.object({
@@ -898,6 +900,8 @@ export async function registerRoutes(
       id: message.providerMessageId,
       receivedAt: message.receivedAt.toISOString(),
       ...flagState(message),
+      // account.uidValidity belongs to INBOX; other folders are not tracked.
+      uidValidity: mailbox === undefined || mailbox === inboxMailbox ? account.uidValidity : undefined,
       replyLater: deps.followUps?.isMarked(
         message.accountId,
         message.providerMessageId,
@@ -924,9 +928,12 @@ export async function registerRoutes(
       accountId: z.string(),
       messageId: z.string()
     }).parse(request.params);
-    const change = z.object({
+    const { uidValidity, ...change } = z.object({
       seen: z.boolean().optional(),
-      flagged: z.boolean().optional()
+      flagged: z.boolean().optional(),
+      // INBOX UIDVALIDITY the client saw (offline replays): a renumbered
+      // inbox may have given this UID to another mail.
+      uidValidity: z.string().max(40).optional()
     }).refine((value) => value.seen !== undefined || value.flagged !== undefined, {
       message: "seen or flagged is required."
     }).parse(request.body);
@@ -936,6 +943,10 @@ export async function registerRoutes(
       return reply.code(404).send({ error: "Account not found" });
     }
     const { mailbox } = mailboxQuery.parse(request.query);
+    const inInbox = mailbox === undefined || mailbox === inboxMailbox;
+    if (inInbox && uidValidity !== undefined && uidValidity !== account.uidValidity) {
+      return reply.code(409).send({ error: "The mailbox changed; this message may be another one.", code: "uid_validity_changed" });
+    }
     const found = await findMessage(request, account, params.messageId, mailbox);
     if (!found) {
       return reply.code(404).send({ error: "Message not found" });
@@ -1338,7 +1349,7 @@ export async function registerRoutes(
   // 36 MiB: room for 25 MB of base64 attachments plus the text
   // (Fastify's default is 1 MiB).
   app.post("/mail/send", { bodyLimit: 36 * 1024 * 1024 }, async (request, reply) => {
-    const { delaySeconds, attachments: uploads, ...parsed } = sendSchema.parse(request.body);
+    const { delaySeconds, idempotencyKey, attachments: uploads, ...parsed } = sendSchema.parse(request.body);
     // followUpDays stays in the draft so a failed send's recovery keeps the reminder.
     const draft = parsed as OutgoingMessageDraft;
     const account = await deps.accounts.getAccount(draft.accountId);
@@ -1374,13 +1385,19 @@ export async function registerRoutes(
       prepare = forwardPreparer(account, checked.original, maxForwardedBytes - uploadedBytes);
     }
 
+    const earlier = idempotencyKey ? sendQueue.byKey(account.id, idempotencyKey) : undefined;
+    if (earlier) {
+      return reply
+        .code(202)
+        .send({ id: earlier.id, delaySeconds, sendAt: earlier.sendAt.toISOString(), now: new Date().toISOString() });
+    }
     let queued: { id: string; sendAt: Date };
     // Only the logger outlives this handler: capturing `request` would keep its
     // body (base64 attachments) alive as long as the queue keeps the entry.
     const log = request.log;
     try {
       queued = sendQueue.enqueue(account, draft, delaySeconds, (result) =>
-        afterSent(account, draft, result, log), prepare);
+        afterSent(account, draft, result, log), prepare, idempotencyKey);
     } catch (error) {
       if (error instanceof SendQueueFullError) {
         return reply.code(429).send({ error: "Too many pending sends" });

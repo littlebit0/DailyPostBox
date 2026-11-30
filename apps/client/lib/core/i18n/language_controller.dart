@@ -457,6 +457,27 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get outboxRemoveFailed => _ko
+      ? '보낼 편지함을 저장하지 못해 메일을 그대로 두었습니다.'
+      : 'Could not save the outbox, so the mail is still queued.';
+  String get outboxSaveFailed => _ko
+      ? '연결이 없고 보낼 편지함에도 저장하지 못했습니다. 작성 화면을 닫지 마세요.'
+      : 'Offline, and the mail could not be saved to the outbox. Keep this draft open.';
+  String get outboxQueued => _ko
+      ? '서버에 연결할 수 없어 보낼 편지함에 넣었습니다. 연결되면 보냅니다.'
+      : 'Offline: saved to the outbox. It sends when the server is back.';
+  String outboxCount(int count) => _ko ? '보낼 편지함 $count통' : '$count in outbox';
+  String get outboxTitle => _ko ? '보낼 편지함' : 'Outbox';
+  String get outboxWaiting => _ko ? '연결되면 보냅니다' : 'Sends when online';
+  String outboxRefused(String error) => _ko ? '서버가 거절함: $error' : 'Refused: $error';
+  String get outboxRetryNow => _ko ? '지금 다시 시도' : 'Try now';
+  String get outboxRewrite => _ko ? '다시 쓰기' : 'Rewrite';
+  String get outboxDelete => _ko ? '삭제' : 'Delete';
+  String get outboxSendingNow =>
+      _ko ? '지금 보내는 중이라 바꿀 수 없습니다' : 'It is being sent right now';
+  String get flagQueuedOffline => _ko
+      ? '오프라인이라 연결되면 메일 서버에 반영합니다'
+      : 'Offline: the change applies when the server is back';
   String get undo => _ko ? '실행 취소' : 'Undo';
   String get markedRead => _ko ? '읽음으로 표시했습니다' : 'Marked as read';
   String get markedUnread => _ko ? '읽지 않음으로 표시했습니다' : 'Marked as unread';

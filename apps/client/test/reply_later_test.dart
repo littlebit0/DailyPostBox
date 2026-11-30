@@ -93,6 +93,7 @@ class _Api extends MailApiClient {
     ForwardOf? forwardOf,
     int? followUpDays,
     List<ComposeAttachment> attachments = const [],
+    String? idempotencyKey,
   }) async {
     followUpDaysSent.add(followUpDays);
     return const SendReceipt('s1', Duration.zero);

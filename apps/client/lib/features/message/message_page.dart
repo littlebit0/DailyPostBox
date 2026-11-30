@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/i18n/language_controller.dart';
 import '../../services/browser_launcher.dart';
 import '../../services/mail_api_client.dart';
+import '../../services/offline_queue.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/folder_page.dart';
 import '../../widgets/app_shell.dart';
@@ -39,6 +42,12 @@ final messageProvider = FutureProvider.family<MessageDetail, MessageRequest>((
   ref,
   request,
 ) {
+  // Once a queued flag change reaches the server, the fetched state is old.
+  ref.listen(
+    offlineQueueProvider.select((queue) => pendingFlagsFor(
+        queue.flags, request.accountId, request.messageId)),
+    (previous, next) => ref.invalidateSelf(),
+  );
   return ref
       .watch(mailApiClientProvider)
       .fetchAccountMessage(
@@ -139,6 +148,16 @@ class _MessagePageState extends ConsumerState<MessagePage> {
 
   Future<void> _setFlags({bool? seen, bool? flagged}) async {
     final id = accountId;
+    // Saved with an offline change so a renumbered inbox does not get it.
+    final uidValidity = ref
+        .read(messageProvider((
+          messageId: messageId,
+          accountId: id,
+          remoteImages: _showRemoteImages,
+          mailbox: mailbox,
+        )))
+        .valueOrNull
+        ?.uidValidity;
     // The container outlives this widget, so invalidation still works after dispose.
     final container = ProviderScope.containerOf(context, listen: false);
     final seenVersion = seen != null ? ++_seenVersion : _seenVersion;
@@ -165,6 +184,18 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       await run;
       if (seen != null) _confirmedSeen = seen;
       if (flagged != null) _confirmedFlagged = flagged;
+      // This newer change won; an older offline one must not replay over it.
+      // Not awaited: the queue's file write must not delay the refresh below.
+      // The queue holds inbox changes only: a folder mail with the same UID
+      // is another message and must not drop them.
+      if (mailbox == null) {
+        unawaited(container.read(offlineQueueProvider.notifier).supersede(
+              id,
+              messageId,
+              seen: seen != null,
+              flagged: flagged != null,
+            ));
+      }
       container.invalidate(accountMessagesProvider(id));
       if (mailbox != null) container.invalidate(folderMessagesProvider);
       container.invalidate(
@@ -175,7 +206,28 @@ class _MessagePageState extends ConsumerState<MessagePage> {
           mailbox: mailbox,
         )),
       );
-    } catch (_) {
+    } catch (error) {
+      // Offline: the change waits in the queue and the screen keeps it.
+      // The queue has no folder, so only inbox mail waits (a folder UID
+      // replayed against the inbox would change another message).
+      if (isMailApiConnectionError(error) && mailbox == null) {
+        try {
+          await container.read(offlineQueueProvider.notifier).queueFlags(PendingFlagChange(
+                accountId: id,
+                messageId: messageId,
+                seen: seen,
+                flagged: flagged,
+                uidValidity: uidValidity,
+              ));
+          if (!mounted) return;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text(ref.read(appStringsProvider).flagQueuedOffline)),
+          );
+          return;
+        } on OutboxSaveError {
+          // Not on disk: undo it on screen like any other failure below.
+        }
+      }
       if (!mounted) return;
       setState(() {
         if (seen != null && seenVersion == _seenVersion) _seen = _confirmedSeen;
@@ -268,8 +320,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
         if (mounted) setState(() => _showRemoteImages = true);
       });
     }
-    final seen = _seen ?? detail?.seen ?? false;
-    final flagged = _flagged ?? detail?.flagged ?? false;
+    // A change still queued offline wins over the fetched (older) state.
+    final queuedFlags = ref.watch(offlineQueueProvider).flags;
+    final pending = mailbox == null
+        ? pendingFlagsFor(queuedFlags, widget.accountId, widget.messageId)
+        : pendingFlagsFor(const [], widget.accountId, widget.messageId);
+    final seen = _seen ?? pending.seen ?? detail?.seen ?? false;
+    final flagged = _flagged ?? pending.flagged ?? detail?.flagged ?? false;
     final strings = ref.watch(appStringsProvider);
     final summaryEnabled = ref.watch(aiSummaryEnabledProvider).value == true;
     final mailboxPath = _listLocation;
