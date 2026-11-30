@@ -34,6 +34,7 @@ export interface MailReceiver {
     account: MailAccount,
     mailbox: string,
     onMessage: (message: IncomingMessageSummary) => Promise<void>,
-    onDisconnect?: (error: Error) => void
+    onDisconnect?: (error: Error) => void,
+    onChange?: () => void
   ): Promise<() => Promise<void>>;
 }

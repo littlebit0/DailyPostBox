@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../features/accounts/account_mailbox_page.dart';
 import '../features/accounts/accounts_page.dart';
+import '../features/accounts/folder_page.dart';
 import '../features/accounts/thread_page.dart';
 import '../features/message/compose_page.dart';
 import '../features/message/message_page.dart';
@@ -36,6 +37,21 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         ),
       ),
       GoRoute(
+        path: '/accounts/:accountId/folder',
+        redirect: (context, state) =>
+            state.uri.queryParameters['mailbox'] == null
+                ? '/accounts/${state.pathParameters['accountId']}/mail'
+                : null,
+        pageBuilder: (context, state) => _verticalPage(
+          state: state,
+          disableTransition: true,
+          child: FolderPage(
+            accountId: state.pathParameters['accountId']!,
+            mailbox: state.uri.queryParameters['mailbox']!,
+          ),
+        ),
+      ),
+      GoRoute(
         path: '/accounts/:accountId/threads/:threadId',
         pageBuilder: (context, state) => _verticalPage(
           state: state,
@@ -54,6 +70,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           child: MessagePage(
             accountId: state.pathParameters['accountId']!,
             messageId: state.pathParameters['messageId']!,
+            mailbox: state.uri.queryParameters['mailbox'],
           ),
         ),
       ),

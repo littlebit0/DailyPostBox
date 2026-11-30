@@ -48,6 +48,34 @@ export interface AccountRepository {
     change: MessageFlagChange
   ): Promise<void>;
   deleteMessages(accountId: string): Promise<void>;
+  /** Drops one stored message, e.g. after it was moved or deleted on the server. */
+  deleteMessage(accountId: string, providerMessageId: string): Promise<void>;
+  /** Many flag updates and deletions in one write (e.g. "mark all read" elsewhere). */
+  applyMessageChanges(accountId: string, changes: MessageChanges): Promise<void>;
+}
+
+export interface MessageChanges {
+  deleted: string[];
+  flags: Array<[providerMessageId: string, change: MessageFlagChange]>;
+}
+
+export function applyChangesTo(
+  messages: Map<string, IncomingMessageSummary>,
+  accountId: string,
+  changes: MessageChanges
+): boolean {
+  let changed = false;
+  for (const id of changes.deleted) {
+    changed = messages.delete(`${accountId}:${id}`) || changed;
+  }
+  for (const [id, change] of changes.flags) {
+    const key = `${accountId}:${id}`;
+    const message = messages.get(key);
+    if (!message) continue;
+    messages.set(key, { ...message, ...change });
+    changed = true;
+  }
+  return changed;
 }
 
 export class InMemoryAccountRepository implements AccountRepository {
@@ -130,6 +158,14 @@ export class InMemoryAccountRepository implements AccountRepository {
     for (const [key, message] of this.messages) {
       if (message.accountId === accountId) this.messages.delete(key);
     }
+  }
+
+  async deleteMessage(accountId: string, providerMessageId: string): Promise<void> {
+    this.messages.delete(`${accountId}:${providerMessageId}`);
+  }
+
+  async applyMessageChanges(accountId: string, changes: MessageChanges): Promise<void> {
+    applyChangesTo(this.messages, accountId, changes);
   }
 
   async saveIncomingMessage(message: IncomingMessageSummary): Promise<boolean> {

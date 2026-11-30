@@ -19,6 +19,7 @@ Future<void> main() async {
   await pushService.initialize();
   final language = await loadSavedLanguage();
   final recentSearches = await loadRecentSearches();
+  final markReadOnOpen = await loadMarkReadOnOpen();
 
   runApp(
     ProviderScope(
@@ -26,6 +27,7 @@ Future<void> main() async {
         pushServiceProvider.overrideWithValue(pushService),
         initialLanguageProvider.overrideWithValue(language),
         initialRecentSearchesProvider.overrideWithValue(recentSearches),
+        initialMarkReadOnOpenProvider.overrideWithValue(markReadOnOpen),
       ],
       child: const DailyPostBoxApp(),
     ),
