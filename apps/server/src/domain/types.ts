@@ -48,6 +48,8 @@ export interface MailAccount {
   emailAddress: string;
   displayName?: string;
   signature?: string;
+  /** Where the signature goes; missing means both, as before the option. */
+  signatureUse?: { newMail: boolean; replies: boolean };
   authMode: AuthMode;
   incomingProtocol: MailProtocol;
   encryptedSecretRef: string;
@@ -62,8 +64,12 @@ export interface MailAccount {
   };
   lastSyncedAt?: Date;
   incomingCapabilities?: IncomingCapabilities;
+  /** Minutes between checks for servers without IDLE; missing: the server default. */
+  pollIntervalMinutes?: 1 | 5 | 15;
   // Missing means on, so accounts stored before this field keep notifying.
   notificationsEnabled?: boolean;
+  /** "vip": only senders on the VIP list. Missing: derived from notificationsEnabled. */
+  notificationLevel?: "all" | "vip" | "off";
   // Every message up to this UID was checked by a completed sync, in the
   // mailbox numbering named by syncedUidValidity (IMAP sends a bigint).
   syncedUid?: number;
@@ -206,6 +212,8 @@ export interface OutgoingMessageDraft {
     parts: string[];
     /** Attach the whole original as message/rfc822 (e.g. image-only HTML mail with no text body). */
     includeOriginal?: boolean;
+    /** UIDVALIDITY when a later send was scheduled; a changed one means the UID may name other mail. */
+    uidValidity?: string;
     /** Folder of the original; missing means INBOX. */
     mailbox?: string;
     /** Filled by the server from the original message, for the failed-send draft. */
