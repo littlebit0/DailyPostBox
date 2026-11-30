@@ -297,7 +297,14 @@ export class NotificationCenter {
     if (this.held.length === 0 || isQuiet(this.settings.quietHours, this.now())) return;
     const held = this.held;
     this.held = [];
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      // Keep the mail held (plus any that arrived meanwhile) so the timer retries
+      // and a later save does not overwrite the file with an empty list.
+      this.held = [...held, ...this.held];
+      throw error;
+    }
     this.armQuietTimer();
     const byAccount = new Map<string, HeldMessage[]>();
     for (const item of held) {

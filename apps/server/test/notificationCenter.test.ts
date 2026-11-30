@@ -287,3 +287,29 @@ test("held mail is counted by the rules in force when the quiet hours end", asyn
   assert.deepEqual(summaries.map((item) => item.count), [1]);
   center.stop();
 });
+
+test("held mail survives a failed save when the quiet hours end and is summarized once writes work", async () => {
+  const fs = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "notify-"));
+  const filePath = join(dir, "notification-settings.json");
+  let now = seoul(23, 30);
+  const { push, summaries } = recorder();
+  const center = new NotificationCenter(push, async () => [], async () => account(), {
+    filePath,
+    quietCheckMs: 5,
+    now: () => now
+  });
+  await center.load();
+  await center.updateSettings({ ...defaultNotificationSettings, quietHours: nightQuiet });
+  await center.incoming(account(), message("1"));
+  // Writes fail: the directory is read-only.
+  await fs.chmod(dir, 0o500);
+  now = seoul(7, 5);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(summaries.length, 0);
+  await fs.chmod(dir, 0o700);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  center.stop();
+  assert.deepEqual(summaries.map((item) => item.count), [1]);
+  assert.equal(JSON.parse(await readFile(filePath, "utf8")).held.length, 0);
+});
