@@ -108,7 +108,10 @@ async function app() {
     snoozes: new SnoozeStore(undefined, () => undefined),
     followUps,
     sender,
-    sendQueue: new SendQueue(sender as never)
+    sendQueue: new SendQueue(sender as never),
+    // Mail on the server that was never imported (a search result).
+    fetchMessageSummary: async (_account: MailAccount, id: string) =>
+      id === "77" ? incoming({ providerMessageId: "77", messageId: "<old@x>" }) : null
   } as never);
   return { server, followUps };
 }
@@ -127,6 +130,14 @@ test("reply later is marked, listed, and cleared by sending the reply", async ()
   assert.equal(sent.statusCode, 202);
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.deepEqual((await server.inject({ url: "/reply-later" })).json(), []);
+});
+
+test("mail opened from a search can be marked for reply later and is listed", async () => {
+  const { server } = await app();
+  assert.equal((await server.inject({ method: "POST", url: "/accounts/a1/messages/77/reply-later" })).statusCode, 204);
+  const listed = await server.inject({ url: "/reply-later" });
+  assert.deepEqual(listed.json().map((item: { id: string }) => item.id), ["77"]);
+  assert.equal((await server.inject({ method: "POST", url: "/accounts/a1/messages/78/reply-later" })).statusCode, 404);
 });
 
 test("sending with followUpDays records a follow-up that can be cancelled", async () => {

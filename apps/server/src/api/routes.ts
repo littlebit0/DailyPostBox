@@ -718,9 +718,17 @@ export async function registerRoutes(
   app.post("/accounts/:accountId/messages/:messageId/reply-later", async (request, reply) => {
     if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
     const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
-    const message = (await deps.accounts.listInbox(demoUserId)).find(
+    const account = await deps.accounts.getAccount(params.accountId);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    const stored = (await deps.accounts.listInbox(demoUserId)).find(
       (item) => item.accountId === params.accountId && item.providerMessageId === params.messageId
     );
+    // Same as the detail view: search results can point at mail never imported.
+    const message = stored ?? (account.incomingProtocol === "imap" && canReadUnstoredMail(request)
+      ? await deps.fetchMessageSummary(account, params.messageId)
+      : null);
     if (!message) return reply.code(404).send({ error: "Message not found" });
     await deps.followUps.mark(message);
     return reply.code(204).send();
@@ -733,16 +741,26 @@ export async function registerRoutes(
     return reply.code(204).send();
   });
 
-  app.get("/reply-later", async (_request, reply) => {
+  app.get("/reply-later", async (request, reply) => {
     if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
     const marks = deps.followUps.listMarks(await userAccountIds());
     const messages = await deps.accounts.listInbox(demoUserId);
-    return marks.flatMap((mark) => {
-      const message = messages.find(
-        (item) => item.accountId === mark.accountId && item.providerMessageId === mark.providerMessageId &&
+    const unstored = canReadUnstoredMail(request);
+    const found = await Promise.all(marks.map(async (mark) => {
+      const matches = (item: IncomingMessageSummary | null | undefined) =>
+        item && item.accountId === mark.accountId && item.providerMessageId === mark.providerMessageId &&
           // After a UIDVALIDITY reset the UID may name other mail.
-          (mark.messageId === undefined || item.messageId === mark.messageId)
-      );
+          (mark.messageId === undefined || item.messageId === mark.messageId) ? item : undefined;
+      const stored = messages.find((item) => matches(item));
+      if (stored || !unstored) return { mark, message: stored };
+      // Marked from a search result: read it from the server like the detail view.
+      const account = await deps.accounts.getAccount(mark.accountId);
+      const fetched = account?.incomingProtocol === "imap"
+        ? await deps.fetchMessageSummary(account, mark.providerMessageId).catch(() => null)
+        : null;
+      return { mark, message: matches(fetched) };
+    }));
+    return found.flatMap(({ mark, message }) => {
       // Moved or deleted since: nothing left to answer here.
       return message
         ? [{

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +27,8 @@ class _Api extends MailApiClient {
   _Api() : super(baseUrl: 'http://127.0.0.1:1');
 
   final marks = <bool>[];
+  // When set, each request waits for its gate before it finishes.
+  List<Completer<void>>? gates;
   final followUpDaysSent = <int?>[];
   final cancelled = <String>[];
   List<FollowUpItem> followUps = [
@@ -42,6 +46,9 @@ class _Api extends MailApiClient {
     required bool marked,
   }) async {
     marks.add(marked);
+    final gate = Completer<void>();
+    gates?.add(gate);
+    if (gates != null) await gate.future;
   }
 
   @override
@@ -132,6 +139,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.marks, [true]);
     expect(find.byTooltip('나중에 답장 해제'), findsOneWidget);
+  });
+
+  testWidgets('a second tap waits for the first request', (tester) async {
+    final (container, api) = await _app(tester);
+    api.gates = [];
+    container.read(appRouterProvider).go('/accounts/account-1/messages/9');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('나중에 답장'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('나중에 답장 해제'));
+    await tester.pump();
+    // The unmark is not sent while the mark is still on its way.
+    expect(api.marks, [true]);
+    api.gates![0].complete();
+    await tester.pump();
+    expect(api.marks, [true, false]);
+    api.gates![1].complete();
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('나중에 답장'), findsOneWidget);
   });
 
   testWidgets('the list shows reply-later mail and cancellable reminders',

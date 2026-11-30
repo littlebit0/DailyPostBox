@@ -139,24 +139,35 @@ class _MessagePageState extends ConsumerState<MessagePage> {
 
   // Local state until the server confirms; null means "as loaded".
   bool? _replyLater;
+  bool? _confirmedReplyLater;
+  int _replyLaterVersion = 0;
 
   Future<void> _toggleReplyLater(bool marked) async {
-    final previous = _replyLater;
+    final version = ++_replyLaterVersion;
     setState(() => _replyLater = marked);
     final messenger = ScaffoldMessenger.maybeOf(context);
     final strings = ref.read(appStringsProvider);
+    final container = ProviderScope.containerOf(context, listen: false);
     try {
-      final container = ProviderScope.containerOf(context, listen: false);
-      await container.read(mailApiClientProvider).setReplyLater(
-            accountId: accountId,
-            messageId: messageId,
-            marked: marked,
-          );
+      // Same queue as the flags, so the server applies taps in order.
+      final run = _queue.then(
+        (_) => container.read(mailApiClientProvider).setReplyLater(
+              accountId: accountId,
+              messageId: messageId,
+              marked: marked,
+            ),
+      );
+      _queue = run.catchError((_) {});
+      await run;
+      _confirmedReplyLater = marked;
       // The cached detail still says the old state; the next open reloads.
       container.invalidate(messageProvider);
     } catch (_) {
       if (!mounted) return;
-      setState(() => _replyLater = previous);
+      // A later tap is still on its way; it decides the state.
+      if (version == _replyLaterVersion) {
+        setState(() => _replyLater = _confirmedReplyLater);
+      }
       messenger?.showSnackBar(SnackBar(content: Text(strings.flagUpdateFailed)));
     }
   }
