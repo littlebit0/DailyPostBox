@@ -1100,6 +1100,11 @@ export async function registerRoutes(
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
         try {
           await deps.followUps?.replied(account.id, draft.inReplyTo);
+        } catch (error) {
+          // Clearing the "reply later" mark is separate: its failure must not drop the new follow-up.
+          log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to clear reply-later mark");
+        }
+        try {
           // Deleted while the mail was on its way: its data must not come back.
           if (followUpDays && result.providerMessageId && await deps.accounts.getAccount(account.id)) {
             await deps.followUps?.addFollowUp({

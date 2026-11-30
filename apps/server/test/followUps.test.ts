@@ -502,3 +502,23 @@ test("saved marks without a folder load as INBOX", async () => {
   assert.equal(store.listMarks(new Set(["a1"]))[0]?.mailbox, "INBOX");
   assert.equal(await store.unmark("a1", "9"), true);
 });
+
+test("a failed reply-later clear does not drop the follow-up set on that reply", async () => {
+  const { server, followUps } = await app();
+  followUps.replied = async () => {
+    throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  };
+  await server.inject({
+    method: "POST",
+    url: "/mail/send",
+    payload: {
+      accountId: "a1", to: ["boss@example.com"], subject: "Re: Plan",
+      inReplyTo: "<ask@x>", followUpDays: 3, delaySeconds: 0
+    }
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const list = (await server.inject({ url: "/follow-ups" })).json();
+  assert.equal(list.length, 1);
+  // Cancel it so its reminder timer does not keep the test process alive.
+  await server.inject({ method: "DELETE", url: `/follow-ups/${list[0].id}` });
+});
