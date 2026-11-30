@@ -23,7 +23,7 @@ const summary = {
   receivedAt: new Date(0)
 } as unknown as IncomingMessageSummary;
 
-async function build() {
+async function build(searchMessages: () => Promise<IncomingMessageSummary[]> = async () => [summary]) {
   const accounts = new InMemoryAccountRepository();
   await accounts.addAccount(account);
   let fetched = 0;
@@ -32,7 +32,7 @@ async function build() {
   await registerRoutes(app, {
     accounts,
     snoozes,
-    searchMessages: async () => [summary],
+    searchMessages,
     fetchMessageSummary: async () => { fetched++; return summary; },
     fetchMessageContent: async () => ({ text: "secret" })
   } as never);
@@ -107,4 +107,16 @@ test("plain loopback with 127.0.0.1:port Host is allowed", async () => {
     headers: { host: "127.0.0.1:8080" }
   });
   assert.equal(res.statusCode, 200);
+});
+
+test("a server that cannot search Korean text gets a clear 400", async () => {
+  const { app } = await build(async () => {
+    throw Object.assign(new Error("Command failed"), { serverResponseCode: "BADCHARSET" });
+  });
+  const search = await app.inject({
+    url: `/accounts/a1/search?q=${encodeURIComponent("회의")}`,
+    remoteAddress: "127.0.0.1"
+  });
+  assert.equal(search.statusCode, 400);
+  assert.equal(search.json().code, "bad_charset");
 });

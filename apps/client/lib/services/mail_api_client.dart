@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -36,6 +37,9 @@ class ComposeDraft {
     this.inReplyTo,
     this.references = const [],
     this.forwardOf,
+    this.followUpDays,
+    this.missingAttachments = const [],
+    this.attachments = const [],
   });
   final String accountId;
   final String to;
@@ -45,7 +49,61 @@ class ComposeDraft {
   final String? inReplyTo;
   final List<String> references;
   final ForwardOf? forwardOf;
+
+  /// The no-reply reminder chosen when it was sent.
+  final int? followUpDays;
+  /// Names of files a failed send carried; the server does not keep their
+  /// bytes, so the user has to attach them again.
+  final List<String> missingAttachments;
+
+  /// Files still held by this app for a retry.
+  final List<ComposeAttachment> attachments;
+
+  ComposeDraft withAttachments(List<ComposeAttachment> files) => ComposeDraft(
+        accountId: accountId,
+        to: to,
+        subject: subject,
+        body: body,
+        cc: cc,
+        inReplyTo: inReplyTo,
+        references: references,
+        forwardOf: forwardOf,
+        followUpDays: followUpDays,
+        attachments: files,
+      );
 }
+
+/// A file picked in the composer, sent inline with the mail.
+class ComposeAttachment {
+  const ComposeAttachment({
+    required this.filename,
+    required this.contentType,
+    required this.bytes,
+  });
+
+  final String filename;
+  final String contentType;
+  final Uint8List bytes;
+
+  int get size => bytes.length;
+}
+
+/// Server-side cap for everything one mail carries (Gmail's 25 MB limit).
+const maxMailAttachmentBytes = 25 * 1024 * 1024;
+
+/// The server's limit on composer attachments per mail.
+const maxMailAttachments = 20;
+
+/// Attachment limits the providers document for normal (non-cloud) files.
+/// Gmail 25 MB: support.google.com/mail/answer/6584. Outlook 20 MB for
+/// internet accounts: support.microsoft.com/kb/2813269. Naver 10 MB and Daum
+/// 25 MB come from help pages quoted secondhand and may change.
+const providerAttachmentLimits = {
+  'gmail': 25 * 1024 * 1024,
+  'outlook': 20 * 1024 * 1024,
+  'naver': 10 * 1024 * 1024,
+  'daum': 25 * 1024 * 1024,
+};
 
 /// Original attachments to forward; the server fetches the bytes itself.
 class ForwardOf {
@@ -337,6 +395,77 @@ class MailApiClient {
     }
   }
 
+  Future<void> setReplyLater({
+    required String accountId,
+    required String messageId,
+    required bool marked,
+    String? mailbox,
+  }) async {
+    final path = '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/reply-later';
+    final query = mailboxQuery(mailbox);
+    if (marked) {
+      await _dio.post(path, queryParameters: query);
+    } else {
+      await _dio.delete(path, queryParameters: query);
+    }
+  }
+
+  Future<List<ReplyLaterItem>> fetchReplyLater() async {
+    final response = await _dio.get<List<dynamic>>('/reply-later');
+    return [
+      for (final item in response.data ?? const [])
+        ReplyLaterItem(
+          accountId: (item as Map<String, dynamic>)['accountId'] as String? ?? '',
+          mailbox: item['mailbox'] as String?,
+          message: MailSummary.fromJson(item),
+        ),
+    ];
+  }
+
+  Future<List<FollowUpItem>> fetchFollowUps() async {
+    final response = await _dio.get<List<dynamic>>('/follow-ups');
+    return [
+      for (final item in response.data ?? const [])
+        FollowUpItem.fromJson(item as Map<String, dynamic>),
+    ];
+  }
+
+  Future<void> cancelFollowUp(String id) async {
+    await _dio.delete('/follow-ups/$id');
+  }
+
+  /// The server's live new-mail stream (server-sent events), for apps
+  /// without a push service. The 2-minute receive timeout is safe: the server
+  /// sends a keep-alive comment every 25 seconds.
+  Future<Stream<List<int>>> openMailEvents() async {
+    final response = await _dio.get<ResponseBody>(
+      '/events',
+      options: Options(
+        responseType: ResponseType.stream,
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+    );
+    return response.data!.stream;
+  }
+
+  /// Attachment bytes for an in-app preview; capped so a huge file is saved instead.
+  Future<Uint8List> fetchAttachmentBytes({
+    required String accountId,
+    required String messageId,
+    required String part,
+    String? mailbox,
+  }) async {
+    final response = await _dio.get<List<int>>(
+      '/accounts/$accountId/messages/$messageId/attachments/$part',
+      queryParameters: mailboxQuery(mailbox),
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+    );
+    return Uint8List.fromList(response.data ?? const []);
+  }
+
   Future<List<MailboxSummary>> fetchMailboxes(String accountId) async {
     final data =
         await _getCached<List<dynamic>>(mailboxesPath(accountId)) ?? [];
@@ -514,10 +643,16 @@ class MailApiClient {
   Future<void> updateAccountSignature({
     required String accountId,
     required String signature,
+    bool? useForNew,
+    bool? useForReplies,
   }) async {
     await _dio.put(
       '/accounts/$accountId/signature',
-      data: {'signature': signature},
+      data: {
+        'signature': signature,
+        if (useForNew != null) 'useForNew': useForNew,
+        if (useForReplies != null) 'useForReplies': useForReplies,
+      },
     );
   }
 
@@ -529,11 +664,50 @@ class MailApiClient {
     await _dio.post('/accounts/$accountId/sync');
   }
 
+  Future<void> setPollInterval(String accountId, int minutes) async {
+    await _dio.patch(
+      '/accounts/$accountId/polling',
+      data: {'minutes': minutes},
+    );
+  }
+
   Future<void> setAccountNotifications(String accountId, bool enabled) async {
     await _dio.patch(
       '/accounts/$accountId/notifications',
       data: {'enabled': enabled},
     );
+  }
+
+  Future<void> setAccountNotificationLevel(String accountId, String level) async {
+    await _dio.patch(
+      '/accounts/$accountId/notifications',
+      data: {'level': level},
+    );
+  }
+
+  Future<NotificationSettings> fetchNotificationSettings() async {
+    final response =
+        await _dio.get<Map<String, dynamic>>('/notification-settings');
+    return NotificationSettings.fromJson(response.data ?? const {});
+  }
+
+  Future<NotificationSettings> saveNotificationSettings(
+    NotificationSettings settings,
+  ) async {
+    final response = await _dio.put<Map<String, dynamic>>(
+      '/notification-settings',
+      data: settings.toJson(),
+    );
+    return NotificationSettings.fromJson(response.data ?? const {});
+  }
+
+  /// Adds or removes one VIP sender without overwriting the rest of the list.
+  Future<NotificationSettings> setVip(String address, bool vip) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/notification-settings/vips',
+      data: {'address': address, 'vip': vip},
+    );
+    return NotificationSettings.fromJson(response.data ?? const {});
   }
 
   /// Returns the OAuth revoke outcome: revoked, skipped, unsupported or failed.
@@ -597,6 +771,8 @@ class MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) async {
     final elapsed = Stopwatch()..start();
     final response = await _dio.post(
@@ -608,6 +784,7 @@ class MailApiClient {
         'subject': subject,
         'text': body,
         'delaySeconds': delaySeconds,
+        if (followUpDays != null) 'followUpDays': followUpDays,
         if (inReplyTo != null) 'inReplyTo': inReplyTo,
         if (inReplyTo != null && references.isNotEmpty)
           'references': references,
@@ -618,7 +795,19 @@ class MailApiClient {
             if (forwardOf.includeOriginal) 'includeOriginal': true,
             if (forwardOf.mailbox != null) 'mailbox': forwardOf.mailbox,
           },
+        if (attachments.isNotEmpty)
+          'attachments': [
+            for (final file in attachments)
+              {
+                'filename': file.filename,
+                'contentType': file.contentType,
+                'data': base64Encode(file.bytes),
+              },
+          ],
       },
+      options: attachments.isEmpty
+          ? null
+          : Options(sendTimeout: const Duration(minutes: 2)),
     );
     final data = response.data as Map<String, dynamic>;
     // remaining = sendAt - server now, so client clock skew does not matter. The whole
@@ -629,6 +818,73 @@ class MailApiClient {
         ).difference(DateTime.parse(data['now'] as String)) -
         elapsed.elapsed;
     return SendReceipt(data['id'] as String, remaining);
+  }
+
+  /// Hands the mail to the server to send at [sendAt], even if the app is closed.
+  Future<ScheduledMail> scheduleMail({
+    required String accountId,
+    required List<String> to,
+    required String subject,
+    required String body,
+    required DateTime sendAt,
+    List<String> cc = const [],
+    String? inReplyTo,
+    List<String> references = const [],
+    ForwardOf? forwardOf,
+    int? followUpDays,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/mail/schedule',
+      data: {
+        'accountId': accountId,
+        'to': to,
+        if (cc.isNotEmpty) 'cc': cc,
+        'subject': subject,
+        'text': body,
+        'sendAt': sendAt.toUtc().toIso8601String(),
+        if (followUpDays != null) 'followUpDays': followUpDays,
+        if (inReplyTo != null) 'inReplyTo': inReplyTo,
+        if (inReplyTo != null && references.isNotEmpty) 'references': references,
+        if (forwardOf != null && !forwardOf.isEmpty)
+          'forwardOf': {
+            'messageId': forwardOf.messageId,
+            'parts': [for (final a in forwardOf.attachments) a.part],
+            if (forwardOf.includeOriginal) 'includeOriginal': true,
+            if (forwardOf.mailbox != null) 'mailbox': forwardOf.mailbox,
+          },
+      },
+    );
+    return ScheduledMail.fromJson(response.data ?? const {});
+  }
+
+  Future<List<ScheduledMail>> fetchScheduledMail() async {
+    final response = await _dio.get<List<dynamic>>('/mail/scheduled');
+    return [
+      for (final item in response.data ?? const [])
+        ScheduledMail.fromJson(item as Map<String, dynamic>),
+    ];
+  }
+
+  /// New time and/or text; a failed one is scheduled again.
+  Future<ScheduledMail> updateScheduledMail(
+    String id, {
+    DateTime? sendAt,
+    String? subject,
+    String? body,
+  }) async {
+    final response = await _dio.patch<Map<String, dynamic>>(
+      '/mail/scheduled/$id',
+      data: {
+        if (sendAt != null) 'sendAt': sendAt.toUtc().toIso8601String(),
+        if (subject != null) 'subject': subject,
+        if (body != null) 'text': body,
+      },
+    );
+    return ScheduledMail.fromJson(response.data ?? const {});
+  }
+
+  Future<void> cancelScheduledMail(String id) async {
+    await _dio.delete('/mail/scheduled/$id');
   }
 
   /// Returns the resulting status: 'cancelled', or why it could not be cancelled.
@@ -661,6 +917,13 @@ class MailApiClient {
               references: ((draft['references'] as List?) ?? const [])
                   .cast<String>(),
               forwardOf: _forwardOf(draft['forwardOf']),
+              followUpDays: draft['followUpDays'] as int?,
+              missingAttachments: [
+                for (final item
+                    in (draft['attachments'] as List?) ?? const [])
+                  if (item is Map && item['filename'] is String)
+                    item['filename'] as String,
+              ],
             ),
     );
   }
@@ -733,6 +996,74 @@ class MailRules {
       );
 }
 
+class ReplyLaterItem {
+  const ReplyLaterItem({required this.accountId, required this.message, this.mailbox});
+
+  final String accountId;
+
+  /// Folder holding it; null means INBOX.
+  final String? mailbox;
+  final MailSummary message;
+}
+
+/// A sent mail the server reminds about when nobody answers by [dueAt].
+class FollowUpItem {
+  const FollowUpItem({
+    required this.id,
+    required this.subject,
+    required this.to,
+    required this.dueAt,
+  });
+
+  final String id;
+  final String subject;
+  final List<String> to;
+  final DateTime dueAt;
+
+  factory FollowUpItem.fromJson(Map<String, dynamic> json) => FollowUpItem(
+        id: json['id'] as String? ?? '',
+        subject: json['subject'] as String? ?? '',
+        to: [for (final item in json['to'] as List? ?? const []) item as String],
+        dueAt: DateTime.tryParse(json['dueAt'] as String? ?? '')?.toLocal() ?? DateTime.now(),
+      );
+}
+
+class ScheduledMail {
+  const ScheduledMail({
+    required this.id,
+    required this.accountId,
+    required this.to,
+    required this.subject,
+    required this.body,
+    required this.sendAt,
+    required this.status,
+    this.error,
+  });
+
+  final String id;
+  final String accountId;
+  final List<String> to;
+  final String subject;
+  final String body;
+  final DateTime sendAt;
+
+  /// scheduled, sending or failed.
+  final String status;
+  final String? error;
+
+  factory ScheduledMail.fromJson(Map<String, dynamic> json) => ScheduledMail(
+        id: json['id'] as String? ?? '',
+        accountId: json['accountId'] as String? ?? '',
+        to: [for (final item in json['to'] as List? ?? const []) item as String],
+        subject: json['subject'] as String? ?? '',
+        body: json['text'] as String? ?? '',
+        sendAt: DateTime.tryParse(json['sendAt'] as String? ?? '')?.toLocal() ??
+            DateTime.now(),
+        status: json['status'] as String? ?? 'scheduled',
+        error: json['error'] as String?,
+      );
+}
+
 class OAuthStartResult {
   const OAuthStartResult({
     required this.state,
@@ -779,6 +1110,72 @@ class OAuthSessionStatus {
   }
 }
 
+/// Server-side notification rules shared by every device of the user.
+class NotificationSettings {
+  const NotificationSettings({
+    this.vips = const [],
+    this.quietStart,
+    this.quietEnd,
+    this.timeZone = 'Asia/Seoul',
+    this.quietWeekends = false,
+    this.showPreview = true,
+  });
+
+  final List<String> vips;
+
+  /// "HH:MM"; both null when there are no quiet hours.
+  final String? quietStart;
+  final String? quietEnd;
+  final String timeZone;
+  final bool quietWeekends;
+  final bool showPreview;
+
+  bool get hasQuietHours => quietStart != null && quietEnd != null;
+
+  factory NotificationSettings.fromJson(Map<String, dynamic> json) {
+    final quiet = json['quietHours'] as Map<String, dynamic>?;
+    return NotificationSettings(
+      vips: [for (final item in json['vips'] as List? ?? const []) item as String],
+      quietStart: quiet?['start'] as String?,
+      quietEnd: quiet?['end'] as String?,
+      timeZone: quiet?['timeZone'] as String? ?? 'Asia/Seoul',
+      quietWeekends: quiet?['weekends'] as bool? ?? false,
+      showPreview: json['showPreview'] as bool? ?? true,
+    );
+  }
+
+  /// VIPs are left out: they change only through setVip, so saving other
+  /// settings never undoes a VIP another device added.
+  Map<String, dynamic> toJson() => {
+        'quietHours': hasQuietHours
+            ? {
+                'start': quietStart,
+                'end': quietEnd,
+                'timeZone': timeZone,
+                'weekends': quietWeekends,
+              }
+            : null,
+        'showPreview': showPreview,
+      };
+
+  NotificationSettings copyWith({
+    List<String>? vips,
+    String? quietStart,
+    String? quietEnd,
+    bool clearQuiet = false,
+    bool? quietWeekends,
+    bool? showPreview,
+  }) =>
+      NotificationSettings(
+        vips: vips ?? this.vips,
+        quietStart: clearQuiet ? null : quietStart ?? this.quietStart,
+        quietEnd: clearQuiet ? null : quietEnd ?? this.quietEnd,
+        timeZone: timeZone,
+        quietWeekends: quietWeekends ?? this.quietWeekends,
+        showPreview: showPreview ?? this.showPreview,
+      );
+}
+
 bool isOtherMailbox(String? mailbox) =>
     mailbox != null && mailbox.toUpperCase() != 'INBOX';
 
@@ -811,10 +1208,15 @@ class MailSummary {
     this.threadCount = 1,
     this.flagged = false,
     this.screening = false,
+    this.mailbox,
   });
 
   /// From a new sender waiting in "screening".
   final bool screening;
+
+  /// Folder of the message; null or INBOX for stored mail. Sent replies in a
+  /// conversation come from the Sent folder.
+  final String? mailbox;
 
   /// Null until the server has classified the message.
   final String? category;
@@ -841,6 +1243,7 @@ class MailSummary {
       unread: !(json['seen'] as bool? ?? false),
       flagged: json['flagged'] as bool? ?? false,
       screening: json['screening'] as bool? ?? false,
+      mailbox: json['mailbox'] as String?,
     );
   }
 }
@@ -882,6 +1285,7 @@ class MessageDetail {
     this.unsubscribeMailto,
     this.html = '',
     this.remoteImageCount = 0,
+    this.trackerCount = 0,
     this.seen = false,
     this.flagged = false,
     this.attachments = const [],
@@ -895,6 +1299,7 @@ class MessageDetail {
     this.to = const [],
     this.cc = const [],
     this.bodyTruncated = false,
+    this.replyLater = false,
     this.mailbox,
   });
 
@@ -902,6 +1307,9 @@ class MessageDetail {
 
   /// The server returned only the first part of a very large text body.
   final bool bodyTruncated;
+
+  /// Marked "reply later" in DailyPostBox.
+  final bool replyLater;
 
   /// Folder the message is in, as the server reported it.
   final String? mailbox;
@@ -923,6 +1331,9 @@ class MessageDetail {
   final String body;
   final String html;
   final int remoteImageCount;
+
+  /// Tracking pixels the server removed from the HTML body.
+  final int trackerCount;
   final List<MessageLink> links;
   final List<String> authenticationFailures;
   final String receivedAtLabel;
@@ -948,8 +1359,10 @@ class MessageDetail {
       sender: json['from'] as String? ?? '',
       subject: json['subject'] as String? ?? '',
       body: json['body'] as String? ?? '',
+      replyLater: json['replyLater'] as bool? ?? false,
       html: json['html'] as String? ?? '',
       remoteImageCount: json['remoteImageCount'] as int? ?? 0,
+      trackerCount: json['trackerCount'] as int? ?? 0,
       links: (json['bodyLinks'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(MessageLink.fromJson)
@@ -1132,16 +1545,25 @@ class MailAccountSummary {
     required this.initialSync,
     required this.lastSyncedAtLabel,
     this.signature = '',
+    this.signatureForNew = true,
+    this.signatureForReplies = true,
     this.threadBackfilling = false,
     this.idleSupported,
     this.capabilitiesCheckedAtLabel = '',
+    this.receiveMode,
+    this.pollIntervalMinutes,
     this.notificationsEnabled = true,
+    this.notificationLevel = 'all',
   });
 
   final String id;
   final String providerId;
   final String emailAddress;
   final String signature;
+
+  /// Whether the signature goes into new mail / replies and forwards.
+  final bool signatureForNew;
+  final bool signatureForReplies;
   final String incomingProtocol;
   final String authMode;
   final String syncStatus;
@@ -1153,9 +1575,18 @@ class MailAccountSummary {
   final bool threadBackfilling;
   final bool notificationsEnabled;
 
+  /// all, vip (VIP senders only) or off.
+  final String notificationLevel;
+
   /// Null until the server has logged in and read the IMAP capabilities.
   final bool? idleSupported;
   final String capabilitiesCheckedAtLabel;
+
+  /// How mail really arrives, decided by the server: idle or poll.
+  final String? receiveMode;
+
+  /// Chosen check interval for polled servers; null: the server default (1).
+  final int? pollIntervalMinutes;
 
   factory MailAccountSummary.fromJson(Map<String, dynamic> json) {
     final capabilities = json['incomingCapabilities'] is Map<String, dynamic>
@@ -1177,12 +1608,18 @@ class MailAccountSummary {
           : null,
       lastSyncedAtLabel: _formatReceivedAt(json['lastSyncedAt'] as String?),
       signature: json['signature'] as String? ?? '',
+      signatureForNew: (json['signatureUse'] as Map?)?['newMail'] as bool? ?? true,
+      signatureForReplies: (json['signatureUse'] as Map?)?['replies'] as bool? ?? true,
       threadBackfilling: json['threadBackfill'] == 'running',
       idleSupported: capabilities?['idle'] as bool?,
+      receiveMode: json['receiveMode'] as String?,
+      pollIntervalMinutes: json['pollIntervalMinutes'] as int?,
       capabilitiesCheckedAtLabel: _formatReceivedAt(
         capabilities?['checkedAt'] as String?,
       ),
       notificationsEnabled: json['notificationsEnabled'] as bool? ?? true,
+      notificationLevel: json['notificationLevel'] as String? ??
+          ((json['notificationsEnabled'] as bool? ?? true) ? 'all' : 'off'),
     );
   }
 }
