@@ -56,6 +56,8 @@ export function answeredInInbox(
     (message.inReplyTo === followUp.messageId || (message.references ?? []).includes(followUp.messageId)));
 }
 
+const persistRetryMs = 60_000;
+
 const markKey = (accountId: string, providerMessageId: string) =>
   `${accountId}:${providerMessageId}`;
 
@@ -260,6 +262,16 @@ export class FollowUpStore {
     this.followUps.delete(id);
     try {
       await this.persist();
+    } catch (error) {
+      // Not announced yet: keep it and try again a minute later.
+      this.followUps.set(id, item);
+      this.arm(item, this.clock.now() + persistRetryMs);
+      console.warn("follow-up:persist-failed", {
+        error: error instanceof Error ? error.message : String(error)
+      });
+      return;
+    }
+    try {
       await this.onDue(item);
     } catch (error) {
       console.warn("follow-up:notify-failed", {

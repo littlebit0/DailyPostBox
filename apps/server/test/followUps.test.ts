@@ -344,3 +344,31 @@ test("a stored reply still counts when the save that ended the follow-up was los
   assert.equal(answeredInInbox([incoming({ accountId: "a2", inReplyTo: "<sent@x>" })], followUp), false);
   assert.equal(answeredInInbox([incoming({ inReplyTo: "<other@x>" })], followUp), false);
 });
+
+test("a due follow-up whose removal failed to save is retried, not lost", async () => {
+  const { mkdtemp, writeFile, rm, mkdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "follow-"));
+  await mkdir(join(dir, "data"));
+  const start = Date.UTC(2026, 0, 1);
+  const { clock, advance } = fakeClock(start);
+  const due: FollowUp[] = [];
+  const store = new FollowUpStore(join(dir, "data", "follow-ups.json"), async (item) => {
+    due.push(item);
+  }, clock);
+  await store.addFollowUp({
+    accountId: "a1", messageId: "<sent@x>", subject: "Plan", to: [], dueAt: new Date(start + day).toISOString()
+  });
+  await rm(join(dir, "data"), { recursive: true });
+  await writeFile(join(dir, "data"), "x");
+  await advance(day);
+  assert.equal(due.length, 0);
+  assert.equal(store.listFollowUps(new Set(["a1"])).length, 1);
+  await rm(join(dir, "data"));
+  await mkdir(join(dir, "data"));
+  await advance(60_000);
+  assert.equal(due.length, 1);
+  assert.equal(store.listFollowUps(new Set(["a1"])).length, 0);
+  store.stop();
+});
