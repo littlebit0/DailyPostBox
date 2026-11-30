@@ -335,3 +335,30 @@ test("a hold whose first save fails is still summarized when the quiet hours end
   center.stop();
   assert.deepEqual(summaries.map((item) => item.count), [1]);
 });
+
+test("mail held by a grouped alert whose save fails is still summarized after the quiet hours", async () => {
+  const fs = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "notify-"));
+  const filePath = join(dir, "notification-settings.json");
+  let now = seoul(22, 59);
+  const { push, singles, summaries } = recorder();
+  const center = new NotificationCenter(push, async () => [], async () => account(), {
+    filePath,
+    groupDelayMs: 10,
+    quietCheckMs: 5,
+    now: () => now
+  });
+  await center.load();
+  await center.updateSettings({ ...defaultNotificationSettings, quietHours: nightQuiet });
+  await center.incoming(account(), message("1"));
+  // Quiet hours begin during the grouping delay, and the save fails.
+  now = seoul(23, 30);
+  await fs.chmod(dir, 0o500);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await fs.chmod(dir, 0o700);
+  now = seoul(7, 5);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  center.stop();
+  assert.equal(singles.length, 0);
+  assert.deepEqual(summaries.map((item) => item.count), [1]);
+});

@@ -235,12 +235,20 @@ export class NotificationCenter {
         held = true;
       }
     }
+    // A failed save must neither skip the release timer nor the alerts due now.
+    let saveError: unknown;
     if (held) {
-      await this.persist();
+      try {
+        await this.persist();
+      } catch (error) {
+        saveError = error;
+      }
       this.armQuietTimer();
     }
-    if (deliver.length === 0) return;
-    await this.deliver(account, deliver.length === 1 ? deliver[0] : deliver.length, false);
+    if (deliver.length > 0) {
+      await this.deliver(account, deliver.length === 1 ? deliver[0] : deliver.length, false);
+    }
+    if (saveError !== undefined) throw saveError;
   }
 
   /** One message alerts on its own; a count becomes one "N new messages" alert. */
