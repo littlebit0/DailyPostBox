@@ -37,6 +37,7 @@ class ComposeDraft {
     this.inReplyTo,
     this.references = const [],
     this.forwardOf,
+    this.followUpDays,
     this.missingAttachments = const [],
     this.attachments = const [],
   });
@@ -49,6 +50,8 @@ class ComposeDraft {
   final List<String> references;
   final ForwardOf? forwardOf;
 
+  /// The no-reply reminder chosen when it was sent.
+  final int? followUpDays;
   /// Names of files a failed send carried; the server does not keep their
   /// bytes, so the user has to attach them again.
   final List<String> missingAttachments;
@@ -65,6 +68,7 @@ class ComposeDraft {
         inReplyTo: inReplyTo,
         references: references,
         forwardOf: forwardOf,
+        followUpDays: followUpDays,
         attachments: files,
       );
 }
@@ -387,6 +391,45 @@ class MailApiClient {
     }
   }
 
+  Future<void> setReplyLater({
+    required String accountId,
+    required String messageId,
+    required bool marked,
+    String? mailbox,
+  }) async {
+    final path = '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/reply-later';
+    final query = mailboxQuery(mailbox);
+    if (marked) {
+      await _dio.post(path, queryParameters: query);
+    } else {
+      await _dio.delete(path, queryParameters: query);
+    }
+  }
+
+  Future<List<ReplyLaterItem>> fetchReplyLater() async {
+    final response = await _dio.get<List<dynamic>>('/reply-later');
+    return [
+      for (final item in response.data ?? const [])
+        ReplyLaterItem(
+          accountId: (item as Map<String, dynamic>)['accountId'] as String? ?? '',
+          mailbox: item['mailbox'] as String?,
+          message: MailSummary.fromJson(item),
+        ),
+    ];
+  }
+
+  Future<List<FollowUpItem>> fetchFollowUps() async {
+    final response = await _dio.get<List<dynamic>>('/follow-ups');
+    return [
+      for (final item in response.data ?? const [])
+        FollowUpItem.fromJson(item as Map<String, dynamic>),
+    ];
+  }
+
+  Future<void> cancelFollowUp(String id) async {
+    await _dio.delete('/follow-ups/$id');
+  }
+
   /// The server's live new-mail stream (server-sent events), for apps
   /// without a push service. The 2-minute receive timeout is safe: the server
   /// sends a keep-alive comment every 25 seconds.
@@ -698,6 +741,7 @@ class MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
     List<ComposeAttachment> attachments = const [],
   }) async {
     final elapsed = Stopwatch()..start();
@@ -710,6 +754,7 @@ class MailApiClient {
         'subject': subject,
         'text': body,
         'delaySeconds': delaySeconds,
+        if (followUpDays != null) 'followUpDays': followUpDays,
         if (inReplyTo != null) 'inReplyTo': inReplyTo,
         if (inReplyTo != null && references.isNotEmpty)
           'references': references,
@@ -756,6 +801,7 @@ class MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/mail/schedule',
@@ -766,6 +812,7 @@ class MailApiClient {
         'subject': subject,
         'text': body,
         'sendAt': sendAt.toUtc().toIso8601String(),
+        if (followUpDays != null) 'followUpDays': followUpDays,
         if (inReplyTo != null) 'inReplyTo': inReplyTo,
         if (inReplyTo != null && references.isNotEmpty) 'references': references,
         if (forwardOf != null && !forwardOf.isEmpty)
@@ -840,6 +887,7 @@ class MailApiClient {
               references: ((draft['references'] as List?) ?? const [])
                   .cast<String>(),
               forwardOf: _forwardOf(draft['forwardOf']),
+              followUpDays: draft['followUpDays'] as int?,
               missingAttachments: [
                 for (final item
                     in (draft['attachments'] as List?) ?? const [])
@@ -849,6 +897,38 @@ class MailApiClient {
             ),
     );
   }
+}
+
+class ReplyLaterItem {
+  const ReplyLaterItem({required this.accountId, required this.message, this.mailbox});
+
+  final String accountId;
+
+  /// Folder holding it; null means INBOX.
+  final String? mailbox;
+  final MailSummary message;
+}
+
+/// A sent mail the server reminds about when nobody answers by [dueAt].
+class FollowUpItem {
+  const FollowUpItem({
+    required this.id,
+    required this.subject,
+    required this.to,
+    required this.dueAt,
+  });
+
+  final String id;
+  final String subject;
+  final List<String> to;
+  final DateTime dueAt;
+
+  factory FollowUpItem.fromJson(Map<String, dynamic> json) => FollowUpItem(
+        id: json['id'] as String? ?? '',
+        subject: json['subject'] as String? ?? '',
+        to: [for (final item in json['to'] as List? ?? const []) item as String],
+        dueAt: DateTime.tryParse(json['dueAt'] as String? ?? '')?.toLocal() ?? DateTime.now(),
+      );
 }
 
 class ScheduledMail {
@@ -1112,6 +1192,7 @@ class MessageDetail {
     this.to = const [],
     this.cc = const [],
     this.bodyTruncated = false,
+    this.replyLater = false,
     this.mailbox,
   });
 
@@ -1119,6 +1200,9 @@ class MessageDetail {
 
   /// The server returned only the first part of a very large text body.
   final bool bodyTruncated;
+
+  /// Marked "reply later" in DailyPostBox.
+  final bool replyLater;
 
   /// Folder the message is in, as the server reported it.
   final String? mailbox;
@@ -1168,6 +1252,7 @@ class MessageDetail {
       sender: json['from'] as String? ?? '',
       subject: json['subject'] as String? ?? '',
       body: json['body'] as String? ?? '',
+      replyLater: json['replyLater'] as bool? ?? false,
       html: json['html'] as String? ?? '',
       remoteImageCount: json['remoteImageCount'] as int? ?? 0,
       trackerCount: json['trackerCount'] as int? ?? 0,

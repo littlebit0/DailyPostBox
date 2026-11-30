@@ -111,6 +111,7 @@ class _Api extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
     List<ComposeAttachment> attachments = const [],
   }) async {
     sentFiles.add([for (final file in attachments) file.filename]);

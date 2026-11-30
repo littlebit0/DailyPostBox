@@ -21,6 +21,8 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  /** Called once per newly stored message (follow-up tracking). */
+  onStored?: (message: IncomingMessageSummary) => Promise<void> | void;
   /** Notification rules; without it every new message alerts at once. */
   notifications?: NotificationCenter;
   /** Wait after an IDLE flag/expunge event before reconciling (default 2000). */
@@ -512,6 +514,12 @@ export class MailSyncWorker {
     notify = true
   ): Promise<void> {
     const isNew = await this.accounts.saveIncomingMessage(message);
+    // A reply ends a "remind me if nobody answers" follow-up.
+    if (isNew) {
+      void Promise.resolve()
+        .then(() => this.options.onStored?.(message))
+        .catch(() => undefined);
+    }
     if (!notify || !isNew) return;
     // Level, VIPs, quiet hours and grouping are applied by the center.
     if (this.options.notifications) {

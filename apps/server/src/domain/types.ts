@@ -204,6 +204,8 @@ export interface OutgoingMessageDraft {
   text?: string;
   inReplyTo?: string;
   references?: string[];
+  /** Remind after this many days if nobody answers (kept for recovery). */
+  followUpDays?: number;
   // Original attachments to forward; the server fetches them from IMAP at send time.
   forwardOf?: {
     messageId: string;

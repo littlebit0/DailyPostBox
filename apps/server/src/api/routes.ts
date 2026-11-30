@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SearchObject } from "imapflow";
-import type { MailSender } from "../mail/MailSender.js";
+import type { MailSender, SendResult } from "../mail/MailSender.js";
 import { withThreadInfo } from "../mail/threading.js";
 import {
   SendQueue,
@@ -27,6 +27,7 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
+import { answeredInInbox, maxFollowUpDays, type FollowUpStore } from "../workers/FollowUpStore.js";
 import {
   maxScheduleAheadMs,
   maxScheduledPerAccount,
@@ -80,6 +81,8 @@ const sendSchema = z.object({
     .default(defaultUndoDelaySeconds),
   inReplyTo: z.string().regex(/^<[^<>\s]+>$/).optional(),
   references: z.array(z.string().regex(/^<[^<>\s]+>$/)).optional(),
+  // Remind me after this many days if nobody answers.
+  followUpDays: z.number().int().min(1).max(maxFollowUpDays).optional(),
   forwardOf: z.object({
     messageId: z.string().min(1),
     parts: z.array(z.string().regex(/^\d+(\.\d+)*$/)).max(50),
@@ -181,6 +184,8 @@ export async function registerRoutes(
     sendQueue?: SendQueue;
     accounts: AccountRepository;
     snoozes: SnoozeStore;
+    /** Reply-later marks and no-reply follow-ups; missing in older tests. */
+    followUps?: FollowUpStore;
     /** Mail to send at a chosen time; missing in tests that do not schedule. */
     scheduled?: ScheduledSendStore;
     /** Live alerts for running apps without a push service (Windows). */
@@ -387,6 +392,7 @@ export async function registerRoutes(
       : "skipped";
     await deps.accounts.deleteAccount(params.id);
     await deps.snoozes.removeAccount(params.id);
+    await deps.followUps?.removeAccount(params.id);
     await deps.scheduled?.removeAccount(params.id);
     await deps.notifications?.forgetAccount(params.id);
     return { revoke };
@@ -825,6 +831,12 @@ export async function registerRoutes(
       id: message.providerMessageId,
       receivedAt: message.receivedAt.toISOString(),
       ...flagState(message),
+      replyLater: deps.followUps?.isMarked(
+        message.accountId,
+        message.providerMessageId,
+        message.messageId,
+        message.mailbox
+      ) ?? false,
       body: content.text,
       bodyTruncated: content.truncated,
       bodyLinks: content.links,
@@ -1051,6 +1063,84 @@ export async function registerRoutes(
     return suggestContacts(await deps.accounts.listSentRecipients(demoUserId), q);
   });
 
+  const userAccountIds = async () => new Set(
+    (await deps.accounts.listActiveAccounts())
+      .filter((item) => item.userId === demoUserId)
+      .map((item) => item.id)
+  );
+
+  // "Reply later" only marks the message inside DailyPostBox.
+  app.post("/accounts/:accountId/messages/:messageId/reply-later", async (request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
+    const account = await deps.accounts.getAccount(params.accountId);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    const { mailbox } = mailboxQuery.parse(request.query);
+    // Same as the detail view: search results can point at mail never imported.
+    const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
+    if (!message) return reply.code(404).send({ error: "Message not found" });
+    await deps.followUps.mark(message);
+    return reply.code(204).send();
+  });
+
+  app.delete("/accounts/:accountId/messages/:messageId/reply-later", async (request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
+    const { mailbox } = mailboxQuery.parse(request.query);
+    await deps.followUps.unmark(params.accountId, params.messageId, mailbox ?? inboxMailbox);
+    return reply.code(204).send();
+  });
+
+  app.get("/reply-later", async (request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    const marks = deps.followUps.listMarks(await userAccountIds());
+    const messages = await deps.accounts.listInbox(demoUserId);
+    const unstored = canReadUnstoredMail(request);
+    const found = await Promise.all(marks.map(async (mark) => {
+      const matches = (item: IncomingMessageSummary | null | undefined) =>
+        item && item.accountId === mark.accountId && item.providerMessageId === mark.providerMessageId &&
+          // After a UIDVALIDITY reset the UID may name other mail.
+          (mark.messageId === undefined || item.messageId === mark.messageId) ? item : undefined;
+      // Stored mail is INBOX only; a UID from another folder names different mail there.
+      const stored = mark.mailbox === inboxMailbox ? messages.find((item) => matches(item)) : undefined;
+      if (stored || !unstored) return { mark, message: stored };
+      // Marked from a search result: read it from the server like the detail view.
+      const account = await deps.accounts.getAccount(mark.accountId);
+      const fetched = account?.incomingProtocol === "imap"
+        ? await deps.fetchMessageSummary(account, mark.providerMessageId, mark.mailbox).catch(() => null)
+        : null;
+      return { mark, message: matches(fetched) };
+    }));
+    return found.flatMap(({ mark, message }) => {
+      // Moved or deleted since: nothing left to answer here.
+      return message
+        ? [{
+            ...message,
+            id: message.providerMessageId,
+            receivedAt: message.receivedAt.toISOString(),
+            markedAt: mark.markedAt,
+            ...flagState(message)
+          }]
+        : [];
+    });
+  });
+
+  app.get("/follow-ups", async (_request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    return deps.followUps.listFollowUps(await userAccountIds());
+  });
+
+  app.delete("/follow-ups/:id", async (request, reply) => {
+    if (!deps.followUps) return reply.code(404).send({ error: "Not available" });
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const own = deps.followUps.listFollowUps(await userAccountIds()).some((item) => item.id === id);
+    if (!own) return reply.code(404).send({ error: "Follow-up not found" });
+    await deps.followUps.cancelFollowUp(id);
+    return reply.code(204).send();
+  });
+
   // Snooze only hides the message inside DailyPostBox; the mail server is untouched.
   app.post("/accounts/:accountId/messages/:messageId/snooze", async (request, reply) => {
     const params = z.object({
@@ -1130,10 +1220,53 @@ export async function registerRoutes(
     }
   };
 
+  /**
+   * After SMTP accepted a mail, sent now or at its scheduled time: clears the
+   * reply-later mark, starts the no-reply reminder and remembers recipients.
+   * Never throws (the mail is already out).
+   */
+  const afterSent = async (
+    account: MailAccount,
+    draft: OutgoingMessageDraft,
+    result: SendResult,
+    log: FastifyRequest["log"] | undefined
+  ) => {
+    try {
+      await deps.followUps?.replied(account.id, draft.inReplyTo);
+    } catch (error) {
+      // Clearing the "reply later" mark is separate: its failure must not drop the new follow-up.
+      log?.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to clear reply-later mark");
+    }
+    try {
+      const followUpDays = draft.followUpDays;
+      // Deleted while the mail was on its way: its data must not come back.
+      if (followUpDays && result.providerMessageId && await deps.accounts.getAccount(account.id)) {
+        await deps.followUps?.addFollowUp({
+          accountId: account.id,
+          messageId: result.providerMessageId,
+          subject: draft.subject,
+          to: draft.to,
+          dueAt: new Date(Date.now() + followUpDays * 24 * 60 * 60_000).toISOString()
+        });
+        // A quick answer may have been synced before SMTP confirmed the send.
+        const sentId = result.providerMessageId;
+        for (const stored of await deps.accounts.listInbox(demoUserId)) {
+          if (answeredInInbox([stored], { accountId: account.id, messageId: sentId })) {
+            await deps.followUps?.incoming(stored);
+          }
+        }
+      }
+    } catch (error) {
+      log?.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save follow-up");
+    }
+    await recordRecipients(account, result.accepted, log);
+  };
+
   // 36 MiB: room for 25 MB of base64 attachments plus the text
   // (Fastify's default is 1 MiB).
   app.post("/mail/send", { bodyLimit: 36 * 1024 * 1024 }, async (request, reply) => {
     const { delaySeconds, attachments: uploads, ...parsed } = sendSchema.parse(request.body);
+    // followUpDays stays in the draft so a failed send's recovery keeps the reminder.
     const draft = parsed as OutgoingMessageDraft;
     const account = await deps.accounts.getAccount(draft.accountId);
 
@@ -1174,7 +1307,7 @@ export async function registerRoutes(
     const log = request.log;
     try {
       queued = sendQueue.enqueue(account, draft, delaySeconds, (result) =>
-        recordRecipients(account, result.accepted, log), prepare);
+        afterSent(account, draft, result, log), prepare);
     } catch (error) {
       if (error instanceof SendQueueFullError) {
         return reply.code(429).send({ error: "Too many pending sends" });
@@ -1212,7 +1345,8 @@ export async function registerRoutes(
         draft = await forwardPreparer(account, original, maxForwardedBytes)(draft);
       }
       const result = await deps.sender.send(account, draft);
-      await recordRecipients(account, result.accepted, app.log);
+      // The stored draft keeps followUpDays, so the reminder counts from the actual send.
+      await afterSent(account, draft, result, app.log);
     };
   }
 

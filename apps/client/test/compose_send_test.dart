@@ -43,6 +43,7 @@ class _SendingApi extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
     List<ComposeAttachment> attachments = const [],
   }) {
     sent.add(to);

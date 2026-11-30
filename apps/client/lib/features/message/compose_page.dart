@@ -9,9 +9,11 @@ import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
 import '../../widgets/app_shell.dart';
 import 'failed_sends.dart';
+import 'message_page.dart' show messageProvider;
 import 'pending_sends.dart';
 import 'recipient_field.dart';
 import 'reply_draft.dart';
+import 'reply_later_page.dart' show followUpDayOptions;
 import 'templates.dart';
 import 'scheduled_page.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
@@ -59,6 +61,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   final _ccController = TextEditingController();
   final _subjectController = TextEditingController();
   final _bodyController = TextEditingController();
+  // Days until "nobody answered" reminds; null is off.
+  int? _followUpDays;
   String? _accountId;
   String _signature = '';
   bool _signatureInitialized = false;
@@ -146,6 +150,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     final draft = widget.initialDraft;
     final reply = widget.reply;
     _forwardOf = draft?.forwardOf ?? reply?.forwardOf;
+    // Only a value the picker offers (the API also takes others).
+    _followUpDays = followUpDayOptions.contains(draft?.followUpDays) ? draft?.followUpDays : null;
     _files.addAll(draft?.attachments ?? const []);
     _missingFiles = draft?.missingAttachments ?? const [];
     if (draft != null) {
@@ -286,6 +292,22 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                   TextField(
                     controller: _subjectController,
                     decoration: InputDecoration(labelText: strings.subject),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.alarm),
+                    title: Text(strings.followUpSetting),
+                    trailing: DropdownButton<int?>(
+                      value: _followUpDays,
+                      items: [
+                        for (final days in followUpDayOptions)
+                          DropdownMenuItem(
+                            value: days,
+                            child: Text(strings.followUpDays(days)),
+                          ),
+                      ],
+                      onChanged: (days) => setState(() => _followUpDays = days),
+                    ),
                   ),
                   if (_forwardOf case final forward?
                       when !forward.isEmpty) ...[
@@ -510,6 +532,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
             subject: _subjectController.text,
             body: _bodyController.text,
             sendAt: sendAt,
+            followUpDays: _followUpDays,
             inReplyTo: widget.initialDraft?.inReplyTo ?? widget.reply?.inReplyTo,
             references: widget.initialDraft?.references ??
                 widget.reply?.references ??
@@ -585,6 +608,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         subject: _subjectController.text,
         body: _bodyController.text,
         delaySeconds: delay,
+        followUpDays: _followUpDays,
         inReplyTo: inReplyTo,
         references: references,
         // Parts already travel inside original.eml; listing them too would duplicate them.
@@ -633,7 +657,11 @@ class _ComposePageState extends ConsumerState<ComposePage> {
 
     // Detached from this page on purpose: the composer closes right after sending.
     unawaited(_reportFailure(
-        client, receipt, strings, messenger, router, failedSends, files));
+        client, receipt, strings, messenger, router, failedSends, files,
+        onSent: inReplyTo == null
+            // A sent reply clears the original's "reply later" mark on the server.
+            ? null
+            : () => container.invalidate(messageProvider)));
 
     // Pushed pages (recovery compose) pop so the composer underneath keeps its input.
     if (!mounted) return;
@@ -710,9 +738,11 @@ Future<void> _reportFailure(
   ScaffoldMessengerState messenger,
   GoRouter router,
   FailedSendsNotifier failedSends,
-  List<ComposeAttachment> files,
-) async {
+  List<ComposeAttachment> files, {
+  void Function()? onSent,
+}) async {
   final outcome = await awaitSendOutcome(client, receipt);
+  if (outcome == null) onSent?.call();
   final serverDraft = outcome?.draft;
   if (outcome == null || serverDraft == null) return;
   // The server drops the bytes; the app still has them for the retry.
