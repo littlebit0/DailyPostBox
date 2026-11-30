@@ -59,10 +59,10 @@ export class MailSyncWorker {
 
   async startAccount(account: MailAccount): Promise<void> {
     if (supportsImapIdle(account)) {
+      // Switching a polled account (e.g. after re-validation found IDLE).
+      let fromPolling = false;
       if (!this.stopHandlers.has(account.id)) {
-        // Switching a polled account (e.g. after re-validation found IDLE):
-        // mail since the last poll raised no IDLE event, so the sync below announces it.
-        if (this.pollingTimers.has(account.id)) this.announceNextSync.add(account.id);
+        fromPolling = this.pollingTimers.has(account.id);
         await this.startImapAccount(account);
       }
       // The watcher stopped on rejected credentials; a sync would fail the
@@ -70,6 +70,13 @@ export class MailSyncWorker {
       if (!this.stopHandlers.has(account.id) &&
         account.syncErrorCode === "authentication") {
         return;
+      }
+      if (fromPolling) {
+        // A poll already running took its UID snapshot before the watcher opened
+        // the mailbox: let it finish, then sync anew and announce what it finds,
+        // since that mail raised no IDLE event.
+        await this.syncPromises.get(account.id)?.catch(() => undefined);
+        this.announceNextSync.add(account.id);
       }
       await this.syncAccount(account).catch(() => undefined);
       return;

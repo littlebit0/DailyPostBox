@@ -331,3 +331,66 @@ test("re-validation that finds IDLE on a polled account announces mail from its 
     await syncWorker.stop();
   }
 });
+
+test("re-validation during a running poll syncs again after the watcher starts", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = customAccount();
+  await accounts.addAccount(account);
+  const notified: string[] = [];
+  let syncs = 0;
+  let watches = 0;
+  let releasePoll: () => void = () => undefined;
+  const syncWorker = new MailSyncWorker(accounts, {
+    fetchLatestBatches: async (
+      _target: MailAccount,
+      _mailbox: string,
+      _limit: unknown,
+      onBatch: (items: unknown[]) => Promise<void>
+    ) => {
+      syncs += 1;
+      // The second sync is a poll whose UID snapshot predates the watcher.
+      if (syncs === 2) await new Promise<void>((resolve) => { releasePoll = resolve; });
+      // Arrived after that snapshot, before the watcher opened the mailbox.
+      if (syncs === 3) {
+        await onBatch([{
+          accountId: account.id, providerMessageId: "71", mailbox: "INBOX",
+          from: "a@example.com", subject: "during the poll", receivedAt: new Date(),
+          arrivedAt: new Date(Date.now() + 1000), hasAttachments: false
+        }]);
+      }
+      return undefined;
+    },
+    watch: async () => {
+      watches += 1;
+      return async () => undefined;
+    }
+  } as unknown as ImapReceiver, {} as Pop3Receiver, {
+    notifyNewMessage: async (_targets, message) => {
+      notified.push(message.providerMessageId);
+    }
+  } as PushNotifier, {
+    mailbox: "INBOX",
+    pop3PollIntervalMs: 60_000,
+    imapReconnectBaseDelayMs: 1,
+    imapReconnectMaxDelayMs: 1,
+    backfillYieldMs: 0
+  });
+  try {
+    await syncWorker.startAccount(account);
+    const poll = syncWorker.syncAccount(account);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    account.incomingCapabilities = capabilities(true);
+    const resumed = syncWorker.resumeAccount(account);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    releasePoll();
+    await poll;
+    await resumed;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(watches, 1);
+    assert.equal(syncs, 3);
+    assert.deepEqual(notified, ["71"]);
+    assert.equal((await accounts.listInbox("demo-user")).some((m) => m.providerMessageId === "71"), true);
+  } finally {
+    await syncWorker.stop();
+  }
+});
