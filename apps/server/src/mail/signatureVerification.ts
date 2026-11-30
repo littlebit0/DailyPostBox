@@ -107,7 +107,7 @@ export async function verifySignedMessage(
   try {
     if (protocol === "application/pgp-signature") return await verifyOpenPgp(split, sender, options.now);
     if (protocol === "application/pkcs7-signature" || protocol === "application/x-pkcs7-signature") {
-      return await verifySmime(split.signed, decodeBody(split.signature), sender, options);
+      return await verifyDetachedSmime(split.signed, decodeBody(split.signature), sender, options);
     }
     return { status: "unsupported" };
   } catch {
@@ -176,40 +176,117 @@ function allowsEmailSigning(certificate: pkijs.Certificate): boolean {
 const pemToCertificate = (pem: string) =>
   pkijs.Certificate.fromBER(new Uint8Array(Buffer.from(pem.replace(/-----[^-]+-----|\s+/g, ""), "base64")));
 
-async function verifySmime(
+// One CMS SignedData; bytes after the structure are not covered by the signature.
+function parseSignedData(der: Buffer): pkijs.SignedData | null {
+  const parsed = asn1js.fromBER(new Uint8Array(der));
+  if (parsed.offset === -1 || parsed.offset !== der.byteLength) return null;
+  const info = new pkijs.ContentInfo({ schema: parsed.result });
+  if (info.contentType !== pkijs.ContentInfo.SIGNED_DATA) return null;
+  return new pkijs.SignedData({ schema: info.content });
+}
+
+// The signer's own claim of when it signed (CMS signingTime attribute).
+function signingTimeOf(signedData: pkijs.SignedData): Date | undefined {
+  const attribute = signedData.signerInfos[0]?.signedAttrs?.attributes.find(
+    (item) => item.type === "1.2.840.113549.1.9.5"
+  );
+  const value = attribute?.values[0] as { toDate?: () => Date } | undefined;
+  return value?.toDate?.();
+}
+
+/**
+ * The content of an opaque S/MIME signed message (RFC 8551 §3.5.2:
+ * application/pkcs7-mime; smime-type=signed-data) with its parsed CMS.
+ * Null when the message is not one; `content` is null when the CMS cannot
+ * be read.
+ */
+export function openOpaqueSigned(raw: Buffer): { signedData: pkijs.SignedData | null; content: Buffer | null } | null {
+  const top = splitPart(raw);
+  const type = top.headers.get("content-type");
+  if (!/^application\/(x-)?pkcs7-mime\b/i.test(type ?? "")) return null;
+  if (param(type, "smime-type")?.toLowerCase() !== "signed-data") return null;
+  try {
+    const signedData = parseSignedData(decodeBody(top));
+    const eContent = signedData?.encapContentInfo.eContent;
+    // The same bytes PKI.js verifies (getValue joins a constructed string).
+    if (!signedData || !(eContent instanceof asn1js.OctetString)) return { signedData: null, content: null };
+    return { signedData, content: Buffer.from(eContent.getValue()) };
+  } catch {
+    return { signedData: null, content: null };
+  }
+}
+
+/**
+ * Checks an opaque S/MIME signed message with the same certificate, sender
+ * and trusted-root rules as a multipart/signed one, and returns the signed
+ * content (a MIME entity) whatever the result. Null when the message is not
+ * an opaque signed message.
+ */
+export async function verifyOpaqueSignedMessage(
+  raw: Buffer,
+  from: string,
+  options: { trustedRoots?: readonly string[]; now?: Date } = {}
+): Promise<{ check: SignatureCheck; content: Buffer | null } | null> {
+  const opened = openOpaqueSigned(raw);
+  if (!opened) return null;
+  if (!opened.signedData || !opened.content) return { check: { status: "invalid" }, content: opened.content };
+  try {
+    const check = await verifySmime(opened.signedData, opened.content, addressOf(from), options);
+    return { check, content: opened.content };
+  } catch {
+    return { check: { status: "invalid" }, content: opened.content };
+  }
+}
+
+async function verifyDetachedSmime(
   signed: Buffer,
   der: Buffer,
   sender: string,
   options: { trustedRoots?: readonly string[]; now?: Date }
 ): Promise<SignatureCheck> {
-  // Bytes after the CMS structure are not covered by the signature.
-  const parsed = asn1js.fromBER(new Uint8Array(der));
-  if (parsed.offset === -1 || parsed.offset !== der.byteLength) return { status: "invalid" };
-  const info = new pkijs.ContentInfo({ schema: parsed.result });
-  if (info.contentType !== pkijs.ContentInfo.SIGNED_DATA) return { status: "invalid" };
-  const signedData = new pkijs.SignedData({ schema: info.content });
+  const signedData = parseSignedData(der);
+  if (!signedData) return { status: "invalid" };
   // Detached signature only: with embedded content, PKI.js verifies that
   // content instead of the displayed part.
   if (signedData.encapContentInfo.eContent) return { status: "invalid" };
+  return verifySmime(signedData, signed, sender, options);
+}
+
+async function verifySmime(
+  signedData: pkijs.SignedData,
+  signed: Buffer,
+  sender: string,
+  options: { trustedRoots?: readonly string[]; now?: Date }
+): Promise<SignatureCheck> {
+  const now = options.now ?? new Date();
   const data = new Uint8Array(signed).buffer;
-  const verify = (checkChain: boolean) =>
+  // No chainDate: signature only. With one: also the chain to a trusted root at that time.
+  const verify = (chainDate?: Date) =>
     signedData.verify({
       signer: 0,
       data,
-      checkChain,
-      checkDate: options.now ?? new Date(),
-      trustedCerts: checkChain ? (options.trustedRoots ?? rootCertificates).map(pemToCertificate) : [],
+      checkChain: chainDate !== undefined,
+      checkDate: chainDate ?? now,
+      trustedCerts: chainDate ? (options.trustedRoots ?? rootCertificates).map(pemToCertificate) : [],
       extendedMode: true
     }).catch((error: unknown) => error as pkijs.SignedDataVerifyResult);
 
-  const plain = await verify(false);
+  const plain = await verify();
   if (!plain.signatureVerified) return { status: "invalid" };
   const certificate = plain.signerCertificate;
   if (!certificate || !certificateEmails(certificate).includes(sender)) {
     return { status: "mismatch", signer: certificate ? certificateEmails(certificate)[0] : undefined };
   }
-  const chained = await verify(true);
+  // Expired now, or already expired when (the signer says) it signed. The
+  // chain is then checked at signing time so an otherwise trusted signer
+  // reads "expired" rather than "untrusted". Revocation (CRL/OCSP) is not checked.
+  const notAfter = certificate.notAfter.value;
+  const signingTime = signingTimeOf(signedData);
+  const expired = notAfter < now || (signingTime !== undefined && notAfter < signingTime);
+  const chainDate = !expired ? now : signingTime && signingTime <= notAfter ? signingTime : notAfter;
+  const chained = await verify(chainDate);
   if (!chained.signatureVerified) return { status: "untrusted", signer: sender };
   if (!allowsEmailSigning(certificate)) return { status: "untrusted", signer: sender };
+  if (expired) return { status: "expired", signer: sender };
   return { status: "verified", signer: sender, keySource: "certificate" };
 }

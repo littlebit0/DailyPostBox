@@ -169,8 +169,10 @@ export interface SignatureCheck {
   // invalid: the content was changed or the signature is broken.
   // mismatch: the signing certificate is someone other than the sender.
   // untrusted: good signature, certificate not chained to a trusted root.
+  // expired: good signature from the sender's trusted certificate, but the
+  // certificate has expired (now, or before the signing time it claims).
   // unknown_signer: no key to check an OpenPGP signature with.
-  status: "verified" | "invalid" | "mismatch" | "untrusted" | "unknown_signer" | "unsupported";
+  status: "verified" | "invalid" | "mismatch" | "untrusted" | "expired" | "unknown_signer" | "unsupported";
   signer?: string;
   keySource?: "autocrypt" | "certificate";
 }

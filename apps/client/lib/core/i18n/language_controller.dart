@@ -375,6 +375,9 @@ class AppStrings {
         'untrusted' => _ko
             ? '서명은 맞지만 신뢰할 수 있는 인증서가 아닙니다'
             : 'Signature is valid, but the certificate is not trusted',
+        'expired' => _ko
+            ? '서명은 맞지만 인증서가 만료되었습니다${signer == null ? '' : ' · $signer'}'
+            : 'Signature is valid, but the certificate has expired${signer == null ? '' : ' · $signer'}',
         'unknown_signer' => _ko
             ? '서명된 메일 · 확인할 공개 키가 메일에 없습니다'
             : 'Signed message · no public key in the message to check it',
@@ -385,6 +388,9 @@ class AppStrings {
   String get encryptedMailStatus => _ko
       ? '암호화된 메일 · 복호화는 아직 지원하지 않습니다'
       : 'Encrypted message · decryption is not supported yet';
+  String get encryptedMailBody => _ko
+      ? '암호화된 메일이라 이 앱에서는 아직 읽을 수 없습니다. 이 메일을 복호화할 수 있는 다른 메일 앱에서 열어 주세요.'
+      : 'This message is encrypted, so it cannot be read in this app yet. Open it in a mail app that can decrypt it.';
   String remoteImagesBlocked(int count) =>
       _ko ? '원격 이미지 $count개 차단됨' : '$count remote images blocked';
   String get showImagesOnce => _ko ? '이번만 보기' : 'Show this time';
