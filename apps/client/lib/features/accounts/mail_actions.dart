@@ -102,9 +102,10 @@ Future<void> performMailAction(
   final client = container.read(mailApiClientProvider);
   final pending = container.read(pendingMovesProvider.notifier);
 
-  void report(String text, {VoidCallback? undo}) {
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason> report(
+      String text, {VoidCallback? undo}) {
     messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(SnackBar(
+    return messenger.showSnackBar(SnackBar(
       content: Text(text),
       duration: undoWindow,
       action: undo == null
@@ -203,16 +204,23 @@ Future<void> performMailAction(
       }
       final key = pendingKey(accountId, message.id);
       var undone = false;
+      var committed = false;
+      var shown = true;
       pending.hide(key);
       report(
         action == MailAction.trash ? strings.movedToTrash : strings.archived,
         undo: () {
+          // Too late once the move started; the button must not pretend.
+          if (committed) return;
           undone = true;
           pending.show(key);
         },
-      );
+      ).closed.then((_) => shown = false);
       await Future<void>.delayed(undoWindow);
       if (undone) return;
+      committed = true;
+      // A screen reader can keep the snackbar open past its duration.
+      if (shown) messenger.hideCurrentSnackBar();
       try {
         await client.moveMessage(
           accountId: accountId,

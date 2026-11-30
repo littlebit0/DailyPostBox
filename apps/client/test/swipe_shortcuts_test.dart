@@ -181,6 +181,21 @@ void main() {
     expect(api.moves, ['archive']);
   });
 
+  testWidgets('once the move starts, a lingering undo button is taken away',
+      (tester) async {
+    // With a screen reader on, a snack bar with an action stays up.
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(accessibleNavigation: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final (_, api) = await _app(tester);
+    await tester.drag(find.text('Plan'), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(api.moves, ['archive']);
+    expect(find.text('실행 취소'), findsNothing);
+  });
+
   testWidgets('a swipe can be set to toggle read instead', (tester) async {
     final (_, api) = await _app(tester,
         swipe: (start: MailAction.toggleRead, end: MailAction.none));
