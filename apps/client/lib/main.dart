@@ -22,6 +22,7 @@ Future<void> main() async {
   final privacy = await loadPrivacyPreferences();
   final recentSearches = await loadRecentSearches();
   final markReadOnOpen = await loadMarkReadOnOpen();
+  final threadView = await loadThreadView();
 
   runApp(
     ProviderScope(
@@ -31,6 +32,7 @@ Future<void> main() async {
         initialPrivacyPreferencesProvider.overrideWithValue(privacy),
         initialRecentSearchesProvider.overrideWithValue(recentSearches),
         initialMarkReadOnOpenProvider.overrideWithValue(markReadOnOpen),
+        initialThreadViewProvider.overrideWithValue(threadView),
       ],
       child: const DailyPostBoxApp(),
     ),
