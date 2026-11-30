@@ -671,9 +671,14 @@ Future<void> _unsubscribe(
     } else {
       if (!await openExternalBrowser(url)) throw StateError('browser');
       // The page finishes it; the app only remembers the choice.
-      await client
-          .markUnsubscribed(senderAddressOf(item.sender), autoArchive)
-          .catchError((Object _) {});
+      try {
+        await client.markUnsubscribed(senderAddressOf(item.sender), autoArchive);
+      } catch (_) {
+        // The page still finishes it; only the remembered choice was lost.
+        messenger?.showSnackBar(
+            SnackBar(content: Text(strings.unsubscribeRecordFailed)));
+        return;
+      }
     }
     // The server recorded the sender; settings must show it.
     container.invalidate(mailRulesProvider);

@@ -110,8 +110,10 @@ export function postOneClickUnsubscribe(
       },
       timeout: options.timeoutMs ?? 10_000
     }, (response) => {
-      response.resume(); // the answer body is not needed
       const status = response.statusCode ?? 0;
+      // The body is not needed: close now so a server that keeps sending
+      // cannot hold the socket (timeout only counts idle time).
+      req.destroy();
       if (status >= 200 && status < 300) resolve(status);
       else reject(new OneClickError(`Unsubscribe server answered ${status}`));
     });

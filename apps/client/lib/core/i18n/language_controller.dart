@@ -157,6 +157,9 @@ class AppStrings {
       _ko ? '수신 거부 메일을 보냈습니다' : 'Unsubscribe email sent';
   String get unsubscribeFailed =>
       _ko ? '수신 거부를 처리하지 못했습니다' : 'Could not unsubscribe';
+  String get unsubscribeRecordFailed => _ko
+      ? '브라우저에서 수신 거부를 마치세요. 이 보낸 사람을 목록에 저장하지 못해 이후 메일은 자동 보관되지 않습니다'
+      : 'Finish unsubscribing in the browser. This sender could not be saved, so later mail will not be archived';
   String get from => _ko ? '보낸 사람' : 'From';
   String get to => _ko ? '받는 사람' : 'To';
   String get invalidRecipient =>
