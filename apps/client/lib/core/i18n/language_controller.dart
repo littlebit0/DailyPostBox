@@ -256,6 +256,28 @@ class AppStrings {
   String get categoryPerson => _ko ? '사람' : 'People';
   String get categoryNotification => _ko ? '알림' : 'Notifications';
   String get categoryNewsletter => _ko ? '뉴스레터' : 'Newsletters';
+  String get attachFiles => _ko ? '파일 첨부' : 'Attach files';
+  String attachedFilesSummary(int count, String size) =>
+      _ko ? '첨부 $count개 · 합계 $size' : '$count attached · $size total';
+  String attachmentsTooLarge(String limit) => _ko
+      ? '첨부 합계가 $limit를 넘어 보낼 수 없습니다. 큰 파일은 클라우드 링크로 보내세요.'
+      : 'Attachments exceed $limit in total and cannot be sent. Share large files as a cloud link.';
+  String attachmentsOverProviderLimit(String limit) => _ko
+      ? '이 메일 서비스의 일반 첨부 한도($limit)를 넘어 거절될 수 있습니다.'
+      : 'This exceeds the provider\'s attachment limit ($limit) and may be rejected.';
+  String filesNotAttached(List<String> names, String limit, int maxCount) => _ko
+      ? '합계 $limit 또는 $maxCount개를 넘어 붙이지 않았습니다: ${names.join(', ')}'
+      : 'Not attached, over $limit in total or $maxCount files: ${names.join(', ')}';
+  String filesUnreadable(List<String> names) => _ko
+      ? '파일을 읽지 못해 붙이지 않았습니다: ${names.join(', ')}'
+      : 'Could not read, not attached: ${names.join(', ')}';
+  String reattachFiles(List<String> names) => _ko
+      ? '보내지 못한 메일의 첨부는 다시 추가해야 합니다: ${names.join(', ')}'
+      : 'Attach these files again: ${names.join(', ')}';
+  String get previewAttachment => _ko ? '미리보기' : 'Preview';
+  String get openAttachment => _ko ? '기본 앱으로 열기' : 'Open in default app';
+  String get attachmentOpenFailed =>
+      _ko ? '첨부파일을 열지 못했습니다.' : 'Could not open the attachment.';
   String get searchMail => _ko ? '메일 검색' : 'Search mail';
   String get searchHint => _ko
       ? '검색: 제목·보낸 사람·본문 (조건은 ? 버튼)'
