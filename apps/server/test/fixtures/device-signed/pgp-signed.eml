@@ -1,0 +1,44 @@
+From: alice@example.test
+To: bob@example.test
+Subject: =?UTF-8?B?67O07JWIIOuplOydvCDthYzsiqTtirg=?=
+Date: Tue, 01 Dec 2026 07:16:12 +0900
+Message-ID: <5906a9a46a98c322144131cfe60f64f5@example.test>
+In-Reply-To: <parent@example.test>
+References: <root@example.test>
+ <parent@example.test>
+MIME-Version: 1.0
+Autocrypt: addr=alice@example.test; keydata=
+ xjMEaw3uFhYJKwYBBAHaRw8BAQdA4dhE6037MVyC6xlyDHjoZI3cp453YnGYxU6q5NjOJkfNJFRl
+ c3QgT25seSBBbGljZSA8YWxpY2VAZXhhbXBsZS50ZXN0PsLAEwQTFgoAhQWCaw3uFgMLCQcJEEol
+ p52vrJ7ARRQAAAAAABwAIHNhbHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmfpAlSvnh1IrVmGx396
+ CApzGMvtwyjYUoTadmlK6CtJBgUVCggODAQWAAIBAhkBApsDAh4BFiEEihvTjwvVrPJgbsxLSiWn
+ na+snsAAABa8AQDUVa47W2dC8o0iIaX1YvxL+qmJwOfQw2V0oBqta1llgQEAzxyVL8J14o0884t9
+ Hi4ZGcOGLNWR/XYY3/Cz2PZhPwrOOARrDe4WEgorBgEEAZdVAQUBAQdAkgQtkDGo6kv9aHqmlA4P
+ d1QWi9Ce1zddg8LUucgBsgIDAQgHwr4EGBYKAHAFgmsN7hYJEEolp52vrJ7ARRQAAAAAABwAIHNh
+ bHRAbm90YXRpb25zLm9wZW5wZ3Bqcy5vcmfL5juetJhekH6KGBvPwf9jowFxfVAyvjHKbn7ndOh5
+ IgKbDBYhBIob048L1azyYG7MS0olp52vrJ7AAABwIgD/Q/3d16IsMkGytsR2mptnFvDSuv9wR3xW
+ z/dyS4yWVo8A/i9vsDznkHqvwS/GQpUqzy8FXO9w6SSeJREUaPHKzGoG
+Content-Type: multipart/signed; micalg=pgp-sha512; protocol="application/pgp-signature"; boundary="sig-fa3d627a74edda7f72ba6586"
+
+--sig-fa3d627a74edda7f72ba6586
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+7YWM7Iqk7Yq4IOyghOyaqSDshJzrqoXCt+yVlO2YuO2ZlCDrqZTsnbzsnoXri4jri6QuDQrrkZAg
+67KI7Ke4IOykhC4=
+--sig-fa3d627a74edda7f72ba6586
+Content-Type: application/pgp-signature; name="signature.asc"
+Content-Description: OpenPGP digital signature
+Content-Disposition: attachment; filename="signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+Version: Dart PG v2
+Comment: The Dart OpenPGP library
+
+wrkEABYKAGsFAmsN9awWIQSKG9OPC9Ws8mBuzEtKJaedr6yewAkQSiWnna+snsBDFAAAAAAAGgAg
+c2FsdEBub3RhdGlvbnMuZGFydC1wZy5vcmdgbzJhQUEoOm14UzRfQXQ+djReSXdnRFpAP241WCxi
+UQAAS9EBAL1xblfdE54AlUHu8o3cUaMRwVMPKI5HHdINmFoW+sJLAQDpCXjBFP/4J1o7f31JXQSY
+tnsblJKyKYPyDgLgVc7/CA==
+=Sg+j
+-----END PGP SIGNATURE-----
+--sig-fa3d627a74edda7f72ba6586--

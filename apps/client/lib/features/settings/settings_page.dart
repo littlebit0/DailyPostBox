@@ -193,6 +193,7 @@ class SettingsPage extends ConsumerWidget {
                 ),
                 const NotificationSettingsSection(),
                 const MailKeysSection(),
+                const ContactKeysSection(),
               ],
             ),
           ),

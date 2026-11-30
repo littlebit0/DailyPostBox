@@ -22,6 +22,7 @@ class MailKey {
     required this.label,
     required this.data,
     required this.secret,
+    this.emails = const [],
   });
 
   final String id;
@@ -36,8 +37,17 @@ class MailKey {
   /// The file's password or the key's passphrase; empty for an unprotected key.
   final String secret;
 
-  Map<String, String> toJson() =>
-      {'id': id, 'kind': kind.name, 'label': label, 'data': data, 'secret': secret};
+  /// Lower-cased addresses the key belongs to, to match it to an account.
+  final List<String> emails;
+
+  Map<String, Object> toJson() => {
+        'id': id,
+        'kind': kind.name,
+        'label': label,
+        'data': data,
+        'secret': secret,
+        'emails': emails,
+      };
 
   static MailKey? fromJson(Object? json) {
     if (json is! Map) return null;
@@ -50,9 +60,19 @@ class MailKey {
       label: values[1] as String,
       data: values[2] as String,
       secret: values[3] as String,
+      // Keys saved before addresses were stored: the label holds the address.
+      emails: json['emails'] is List
+          ? [for (final email in json['emails'] as List) if (email is String) email]
+          : emailsIn(values[1] as String),
     );
   }
 }
+
+/// Lower-cased email addresses found in [text] (user IDs, labels).
+List<String> emailsIn(String text) => [
+      for (final match in RegExp(r'[^\s<>@,;]+@[^\s<>@,;]+').allMatches(text))
+        match.group(0)!.toLowerCase(),
+    ];
 
 /// Checks a PKCS#12 file and its password; throws [MailCryptoException].
 MailKey smimeKeyFromPkcs12(Uint8List bytes, String password) {
@@ -63,6 +83,7 @@ MailKey smimeKeyFromPkcs12(Uint8List bytes, String password) {
     label: identity.label,
     data: base64Encode(bytes),
     secret: password,
+    emails: identity.emails,
   );
 }
 
@@ -82,6 +103,7 @@ MailKey openPgpKeyFromArmored(String armored, String passphrase) {
     label: user.isEmpty ? keyId : '$user · $keyId',
     data: armored,
     secret: passphrase,
+    emails: [for (final user in key.users) ...emailsIn(user.userID)],
   );
 }
 
@@ -112,21 +134,23 @@ PrivateKeyInterface unlockOpenPgpKey(String armored, String passphrase) {
 
 String _newId() => DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 
+/// The platform secure store that holds mail keys.
+final mailSecureStorage = FlutterSecureStorage(
+  // This device only: no iCloud Keychain sync, no restore onto another device.
+  iOptions: const IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
+  // The legacy keychain needs no keychain-access-groups entitlement or
+  // provisioning profile, which ad-hoc signed macOS builds lack.
+  mOptions: Platform.isMacOS
+      ? const MacOsOptions(usesDataProtectionKeychain: false)
+      : MacOsOptions.defaultOptions,
+);
+
 /// Keys live only in the platform secure store (Keychain, Android Keystore),
 /// never in a file, a backup or on the server.
 class MailKeyStore {
-  MailKeyStore([FlutterSecureStorage? storage]) : _storage = storage ?? _platformStorage;
+  MailKeyStore([FlutterSecureStorage? storage]) : _storage = storage ?? mailSecureStorage;
 
   static const _storageKey = 'mail_private_keys_v1';
-  static final _platformStorage = FlutterSecureStorage(
-    // This device only: no iCloud Keychain sync, no restore onto another device.
-    iOptions: const IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
-    // The legacy keychain needs no keychain-access-groups entitlement or
-    // provisioning profile, which ad-hoc signed macOS builds lack.
-    mOptions: Platform.isMacOS
-        ? const MacOsOptions(usesDataProtectionKeychain: false)
-        : MacOsOptions.defaultOptions,
-  );
 
   final FlutterSecureStorage _storage;
 

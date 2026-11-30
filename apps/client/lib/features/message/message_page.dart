@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -11,11 +12,14 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/i18n/language_controller.dart';
 import '../../services/browser_launcher.dart';
 import '../../services/mail_api_client.dart';
+import '../../services/mail_crypto/contact_keys.dart';
+import '../../services/mail_crypto/mail_crypto_error.dart';
 import '../../services/offline_queue.dart';
 import '../accounts/account_providers.dart';
 import '../ai/ai_settings.dart';
 import '../accounts/folder_page.dart';
 import '../../widgets/app_shell.dart';
+import '../settings/mail_keys_section.dart' show saveContactKeys;
 import '../settings/mail_rules_section.dart';
 import '../settings/notification_settings_section.dart';
 import 'attachment_list.dart';
@@ -528,6 +532,29 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                     },
                     strings.signatureStatus(item.signatureStatus,
                         item.signatureSigner, item.signatureKeySource),
+                  ),
+                // Only a signature the server verified vouches for the key it
+                // carries; saving it lets mail to this sender be encrypted.
+                if (item.signed && item.signatureStatus == 'verified')
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.key_outlined, size: 18),
+                      label: Text(strings.saveSenderKey),
+                      onPressed: () => saveContactKeys(context, ref, () async {
+                        final Uint8List source;
+                        try {
+                          source = await ref.read(mailApiClientProvider).fetchEncryptedSource(
+                                accountId: accountId,
+                                messageId: messageId,
+                                mailbox: mailbox,
+                              );
+                        } catch (_) {
+                          throw const MailCryptoException(MailCryptoError.unavailable);
+                        }
+                        return _senderKeysOffUi(source, item.sender);
+                      }),
+                    ),
                   ),
                 if (item.encrypted)
                   _SecurityStatus(
@@ -1213,3 +1240,7 @@ class _SummaryCardState extends ConsumerState<_SummaryCard> {
     );
   }
 }
+
+// Top level, so the closure sent to the isolate holds only these two values.
+Future<List<ContactKey>> _senderKeysOffUi(Uint8List source, String sender) =>
+    Isolate.run(() => contactKeysFromSignedMail(source, sender));

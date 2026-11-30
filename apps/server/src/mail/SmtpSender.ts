@@ -22,7 +22,8 @@ export class SmtpSender implements MailSender {
     const result = await transporter.sendMail(mailOptions(account, draft));
 
     return {
-      providerMessageId: result.messageId,
+      // nodemailer does not read headers out of raw mail; the device set its Message-ID.
+      providerMessageId: draft.raw ? draft.rawMessageId ?? result.messageId : result.messageId,
       accepted: result.accepted.map(String),
       rejected: result.rejected.map(String)
     };
@@ -70,6 +71,17 @@ export function mailOptions(
   account: Pick<MailAccount, "emailAddress">,
   draft: OutgoingMessageDraft
 ): Record<string, unknown> {
+  if (draft.raw) {
+    // Sent exactly as built on the device: nothing is added to a signed or
+    // encrypted message. Bcc goes only into the SMTP envelope.
+    return {
+      envelope: {
+        from: account.emailAddress,
+        to: [...draft.to, ...(draft.cc ?? []), ...(draft.bcc ?? [])]
+      },
+      raw: draft.raw
+    };
+  }
   return {
     from: account.emailAddress,
     to: draft.to,

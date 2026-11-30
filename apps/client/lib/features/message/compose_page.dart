@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +10,10 @@ import 'package:go_router/go_router.dart';
 import '../ai/ai_settings.dart';
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
+import '../../services/mail_crypto/contact_keys.dart';
+import '../../services/mail_crypto/mail_composer.dart';
+import '../../services/mail_crypto/mail_crypto_error.dart';
+import '../../services/mail_crypto/mail_keys.dart';
 import '../../services/offline_queue.dart';
 import '../../widgets/app_shell.dart';
 import 'failed_sends.dart';
@@ -79,6 +85,27 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   // Picked files still being read; sending now would leave them out.
   bool _readingFiles = false;
   List<String> _missingFiles = const [];
+  // Sign/encrypt on this device with one of the account's own keys.
+  bool _sign = false;
+  bool _encrypt = false;
+  String? _secureKeyId;
+
+  /// This device's keys for [accountEmail] (lower-cased), in import order.
+  List<MailKey> _ownKeys(String? accountEmail) => [
+        for (final key in ref.watch(mailKeysProvider).valueOrNull ?? const <MailKey>[])
+          if (accountEmail != null && key.emails.contains(accountEmail.toLowerCase())) key,
+      ];
+
+  /// The key to sign/encrypt with, or null when neither is on.
+  MailKey? _secureKey(List<MailAccountSummary> accounts) {
+    if (!_sign && !_encrypt) return null;
+    final email = accounts.where((a) => a.id == _accountId).firstOrNull?.emailAddress;
+    final keys = [
+      for (final key in ref.read(mailKeysProvider).valueOrNull ?? const <MailKey>[])
+        if (email != null && key.emails.contains(email.toLowerCase())) key,
+    ];
+    return keys.where((key) => key.id == _secureKeyId).firstOrNull ?? keys.firstOrNull;
+  }
 
   Future<void> _attachFiles() async {
     final picked = await openFiles();
@@ -361,6 +388,10 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                       onChanged: (days) => setState(() => _followUpDays = days),
                     ),
                   ),
+                  ..._secureSection(
+                    strings,
+                    items.where((a) => a.id == _accountId).firstOrNull?.emailAddress,
+                  ),
                   if (_forwardOf case final forward?
                       when !forward.isEmpty) ...[
                     const SizedBox(height: 12),
@@ -606,6 +637,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     if (accountId == null || _sending) return;
     final strings = ref.read(appStringsProvider);
     final messenger = ScaffoldMessenger.of(context);
+    // Scheduled mail waits on the server, which has no key to sign or
+    // encrypt with, and must not hold the plaintext of mail meant to be encrypted.
+    if (_sign || _encrypt) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.secureNoSchedule)));
+      return;
+    }
     // Scheduled mail carries no uploaded files yet: keep the draft instead of
     // sending it later without them.
     if (_files.isNotEmpty || _readingFiles) {
@@ -708,6 +745,14 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       report(strings.attachmentsTooLarge(formatAttachmentSize(maxMailAttachmentBytes)));
       return;
     }
+    final accounts = ref.read(composeAccountsProvider).valueOrNull ?? const <MailAccountSummary>[];
+    final secureKey = _secureKey(accounts);
+    // Forwarded parts are fetched and attached by the server at send time,
+    // outside the device's signature and encryption.
+    if (secureKey != null && !(_forwardOf?.isEmpty ?? true)) {
+      report(strings.secureNoForward);
+      return;
+    }
 
     final files = List<ComposeAttachment>.unmodifiable(_files);
     final client = ref.read(mailApiClientProvider);
@@ -736,9 +781,66 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       references: references,
       followUpDays: _followUpDays,
     );
+    Uint8List? raw;
+    if (secureKey != null) {
+      final contacts = await ref
+          .read(contactKeysProvider.future)
+          .catchError((Object _) => const <ContactKey>[]);
+      void fail(String message) {
+        if (mounted) setState(() => _sending = false);
+        report(message);
+      }
+      try {
+        raw = await _buildSecureMailOffUi(SecureMailRequest(
+          from: accounts.firstWhere((a) => a.id == accountId).emailAddress,
+          to: to,
+          cc: cc,
+          bcc: bcc,
+          subject: sentDraft.subject,
+          body: sentDraft.body,
+          inReplyTo: inReplyTo,
+          references: references,
+          attachments: [
+            for (final file in files)
+              (filename: file.filename, contentType: file.contentType, bytes: file.bytes),
+          ],
+          ownKey: secureKey,
+          sign: _sign,
+          encrypt: _encrypt,
+          contactKeys: contacts,
+        ));
+      } on MissingRecipientKeys catch (error) {
+        fail(strings.missingRecipientKeys(error.addresses));
+        return;
+      } on MailCryptoException catch (error) {
+        fail(strings.mailCryptoError(error.error));
+        return;
+      } catch (_) {
+        fail(strings.mailCryptoError(MailCryptoError.damaged));
+        return;
+      }
+      if (raw.length > maxSecureMailBytes) {
+        fail(strings.secureMailTooLarge);
+        return;
+      }
+    }
     final SendReceipt receipt;
     try {
-      receipt = await client.sendMail(
+      receipt = raw != null
+          ? await client.sendRawMail(
+              idempotencyKey: idempotencyKey,
+              accountId: accountId,
+              raw: raw,
+              to: to,
+              cc: cc,
+              bcc: bcc,
+              subject: sentDraft.subject,
+              delaySeconds: delay,
+              followUpDays: sentDraft.followUpDays,
+              inReplyTo: inReplyTo,
+              references: references,
+            )
+          : await client.sendMail(
         idempotencyKey: idempotencyKey,
         accountId: accountId,
         to: to,
@@ -764,6 +866,13 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         attachments: files,
       );
     } catch (error) {
+      // The outbox stores the draft as text and later sends it as plain
+      // mail: signed or encrypted mail waits here instead.
+      if (raw != null && isMailApiConnectionError(error)) {
+        if (mounted) setState(() => _sending = false);
+        report(strings.secureNoOutbox);
+        return;
+      }
       // Offline: keep it in the outbox and send it once the server is back
       // (forwards need the server to fetch the original, and the outbox
       // does not keep attached files, so those wait here).
@@ -824,6 +933,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     // Detached from this page on purpose: the composer closes right after sending.
     unawaited(_reportFailure(
         client, receipt, strings, messenger, router, failedSends, files,
+        // The server keeps no body of a device-built mail; reopen this copy.
+        localDraft: raw == null ? null : sentDraft,
         onSent: inReplyTo == null
             // A sent reply clears the original's "reply later" mark on the server.
             ? null
@@ -836,6 +947,72 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     } else {
       context.go('/accounts/$accountId/mail');
     }
+  }
+
+  /// Sign/encrypt switches, shown only when this device has a key for the
+  /// sending account; the key's kind (S/MIME or OpenPGP) sets the method.
+  List<Widget> _secureSection(AppStrings strings, String? accountEmail) {
+    final keys = _ownKeys(accountEmail);
+    if (keys.isEmpty) {
+      // Another account, or the key was deleted: nothing may stay switched on.
+      if (_sign || _encrypt) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() => _sign = _encrypt = false);
+        });
+      }
+      return const [];
+    }
+    final selected = keys.where((key) => key.id == _secureKeyId).firstOrNull ?? keys.first;
+    String method(MailKey key) => key.kind == MailKeyKind.smime ? 'S/MIME' : 'OpenPGP';
+    return [
+      Row(
+        children: [
+          const Icon(Icons.lock_outline, size: 20),
+          const SizedBox(width: 8),
+          Expanded(
+            child: keys.length == 1
+                ? Text(
+                    strings.secureMailKey(method(selected), selected.label),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : DropdownButton<String>(
+                    value: selected.id,
+                    isExpanded: true,
+                    items: [
+                      for (final key in keys)
+                        DropdownMenuItem(
+                          value: key.id,
+                          child: Text(
+                            strings.secureMailKey(method(key), key.label),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (id) => setState(() => _secureKeyId = id),
+                  ),
+          ),
+        ],
+      ),
+      Wrap(
+        spacing: 8,
+        children: [
+          FilterChip(
+            avatar: const Icon(Icons.draw_outlined, size: 18),
+            label: Text(strings.signMail),
+            selected: _sign,
+            onSelected: _sending ? null : (value) => setState(() => _sign = value),
+          ),
+          FilterChip(
+            avatar: const Icon(Icons.lock_outline, size: 18),
+            label: Text(strings.encryptMail),
+            selected: _encrypt,
+            onSelected: _sending ? null : (value) => setState(() => _encrypt = value),
+          ),
+        ],
+      ),
+    ];
   }
 
   List<Widget> _attachmentSection(
@@ -900,11 +1077,12 @@ Future<void> _reportFailure(
   FailedSendsNotifier failedSends,
   List<ComposeAttachment> files, {
   void Function()? onSent,
+  ComposeDraft? localDraft,
 }) async {
   final outcome = await awaitSendOutcome(client, receipt);
   if (outcome == null) onSent?.call();
-  final serverDraft = outcome?.draft;
-  if (outcome == null || serverDraft == null) return;
+  final serverDraft = localDraft ?? outcome?.draft;
+  if (outcome == null || outcome.draft == null || serverDraft == null) return;
   // The server drops the bytes; the app still has them for the retry.
   final draft =
       files.isEmpty ? serverDraft : serverDraft.withAttachments(files);
@@ -1077,3 +1255,12 @@ List<bool> acceptWithinLimit(
   }
   return accepted;
 }
+
+/// Largest finished message the server relays (signing and encryption add
+/// base64 layers on top of the attachments).
+const maxSecureMailBytes = 36 * 1024 * 1024;
+
+// RSA, key derivation and encryption run off the UI isolate. Top level, so
+// the closure sent there holds only the request.
+Future<Uint8List> _buildSecureMailOffUi(SecureMailRequest request) =>
+    Isolate.run(() => buildSecureMail(request));

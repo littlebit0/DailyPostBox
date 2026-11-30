@@ -931,6 +931,47 @@ class MailApiClient {
     return SendReceipt(data['id'] as String, remaining);
   }
 
+  /// Queues a message signed and/or encrypted on this device. The server
+  /// relays [raw] unchanged; [to], [cc] and [bcc] are the SMTP envelope (Bcc
+  /// is not in [raw]), [subject] and the reply fields its bookkeeping.
+  Future<SendReceipt> sendRawMail({
+    required String accountId,
+    required Uint8List raw,
+    required List<String> to,
+    required String subject,
+    int delaySeconds = 5,
+    List<String> cc = const [],
+    List<String> bcc = const [],
+    String? inReplyTo,
+    List<String> references = const [],
+    String? idempotencyKey,
+    int? followUpDays,
+  }) async {
+    final elapsed = Stopwatch()..start();
+    final response = await _dio.post(
+      '/mail/send-raw',
+      data: {
+        'accountId': accountId,
+        'to': to,
+        if (cc.isNotEmpty) 'cc': cc,
+        if (bcc.isNotEmpty) 'bcc': bcc,
+        'subject': subject,
+        'raw': base64Encode(raw),
+        'delaySeconds': delaySeconds,
+        if (idempotencyKey != null) 'idempotencyKey': idempotencyKey,
+        if (followUpDays != null) 'followUpDays': followUpDays,
+        if (inReplyTo != null) 'inReplyTo': inReplyTo,
+        if (inReplyTo != null && references.isNotEmpty) 'references': references,
+      },
+      options: Options(sendTimeout: const Duration(minutes: 2)),
+    );
+    final data = response.data as Map<String, dynamic>;
+    final remaining =
+        DateTime.parse(data['sendAt'] as String).difference(DateTime.parse(data['now'] as String)) -
+            elapsed.elapsed;
+    return SendReceipt(data['id'] as String, remaining);
+  }
+
   /// Hands the mail to the server to send at [sendAt], even if the app is closed.
   Future<ScheduledMail> scheduleMail({
     required String accountId,

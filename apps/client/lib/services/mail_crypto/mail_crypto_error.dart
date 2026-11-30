@@ -20,6 +20,9 @@ enum MailCryptoError {
 
   /// The file holds no private key (a certificate or public key only).
   noPrivateKey,
+
+  /// A private key was given where someone's public key or certificate belongs.
+  notPublicKey,
 }
 
 class MailCryptoException implements Exception {

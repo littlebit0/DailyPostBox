@@ -262,4 +262,12 @@ export interface OutgoingMessageDraft {
     size: number;
     content?: Buffer;
   }>;
+  /**
+   * A complete message the app signed and/or encrypted on the device, sent
+   * byte for byte to to/cc/bcc. Dropped once the send settles, like
+   * attachment bytes; never stored or logged.
+   */
+  raw?: Buffer;
+  /** The Message-ID header inside [raw]. */
+  rawMessageId?: string;
 }

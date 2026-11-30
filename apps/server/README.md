@@ -97,13 +97,14 @@ Gmail 전체 메일 접근 권한으로 공개 배포하려면 Google의 OAuth �
 - `POST /accounts/:id/sync`
 - `GET /accounts/:id/messages`
 - `GET /accounts/:accountId/messages/:messageId`
-- `GET /accounts/:accountId/messages/:messageId/encrypted-source` — 암호화 메일(S/MIME·PGP/MIME)의 원문을 그대로 전달합니다. 복호화는 기기에서만 하며 서버는 복호화·저장·기록하지 않습니다. 첨부파일과 같은 로컬 전용 제한을 따릅니다.
+- `GET /accounts/:accountId/messages/:messageId/encrypted-source` — 암호화 메일(S/MIME·PGP/MIME)과 서명 메일(보낸 사람 인증서·공개 키 저장용)의 원문을 그대로 전달합니다. 복호화는 기기에서만 하며 서버는 복호화·저장·기록하지 않습니다. 첨부파일과 같은 로컬 전용 제한을 따릅니다.
 - `POST /auth/:providerId/start`
 - `GET /auth/:providerId/callback`
 - `GET /auth/sessions/:state`
 - `POST /auth/sessions/:state/complete`
 - `GET /mail/inbox`
 - `POST /mail/send`
+- `POST /mail/send-raw` — 기기에서 서명·암호화해 완성한 메일(S/MIME·PGP/MIME)을 바꾸지 않고 SMTP로 보냅니다. 보내는 계정 주소의 서명·암호화 메일만 받고, Bcc는 SMTP 봉투에만 넣습니다. 실행 취소 대기·재시도 키는 `/mail/send`와 같고, 예약 발송과 오프라인 보낼 편지함은 지원하지 않습니다. 원문은 저장·기록하지 않습니다.
 - `POST /devices/push-token`
 
 ## 검증 및 빌드
