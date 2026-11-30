@@ -125,6 +125,28 @@ class MailRulesSection extends ConsumerWidget {
               label: Text(strings.addRule),
             ),
           ),
+          // Undoes a block or category, e.g. a sender blocked by mistake.
+          if (value.senders.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: Text(strings.senderDecisions,
+                  style: Theme.of(context).textTheme.titleSmall),
+            ),
+          for (final MapEntry(key: address, value: decision)
+              in value.senders.entries)
+            ListTile(
+              leading: const Icon(Icons.person_outline),
+              title: Text(address),
+              subtitle: Text(strings.senderDecisionLabel(decision)),
+              trailing: IconButton(
+                tooltip: strings.forgetSenderDecision,
+                onPressed: busy
+                    ? null
+                    : () => _save(context, ref,
+                        (client) => client.decideSender(address, null)),
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ),
         ],
       ),
     );

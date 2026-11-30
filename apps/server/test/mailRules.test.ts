@@ -394,3 +394,31 @@ test("mail the user moved keeps its category and screening in the destination", 
     [["10", "notification", true]]
   );
 });
+
+test("mail moved back to INBOX gets its category and screening again", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  const store = new MailRulesStore(undefined);
+  await store.rememberMoved("a1", message("1", "new@x.example", { messageId: "<m1@x>", category: "notification", screening: true }));
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    rules: store,
+    listMailboxes: async () => [{ path: "INBOX" }, { path: "Archive", role: "archive" }],
+    moveMessage: async () => "42",
+    // A fresh header-only summary, as IMAP gives it.
+    fetchMessageSummary: async (_a: MailAccount, id: string, mailbox: string) =>
+      message(id, "new@x.example", { mailbox, messageId: "<m1@x>" })
+  } as never);
+  const restored = await app.inject({
+    method: "POST",
+    url: "/accounts/a1/messages/10/move?mailbox=Archive",
+    payload: { action: "move", destination: "INBOX" },
+    remoteAddress: "127.0.0.1"
+  });
+  assert.equal(restored.statusCode, 200);
+  const stored = (await accounts.listInbox("demo-user")).find((item) => item.providerMessageId === "42");
+  assert.equal(stored?.category, "notification");
+  assert.equal(stored?.screening, true);
+});
