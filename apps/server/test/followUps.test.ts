@@ -372,3 +372,29 @@ test("a due follow-up whose removal failed to save is retried, not lost", async 
   assert.equal(store.listFollowUps(new Set(["a1"])).length, 0);
   store.stop();
 });
+
+test("a failed save is not written by a save queued right behind it", async () => {
+  const { mkdtemp, readFile, mkdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const fs = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "follow-"));
+  await mkdir(join(dir, "data"));
+  const filePath = join(dir, "data", "follow-ups.json");
+  // The first write fails once (as with ENOSPC); the second succeeds.
+  const realWriteFile = fs.writeFile;
+  let calls = 0;
+  const failing = (async (...args: Parameters<typeof realWriteFile>) => {
+    calls += 1;
+    if (calls === 1) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+    return realWriteFile(...args);
+  }) as typeof realWriteFile;
+  const store = new FollowUpStore(filePath, async () => undefined, undefined, undefined, failing);
+  const first = store.mark(incoming({ providerMessageId: "1", messageId: "<one@x>" }));
+  const second = store.mark(incoming({ providerMessageId: "2", messageId: "<two@x>" }));
+  await assert.rejects(first);
+  await second;
+  const saved = JSON.parse(await readFile(filePath, "utf8"));
+  assert.deepEqual(saved.replyLater.map((mark: { providerMessageId: string }) => mark.providerMessageId), ["2"]);
+  store.stop();
+});

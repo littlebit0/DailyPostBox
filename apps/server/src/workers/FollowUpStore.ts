@@ -80,7 +80,9 @@ export class FollowUpStore {
      * Reminders already due at startup wait this long, so the first sync
      * can import a reply that came in while the server was off.
      */
-    private readonly startupGraceMs = 10 * 60_000
+    private readonly startupGraceMs = 10 * 60_000,
+    // Tests inject a failing write here.
+    private readonly write: typeof writeFile = writeFile
   ) {}
 
   async load(): Promise<void> {
@@ -117,51 +119,57 @@ export class FollowUpStore {
   }
 
   async mark(message: IncomingMessageSummary): Promise<ReplyLaterMark> {
-    const mark: ReplyLaterMark = {
-      accountId: message.accountId,
-      providerMessageId: message.providerMessageId,
-      messageId: message.messageId,
-      markedAt: new Date(this.clock.now()).toISOString()
-    };
-    const key = markKey(mark.accountId, mark.providerMessageId);
-    const before = this.marks.get(key);
-    this.marks.set(key, mark);
-    try {
-      await this.persist();
-    } catch (error) {
-      // Reported as failed, so a later write must not save it either.
-      if (before) this.marks.set(key, before);
-      else this.marks.delete(key);
-      throw error;
-    }
-    return mark;
+    return this.serial(async () => {
+      const mark: ReplyLaterMark = {
+        accountId: message.accountId,
+        providerMessageId: message.providerMessageId,
+        messageId: message.messageId,
+        markedAt: new Date(this.clock.now()).toISOString()
+      };
+      const key = markKey(mark.accountId, mark.providerMessageId);
+      const before = this.marks.get(key);
+      this.marks.set(key, mark);
+      try {
+        await this.persist();
+      } catch (error) {
+        // Reported as failed, so a later write must not save it either.
+        if (before) this.marks.set(key, before);
+        else this.marks.delete(key);
+        throw error;
+      }
+      return mark;
+    });
   }
 
   async unmark(accountId: string, providerMessageId: string): Promise<boolean> {
-    const key = markKey(accountId, providerMessageId);
-    const before = this.marks.get(key);
-    if (!before) return false;
-    this.marks.delete(key);
-    try {
-      await this.persist();
-    } catch (error) {
-      this.marks.set(key, before);
-      throw error;
-    }
-    return true;
+    return this.serial(async () => {
+      const key = markKey(accountId, providerMessageId);
+      const before = this.marks.get(key);
+      if (!before) return false;
+      this.marks.delete(key);
+      try {
+        await this.persist();
+      } catch (error) {
+        this.marks.set(key, before);
+        throw error;
+      }
+      return true;
+    });
   }
 
   /** A sent reply clears the "reply later" mark of the message it answers. */
   async replied(accountId: string, inReplyTo: string | undefined): Promise<void> {
-    if (!inReplyTo) return;
-    let changed = false;
-    for (const [key, mark] of this.marks) {
-      if (mark.accountId === accountId && mark.messageId === inReplyTo) {
-        this.marks.delete(key);
-        changed = true;
+    return this.serial(async () => {
+      if (!inReplyTo) return;
+      let changed = false;
+      for (const [key, mark] of this.marks) {
+        if (mark.accountId === accountId && mark.messageId === inReplyTo) {
+          this.marks.delete(key);
+          changed = true;
+        }
       }
-    }
-    if (changed) await this.persist();
+      if (changed) await this.persist();
+    });
   }
 
   // Follow-ups
@@ -175,62 +183,70 @@ export class FollowUpStore {
   async addFollowUp(
     item: Omit<FollowUp, "id" | "createdAt">
   ): Promise<FollowUp> {
-    const followUp: FollowUp = {
-      ...item,
-      id: randomUUID(),
-      createdAt: new Date(this.clock.now()).toISOString()
-    };
-    this.followUps.set(followUp.id, followUp);
-    try {
-      await this.persist();
-    } catch (error) {
-      // Not listed as waiting when it was never saved or timed.
-      this.followUps.delete(followUp.id);
-      throw error;
-    }
-    this.arm(followUp);
-    return followUp;
+    return this.serial(async () => {
+      const followUp: FollowUp = {
+        ...item,
+        id: randomUUID(),
+        createdAt: new Date(this.clock.now()).toISOString()
+      };
+      this.followUps.set(followUp.id, followUp);
+      try {
+        await this.persist();
+      } catch (error) {
+        // Not listed as waiting when it was never saved or timed.
+        this.followUps.delete(followUp.id);
+        throw error;
+      }
+      this.arm(followUp);
+      return followUp;
+    });
   }
 
   async cancelFollowUp(id: string): Promise<boolean> {
-    const item = this.followUps.get(id);
-    if (!item) return false;
-    this.followUps.delete(id);
-    this.disarm(id);
-    try {
-      await this.persist();
-    } catch (error) {
-      // Still in the file, so it would come back after a restart: keep it.
-      this.followUps.set(id, item);
-      this.arm(item);
-      throw error;
-    }
-    return true;
+    return this.serial(async () => {
+      const item = this.followUps.get(id);
+      if (!item) return false;
+      this.followUps.delete(id);
+      this.disarm(id);
+      try {
+        await this.persist();
+      } catch (error) {
+        // Still in the file, so it would come back after a restart: keep it.
+        this.followUps.set(id, item);
+        this.arm(item);
+        throw error;
+      }
+      return true;
+    });
   }
 
   /** Incoming mail that answers a sent message ends its follow-up. */
   async incoming(message: IncomingMessageSummary): Promise<void> {
-    const answered = new Set([message.inReplyTo, ...(message.references ?? [])].filter(Boolean));
-    if (answered.size === 0) return;
-    let changed = false;
-    for (const item of [...this.followUps.values()]) {
-      if (item.accountId === message.accountId && answered.has(item.messageId)) {
-        this.followUps.delete(item.id);
-        this.disarm(item.id);
-        changed = true;
+    return this.serial(async () => {
+      const answered = new Set([message.inReplyTo, ...(message.references ?? [])].filter(Boolean));
+      if (answered.size === 0) return;
+      let changed = false;
+      for (const item of [...this.followUps.values()]) {
+        if (item.accountId === message.accountId && answered.has(item.messageId)) {
+          this.followUps.delete(item.id);
+          this.disarm(item.id);
+          changed = true;
+        }
       }
-    }
-    if (changed) await this.persist();
+      if (changed) await this.persist();
+    });
   }
 
   async removeAccount(accountId: string): Promise<void> {
-    for (const [key, mark] of this.marks) if (mark.accountId === accountId) this.marks.delete(key);
-    for (const item of [...this.followUps.values()]) {
-      if (item.accountId !== accountId) continue;
-      this.followUps.delete(item.id);
-      this.disarm(item.id);
-    }
-    await this.persist();
+    return this.serial(async () => {
+      for (const [key, mark] of this.marks) if (mark.accountId === accountId) this.marks.delete(key);
+      for (const item of [...this.followUps.values()]) {
+        if (item.accountId !== accountId) continue;
+        this.followUps.delete(item.id);
+        this.disarm(item.id);
+      }
+      await this.persist();
+    });
   }
 
   stop(): void {
@@ -256,21 +272,26 @@ export class FollowUpStore {
   }
 
   private async fire(id: string): Promise<void> {
-    const item = this.followUps.get(id);
+    const item = await this.serial(async () => {
+      const item = this.followUps.get(id);
+      if (!item) return undefined;
+      // Announced once: removed before the push so a crash cannot repeat it.
+      this.followUps.delete(id);
+      try {
+        await this.persist();
+      } catch (error) {
+        // Not announced yet: keep it and try again a minute later.
+        this.followUps.set(id, item);
+        this.arm(item, this.clock.now() + persistRetryMs);
+        console.warn("follow-up:persist-failed", {
+          error: error instanceof Error ? error.message : String(error)
+        });
+        return undefined;
+      }
+      return item;
+    });
     if (!item) return;
-    // Announced once: removed before the push so a crash cannot repeat it.
-    this.followUps.delete(id);
-    try {
-      await this.persist();
-    } catch (error) {
-      // Not announced yet: keep it and try again a minute later.
-      this.followUps.set(id, item);
-      this.arm(item, this.clock.now() + persistRetryMs);
-      console.warn("follow-up:persist-failed", {
-        error: error instanceof Error ? error.message : String(error)
-      });
-      return;
-    }
+    // Outside the queue: a slow push must not hold up other changes.
     try {
       await this.onDue(item);
     } catch (error) {
@@ -278,6 +299,18 @@ export class FollowUpStore {
         error: error instanceof Error ? error.message : String(error)
       });
     }
+  }
+
+  private queue: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Runs one change, its save and any rollback before the next change starts,
+   * so a later save never writes a change that is about to be rolled back.
+   */
+  private serial<T>(change: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(change, change);
+    this.queue = run.catch(() => undefined);
+    return run;
   }
 
   private persist(): Promise<void> {
@@ -291,7 +324,7 @@ export class FollowUpStore {
       await mkdir(dirname(filePath), { recursive: true });
       const temp = `${filePath}.tmp`;
       // Subjects and addresses: readable by the owner only.
-      await writeFile(temp, JSON.stringify(snapshot, null, 2), { mode: 0o600 });
+      await this.write(temp, JSON.stringify(snapshot, null, 2), { mode: 0o600 });
       await rename(temp, filePath);
     });
     return this.writeChain;
