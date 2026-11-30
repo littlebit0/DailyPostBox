@@ -62,7 +62,8 @@ class _RulesApi extends MailApiClient {
       const [];
 }
 
-Future<(ProviderContainer, _RulesApi)> _app(WidgetTester tester) async {
+Future<(ProviderContainer, _RulesApi)> _app(WidgetTester tester,
+    {List<MailSummary> Function()? mails}) async {
   final api = _RulesApi();
   await tester.binding.setSurfaceSize(const Size(1400, 1100));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -72,7 +73,9 @@ Future<(ProviderContainer, _RulesApi)> _app(WidgetTester tester) async {
         mailApiClientProvider.overrideWithValue(api),
         accountsProvider.overrideWith((ref) async => const [_account]),
         providersProvider.overrideWith((ref) async => const []),
-        accountMessagesProvider.overrideWith((ref, id) async => [
+        accountMessagesProvider.overrideWith((ref, id) async =>
+            mails?.call() ??
+            [
               _mail('1'),
               _mail('2', screening: true),
             ]),
@@ -119,6 +122,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('subject 2'), findsOneWidget);
     expect(find.text('subject 1'), findsNothing);
+  });
+
+  testWidgets('the list shows all again when the screening tab goes away',
+      (tester) async {
+    var mails = [_mail('1'), _mail('2', screening: true)];
+    final (container, _) = await _app(tester, mails: () => mails);
+    container.read(appRouterProvider).go('/accounts/account-1/mail');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ChoiceChip, '심사 대기'));
+    await tester.pumpAndSettle();
+    mails = [_mail('1'), _mail('2')];
+    container.invalidate(accountMessagesProvider);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ChoiceChip, '심사 대기'), findsNothing);
+    expect(find.text('subject 1'), findsOneWidget);
+    expect(find.text('subject 2'), findsOneWidget);
   });
 
   testWidgets('a sender is allowed or blocked from the message',

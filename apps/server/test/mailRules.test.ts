@@ -15,6 +15,7 @@ import {
 import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
 import { MailSyncWorker } from "../src/workers/MailSyncWorker.js";
 import { SnoozeStore } from "../src/workers/SnoozeStore.js";
+import { notifyWokenMessage } from "../src/workers/snoozeWake.js";
 
 const created = new Date(Date.UTC(2026, 0, 1));
 const later = new Date(Date.UTC(2026, 0, 2));
@@ -194,8 +195,41 @@ test("search results follow sender decisions", async () => {
     accounts,
     snoozes: new SnoozeStore(undefined, () => undefined),
     rules: store,
-    searchMessages: async () => [message("1", "spam@x.example"), message("2", "digest@x.example")]
+    searchMessages: async () => [
+      message("1", "spam@x.example"),
+      message("2", "digest@x.example"),
+      message("3", "new@x.example"),
+      message("4", "shop@x.example")
+    ],
+    listMailboxes: async () => [{ path: "Archive" }],
+    listMailboxMessages: async (_a: MailAccount, mailbox: string) => [
+      message("5", "spam@x.example", { mailbox }),
+      message("6", "digest@x.example", { mailbox })
+    ]
   } as never);
+  // Stored copies keep what arrival decided; the IMAP result has neither.
+  await accounts.saveIncomingMessage(message("3", "new@x.example", { screening: true }));
+  await accounts.saveIncomingMessage(message("4", "shop@x.example", { category: "notification" }));
   const found = (await app.inject({ url: "/accounts/a1/search?q=hi", remoteAddress: "127.0.0.1" })).json();
-  assert.deepEqual(found.map((item: { id: string; category: string }) => [item.id, item.category]), [["2", "newsletter"]]);
+  assert.deepEqual(
+    found.map((item: { id: string; category: string; screening?: boolean }) => [item.id, item.category, item.screening ?? false]),
+    [["2", "newsletter", false], ["3", "person", true], ["4", "notification", false]]
+  );
+  const folder = (await app.inject({ url: "/accounts/a1/mailboxes/messages?mailbox=Archive", remoteAddress: "127.0.0.1" })).json();
+  assert.deepEqual(folder.map((item: { id: string; category: string }) => [item.id, item.category]), [["6", "newsletter"]]);
+});
+
+test("a woken snooze from a sender blocked meanwhile stays silent", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  await accounts.saveIncomingMessage(message("1", "spam@x.example"));
+  await accounts.saveIncomingMessage(message("2", "friend@x.example"));
+  const rules = new MailRulesStore(undefined);
+  await rules.decide("spam@x.example", "block");
+  const pushed: string[] = [];
+  const push = { notifyNewMessage: async (_t: unknown, item: IncomingMessageSummary) => { pushed.push(item.providerMessageId); } } as unknown as PushNotifier;
+  for (const id of ["1", "2"]) {
+    await notifyWokenMessage({ accounts, push, rules }, { accountId: "a1", messageKey: id, wakeAt: later.toISOString() });
+  }
+  assert.deepEqual(pushed, ["2"]);
 });

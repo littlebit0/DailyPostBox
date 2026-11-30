@@ -561,7 +561,7 @@ export async function registerRoutes(
       return reply.code(404).send({ error: "Mailbox not found" });
     }
     const messages = await deps.listMailboxMessages(account, mailbox);
-    return messages.map((message) => ({
+    return applyDecisions(messages).map((message) => ({
       ...message,
       id: message.providerMessageId,
       receivedAt: message.receivedAt.toISOString(),
@@ -665,7 +665,14 @@ export async function registerRoutes(
       throw error;
     }
 
-    const messages = await deps.searchMessages(account, query);
+    // IMAP results lack what arrival decided (screening, rule category);
+    // the stored copy of the same message has it.
+    const stored = await deps.accounts.listInbox(demoUserId);
+    const messages = (await deps.searchMessages(account, query)).map((message) => {
+      const copy = stored.find((item) => item.accountId === message.accountId &&
+        item.mailbox === message.mailbox && item.providerMessageId === message.providerMessageId);
+      return copy ? { ...message, category: copy.category, screening: copy.screening } : message;
+    });
     return applyDecisions(messages)
       .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
       .map((message) => ({

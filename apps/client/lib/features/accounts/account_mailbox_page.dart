@@ -425,6 +425,10 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     final strings = ref.watch(appStringsProvider);
     // _messageList refills this when rows are shown.
     _shownItems = const [];
+    final hasScreening =
+        (messages.valueOrNull ?? const <MailSummary>[]).any((m) => m.screening);
+    // The screening tab is gone once its last mail is decided: show all again.
+    if (!hasScreening && _category == 'screening') _category = null;
 
     return _withShortcuts(
       Column(
@@ -506,8 +510,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               ('person', strings.categoryPerson),
               ('notification', strings.categoryNotification),
               ('newsletter', strings.categoryNewsletter),
-              if ((messages.valueOrNull ?? const <MailSummary>[]).any((m) => m.screening))
-                ('screening', strings.categoryScreening),
+              if (hasScreening) ('screening', strings.categoryScreening),
             ])
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),

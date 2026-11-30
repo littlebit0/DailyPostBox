@@ -15,6 +15,7 @@ import { InMemoryAccountRepository } from "./workers/AccountRepository.js";
 import type { AccountRepository } from "./workers/AccountRepository.js";
 import { LocalFileAccountRepository } from "./workers/LocalFileAccountRepository.js";
 import { SnoozeStore } from "./workers/SnoozeStore.js";
+import { notifyWokenMessage } from "./workers/snoozeWake.js";
 import { MailSyncWorker } from "./workers/MailSyncWorker.js";
 import { createAiSummarizer } from "./ai/AiSummarizer.js";
 import { SendQueue } from "./mail/SendQueue.js";
@@ -74,18 +75,7 @@ const worker = new MailSyncWorker(accounts, imap, pop3, push, {
 
 const snoozes = new SnoozeStore(
   localDataPath ? join(dirname(localDataPath), "snoozes.json") : undefined,
-  async (entry) => {
-    const message = (await accounts.listInbox("demo-user")).find(
-      (item) => item.accountId === entry.accountId &&
-        item.providerMessageId === entry.messageKey
-    );
-    // The message may have been removed since it was snoozed.
-    if (!message) return;
-    // Respects the per-account notification switch (#63).
-    const account = await accounts.getAccount(entry.accountId);
-    if (!account || account.notificationsEnabled === false) return;
-    await push.notifyNewMessage(await accounts.listPushTargets("demo-user"), message);
-  }
+  (entry) => notifyWokenMessage({ accounts, push, rules }, entry)
 );
 await snoozes.load();
 
