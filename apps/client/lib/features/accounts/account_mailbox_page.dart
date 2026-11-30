@@ -161,7 +161,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
 
   void _actOnSelected(MailAction action) {
     final message = _selected;
-    if (message == null) return;
+    if (message == null || !_supports(action)) return;
     unawaited(performMailAction(
       context,
       ref,
@@ -608,9 +608,18 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     );
   }
 
+  // POP3 has no folders on the server: moves would fail (501) after the undo
+  // window, so they are left out; read and snooze still work.
+  bool _supports(MailAction action) =>
+      widget.account.incomingProtocol == 'imap' || !isMoveAction(action);
+
   // A swipe acts on one message; a thread row stays put (its messages differ).
-  Widget _swipeable(MailSummary message, SwipeActions swipe, bool threaded, Widget row) {
+  Widget _swipeable(MailSummary message, SwipeActions saved, bool threaded, Widget row) {
     if (threaded && message.threadCount > 1) return row;
+    final swipe = (
+      start: _supports(saved.start) ? saved.start : MailAction.none,
+      end: _supports(saved.end) ? saved.end : MailAction.none,
+    );
     final strings = ref.read(appStringsProvider);
     Widget background(MailAction action, Alignment alignment) => Container(
           color: action == MailAction.trash

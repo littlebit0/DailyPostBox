@@ -119,9 +119,21 @@ class _Api extends MailApiClient {
 
 Future<(ProviderContainer, _Api)> _app(WidgetTester tester,
     {SwipeActions swipe = defaultSwipeActions,
+    String protocol = 'imap',
     Future<MessageDetail> Function()? detail,
     void Function()? onDetail}) async {
   final api = _Api();
+  final account = MailAccountSummary(
+    id: _account.id,
+    providerId: _account.providerId,
+    emailAddress: _account.emailAddress,
+    incomingProtocol: protocol,
+    authMode: _account.authMode,
+    syncStatus: _account.syncStatus,
+    syncError: null,
+    initialSync: _account.initialSync,
+    lastSyncedAtLabel: _account.lastSyncedAtLabel,
+  );
   await tester.binding.setSurfaceSize(const Size(1400, 1000));
   addTearDown(() => tester.binding.setSurfaceSize(null));
   await tester.pumpWidget(
@@ -129,7 +141,7 @@ Future<(ProviderContainer, _Api)> _app(WidgetTester tester,
       overrides: [
         mailApiClientProvider.overrideWithValue(api),
         accountsProvider
-            .overrideWith((ref) async => const [_account, _otherAccount]),
+            .overrideWith((ref) async => [account, _otherAccount]),
         providersProvider.overrideWith((ref) async => const []),
         // The server drops a moved mail from the list.
         accountMessagesProvider.overrideWith((ref, id) async =>
@@ -194,6 +206,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.moves, ['archive']);
     expect(find.text('실행 취소'), findsNothing);
+  });
+
+  testWidgets('a POP3 account offers no move by swipe or shortcut',
+      (tester) async {
+    final (_, api) = await _app(tester, protocol: 'pop3');
+    await tester.drag(find.text('Plan'), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Plan'), findsOneWidget);
+    expect(find.text('보관했습니다'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(api.moves, isEmpty);
+    expect(find.text('Plan'), findsOneWidget);
   });
 
   testWidgets('a swipe can be set to toggle read instead', (tester) async {

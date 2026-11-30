@@ -9,9 +9,16 @@ import '../../services/mail_api_client.dart';
 import '../message/message_page.dart' show messageProvider;
 import '../message/snooze_options.dart';
 import 'account_providers.dart';
+import 'folder_page.dart' show folderMessagesProvider;
 
 /// What a swipe (or shortcut) does to a message in the list.
 enum MailAction { none, archive, trash, toggleRead, snooze, move }
+
+/// Archive, trash and move change the message's folder (IMAP only).
+bool isMoveAction(MailAction action) =>
+    action == MailAction.archive ||
+    action == MailAction.trash ||
+    action == MailAction.move;
 
 MailAction mailActionFromName(String? name, MailAction fallback) =>
     MailAction.values.where((item) => item.name == name).firstOrNull ??
@@ -228,6 +235,8 @@ Future<void> performMailAction(
           action: action == MailAction.move ? 'move' : action.name,
           destination: destination,
         );
+        // An open destination folder loaded before the delayed move.
+        container.invalidate(folderMessagesProvider);
         await refresh();
         // Unhide once the reloaded list no longer has it, so a later mail
         // reusing the UID (after a UIDVALIDITY reset) is not hidden.
