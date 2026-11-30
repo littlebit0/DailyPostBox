@@ -13,10 +13,10 @@ import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
 import { SnoozeStore } from "../src/workers/SnoozeStore.js";
 
 test("only public addresses are reachable", () => {
-  for (const address of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "224.0.0.1"]) {
+  for (const address of ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:1", "::ffff:a9fe:a9fe", "224.0.0.1"]) {
     assert.equal(isPublicAddress(address), false, address);
   }
-  for (const address of ["8.8.8.8", "142.250.1.1", "2606:4700::1111"]) {
+  for (const address of ["8.8.8.8", "142.250.1.1", "2606:4700::1111", "::ffff:808:808"]) {
     assert.equal(isPublicAddress(address), true, address);
   }
 });
@@ -43,6 +43,7 @@ test("plain http, credentials and private literals are refused before any reques
   await assert.rejects(postOneClickUnsubscribe("http://list.example/u"), /https/);
   await assert.rejects(postOneClickUnsubscribe("https://user:pw@list.example/u"), /https/);
   await assert.rejects(postOneClickUnsubscribe("https://192.168.0.1/u"), /non-public/);
+  await assert.rejects(postOneClickUnsubscribe("https://[::ffff:127.0.0.1]/u"), /non-public/);
 });
 
 const message = (extra: Partial<IncomingMessageSummary> = {}): IncomingMessageSummary => ({

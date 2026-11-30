@@ -20,9 +20,20 @@ export function isPublicAddress(address: string): boolean {
     );
   }
   if (family === 6) {
-    const lower = address.toLowerCase();
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
-    if (mapped) return isPublicAddress(mapped[1]);
+    let lower = address.toLowerCase();
+    try {
+      // WHATWG URL writes every IPv6 spelling in one canonical form, so
+      // ::ffff:127.0.0.1, ::ffff:7f00:1 and 0:0:0:0:0:ffff:7f00:1 all match.
+      lower = new URL(`http://[${lower}]/`).hostname.slice(1, -1);
+    } catch {
+      return false;
+    }
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower);
+    if (mapped) {
+      const high = parseInt(mapped[1], 16);
+      const low = parseInt(mapped[2], 16);
+      return isPublicAddress(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+    }
     return !(
       lower === "::" || lower === "::1" ||
       lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb") ||

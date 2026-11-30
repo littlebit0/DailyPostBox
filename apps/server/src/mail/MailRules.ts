@@ -123,7 +123,8 @@ export class MailRulesStore {
   /** Records an unsubscribe; null forgets the sender. */
   async unsubscribed(address: string, autoArchive: boolean | null): Promise<MailRulesSettings> {
     const unsubscribed = { ...this.settings.unsubscribed };
-    const key = address.trim().toLowerCase();
+    // Same key applyRules looks up, whatever form the caller sent.
+    const key = senderAddress(address);
     if (autoArchive === null) delete unsubscribed[key];
     else unsubscribed[key] = { at: unsubscribed[key]?.at ?? new Date().toISOString(), autoArchive };
     this.settings = { ...this.settings, unsubscribed };

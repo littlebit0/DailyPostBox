@@ -610,6 +610,8 @@ Future<void> _unsubscribe(
   MessageDetail item,
 ) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
+  // The page may close before the request ends; the container outlives it.
+  final container = ProviderScope.containerOf(context, listen: false);
   final client = ref.read(mailApiClientProvider);
   final url = item.unsubscribeUrl;
   final oneClick = item.unsubscribeOneClick && url != null && item.accountId != null;
@@ -673,6 +675,8 @@ Future<void> _unsubscribe(
           .markUnsubscribed(senderAddressOf(item.sender), autoArchive)
           .catchError((Object _) {});
     }
+    // The server recorded the sender; settings must show it.
+    container.invalidate(mailRulesProvider);
     messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeSent)));
   } catch (_) {
     messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeFailed)));

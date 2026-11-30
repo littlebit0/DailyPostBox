@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:daily_postbox/core/app_router.dart';
 import 'package:daily_postbox/features/accounts/accounts_page.dart';
 import 'package:daily_postbox/features/message/message_page.dart';
+import 'package:daily_postbox/features/settings/mail_rules_section.dart';
 import 'package:daily_postbox/main.dart';
 import 'package:daily_postbox/services/mail_api_client.dart';
 
@@ -24,6 +25,13 @@ class _Api extends MailApiClient {
   _Api() : super(baseUrl: 'http://127.0.0.1:1');
 
   final oneClicks = <bool>[];
+  var ruleFetches = 0;
+
+  @override
+  Future<MailRules> fetchMailRules() async {
+    ruleFetches += 1;
+    return MailRules.fromJson(const {});
+  }
 
   @override
   Future<void> unsubscribeOneClick({
@@ -40,6 +48,11 @@ class _Api extends MailApiClient {
 }
 
 void main() {
+  test('the browser path records the bare address, as the server keys it', () {
+    expect(senderAddressOf('News <News@Shop.example>'), 'news@shop.example');
+    expect(senderAddressOf('news@shop.example'), 'news@shop.example');
+  });
+
   test('one-click support is read from the detail', () {
     final detail = MessageDetail.fromJson({
       'id': '9',
@@ -81,8 +94,14 @@ void main() {
     expect(find.textContaining('원클릭'), findsOneWidget);
     await tester.tap(find.text('이 보낸 사람의 이후 메일은 자동으로 보관'));
     await tester.pumpAndSettle();
+    final rulesBefore = container.listen(mailRulesProvider, (_, __) {});
+    await tester.pumpAndSettle();
+    final fetchesBefore = api.ruleFetches;
     await tester.tap(find.widgetWithText(FilledButton, '수신 거부'));
     await tester.pumpAndSettle();
     expect(api.oneClicks, [true]);
+    // Settings shows the newly recorded sender without a restart.
+    expect(api.ruleFetches, fetchesBefore + 1);
+    rulesBefore.close();
   });
 }
