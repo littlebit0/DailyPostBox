@@ -110,10 +110,18 @@ test("long subjects are cut so the payload stays small", () => {
 
 test("one failing notifier does not stop the others", async () => {
   const seen: string[] = [];
-  const failing: PushNotifier = { notifyNewMessage: async () => { throw new Error("down"); } };
-  const working: PushNotifier = { notifyNewMessage: async (_t, item) => { seen.push(item.providerMessageId); } };
-  await new CompositePushNotifier([failing, working]).notifyNewMessage([], message);
-  assert.deepEqual(seen, ["42"]);
+  const failing: PushNotifier = {
+    notifyNewMessage: async () => { throw new Error("down"); },
+    notifySummary: async () => { throw new Error("down"); }
+  };
+  const working: PushNotifier = {
+    notifyNewMessage: async (_t, item) => { seen.push(item.providerMessageId); },
+    notifySummary: async (_t, summary) => { seen.push(`summary ${summary.count}`); }
+  };
+  const composite = new CompositePushNotifier([failing, working]);
+  await composite.notifyNewMessage([], message);
+  await composite.notifySummary([], { accountId: "a1", emailAddress: "me@example.com", count: 3, afterQuiet: true });
+  assert.deepEqual(seen, ["42", "summary 3"]);
 });
 
 test("running apps receive new-mail events over SSE, local only", async () => {
@@ -167,4 +175,30 @@ test("server shutdown ends open event streams instead of waiting for clients", a
   ]);
   assert.equal(closed, "closed");
   assert.equal(events.subscriberCount, 0);
+});
+
+test("Android and Windows alerts follow the preview setting and send summaries", async () => {
+  const hidden = fcmMessage("t", message, { preview: false }).message.notification;
+  assert.deepEqual(hidden, { title: "새 메일", body: "새 메일이 도착했습니다" });
+
+  const { impl, calls } = fakeFetch([{ status: 200 }]);
+  const notifier = new FcmPushNotifier(serviceAccount, async () => undefined, impl as never, async () => undefined);
+  await notifier.notifySummary([android, mac], {
+    accountId: "a1", emailAddress: "me@example.com", count: 3, afterQuiet: true
+  });
+  const sends = calls.filter((call) => call.url.includes("messages:send"));
+  assert.equal(sends.length, 1);
+  const sent = JSON.parse(sends[0].body).message;
+  assert.equal(sent.notification.body, "me@example.com에 새 메일 3통");
+  assert.deepEqual(sent.data, { accountId: "a1" });
+
+  const events = new EventStreamNotifier();
+  const seen: Array<{ from: string; subject: string; providerMessageId: string }> = [];
+  events.subscribe((event) => seen.push(event));
+  await events.notifyNewMessage([], message, { preview: false });
+  await events.notifySummary([], { accountId: "a1", emailAddress: "me@example.com", count: 2, afterQuiet: false });
+  assert.deepEqual(seen.map((e) => [e.from, e.subject, e.providerMessageId]), [
+    ["새 메일", "새 메일이 도착했습니다", "42"],
+    ["새 메일", "me@example.com에 새 메일 2통", ""]
+  ]);
 });

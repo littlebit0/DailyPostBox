@@ -1,6 +1,7 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import type { IncomingMessageSummary } from "../domain/types.js";
-import type { PushNotifier, PushTarget } from "./PushNotifier.js";
+import type { PushNotifier, PushOptions, PushSummary, PushTarget } from "./PushNotifier.js";
+import { apnsSummaryPayload } from "./ApnsPushNotifier.js";
 
 /** The fields used from a Firebase service account JSON key. */
 export interface FcmServiceAccount {
@@ -35,20 +36,32 @@ export class FcmPushNotifier implements PushNotifier {
     this.key = createPrivateKey(account.private_key);
   }
 
-  async notifyNewMessage(targets: PushTarget[], message: IncomingMessageSummary): Promise<void> {
+  async notifyNewMessage(
+    targets: PushTarget[],
+    message: IncomingMessageSummary,
+    options: PushOptions = {}
+  ): Promise<void> {
+    await this.deliverAll(targets, (token) => fcmMessage(token, message, options));
+  }
+
+  async notifySummary(targets: PushTarget[], summary: PushSummary): Promise<void> {
+    await this.deliverAll(targets, (token) => fcmSummaryMessage(token, summary));
+  }
+
+  private async deliverAll(targets: PushTarget[], payload: (token: string) => object): Promise<void> {
     const androidTargets = targets.filter((target) => target.platform === "android");
-    await Promise.all(androidTargets.map((target) => this.deliver(target, message)));
+    await Promise.all(androidTargets.map((target) => this.deliver(target, payload(target.deviceToken))));
   }
 
   // Never rejects: errors are logged and retried a bounded number of times.
-  private async deliver(target: PushTarget, message: IncomingMessageSummary): Promise<void> {
+  private async deliver(target: PushTarget, payload: object): Promise<void> {
     for (let attempt = 0; ; attempt += 1) {
       let status = 0;
       let reason: string | undefined;
       try {
         const response = await this.post(
           `https://fcm.googleapis.com/v1/projects/${this.account.project_id}/messages:send`,
-          JSON.stringify(fcmMessage(target.deviceToken, message)),
+          JSON.stringify(payload),
           { authorization: `Bearer ${await this.accessToken()}` }
         );
         status = response.status;
@@ -117,19 +130,37 @@ export function androidChannelId(accountId: string): string {
   return `mail_${accountId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60)}`;
 }
 
-export function fcmMessage(token: string, message: IncomingMessageSummary) {
+export function fcmMessage(token: string, message: IncomingMessageSummary, options: PushOptions = {}) {
+  // Without preview the lock screen shows neither sender nor subject.
+  const preview = options.preview !== false;
   return {
     message: {
       token,
       notification: {
-        title: (message.from || "새 메일").slice(0, 200),
-        body: (message.subject || "(제목 없음)").slice(0, 500)
+        title: preview ? (message.from || "새 메일").slice(0, 200) : "새 메일",
+        body: preview ? (message.subject || "(제목 없음)").slice(0, 500) : "새 메일이 도착했습니다"
       },
       // Opened by the app on tap; strings only, as FCM requires.
       data: { accountId: message.accountId, providerMessageId: message.providerMessageId },
       android: {
         priority: "high",
         notification: { channel_id: androidChannelId(message.accountId), tag: message.accountId }
+      }
+    }
+  };
+}
+
+/** Several messages as one alert, with the same wording as on Apple devices. */
+export function fcmSummaryMessage(token: string, summary: PushSummary) {
+  const { alert } = apnsSummaryPayload(summary).aps;
+  return {
+    message: {
+      token,
+      notification: { title: alert.title, body: alert.body },
+      data: { accountId: summary.accountId },
+      android: {
+        priority: "high",
+        notification: { channel_id: androidChannelId(summary.accountId), tag: summary.accountId }
       }
     }
   };
