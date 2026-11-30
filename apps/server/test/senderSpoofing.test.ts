@@ -17,6 +17,25 @@ test("a first-time sender naming a brand from another domain is flagged", () => 
   assert.deepEqual(spoofWarnings(undefined, "a@b.example", false), []);
 });
 
+test("invisible characters in the name do not hide a brand", () => {
+  assert.deepEqual(spoofWarnings("네\u200B이버 고객센터", "help@naver-security.example", false), ["brand_impersonation"]);
+  assert.deepEqual(spoofWarnings("Pay\u200BPal Service", "x@pay.example", false), ["brand_impersonation"]);
+});
+
+test("a webmail address anyone can create does not vouch for the company", () => {
+  assert.deepEqual(spoofWarnings("Microsoft 계정 보안 팀", "someone@outlook.com", false), ["brand_impersonation"]);
+  assert.deepEqual(spoofWarnings("Apple 고객센터", "someone@icloud.com", false), ["brand_impersonation"]);
+  assert.deepEqual(spoofWarnings("네이버 고객센터", "someone@naver.com", false), ["brand_impersonation"]);
+  assert.deepEqual(spoofWarnings("카카오 고객센터", "someone@daum.net", false), ["brand_impersonation"]);
+  // Company subdomains users cannot sign up on still count.
+  assert.deepEqual(spoofWarnings("Kakao", "notice@info.kakao.com", false), []);
+});
+
+test("a punycode top-level domain in the name is matched whole", () => {
+  assert.deepEqual(spoofWarnings("support@example.xn--p1ai", "support@example.xn--p1ai", false), []);
+  assert.deepEqual(spoofWarnings("support@example.xn--p1ai", "x@evil.example", false), ["display_name_address"]);
+});
+
 test("only earlier mail from the address makes a sender known", () => {
   const mail = (from: string, at: number) => ({ accountId: "a1", from, receivedAt: new Date(at) });
   const first = mail("help@naver-security.example", 1000);

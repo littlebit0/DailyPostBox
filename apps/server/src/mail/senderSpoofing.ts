@@ -3,12 +3,16 @@ export type SpoofWarning = "display_name_address" | "brand_impersonation";
 
 // Brands phishing mail commonly pretends to be, with the domains they really
 // send from. A name mentioning the brand from another domain is suspicious.
+// Webmail domains anyone can sign up on (naver.com, daum.net, outlook.com,
+// icloud.com, googlemail.com) are left out: an address there proves nothing
+// about being the company. A leading dot trusts only subdomains
+// (mail.naver.com), which users cannot sign up on.
 const brands: Array<{ names: string[]; domains: string[] }> = [
-  { names: ["naver", "네이버"], domains: ["naver.com", "navercorp.com"] },
-  { names: ["kakao", "카카오", "daum", "다음"], domains: ["kakao.com", "kakaocorp.com", "daum.net", "kakaobank.com"] },
-  { names: ["google", "구글", "gmail"], domains: ["google.com", "googlemail.com"] },
-  { names: ["apple", "애플", "icloud"], domains: ["apple.com", "icloud.com", "email.apple.com"] },
-  { names: ["microsoft", "마이크로소프트", "outlook"], domains: ["microsoft.com", "outlook.com", "office.com"] },
+  { names: ["naver", "네이버"], domains: [".naver.com", "navercorp.com"] },
+  { names: ["kakao", "카카오", "daum", "다음"], domains: [".kakao.com", "kakaocorp.com", "kakaobank.com"] },
+  { names: ["google", "구글", "gmail"], domains: ["google.com"] },
+  { names: ["apple", "애플", "icloud"], domains: ["apple.com", "email.apple.com"] },
+  { names: ["microsoft", "마이크로소프트", "outlook"], domains: ["microsoft.com", "office.com"] },
   { names: ["paypal", "페이팔"], domains: ["paypal.com"] },
   { names: ["amazon", "아마존"], domains: ["amazon.com", "amazon.co.kr", "amazon.co.jp"] },
   { names: ["coupang", "쿠팡"], domains: ["coupang.com"] },
@@ -22,13 +26,18 @@ const brands: Array<{ names: string[]; domains: string[] }> = [
   { names: ["하나은행"], domains: ["hanabank.com", "hanacard.co.kr"] }
 ];
 
-const emailInName = /[^\s<>"'(),;:]+@[^\s<>"'(),;:]+\.[a-z]{2,}/gi;
+// The last label may be punycode (example.xn--p1ai): match it whole.
+const emailInName = /[^\s<>"'(),;:]+@[^\s<>"'(),;:]+\.(?:xn--[a-z0-9-]+|[a-z]{2,})/gi;
+// Zero-width and soft-hyphen characters: invisible on screen, so a name with
+// them still reads as the brand.
+const invisible = /[\u00AD\u200B-\u200D\u2060\uFEFF]/g;
 
 function domainOf(address: string): string {
   return address.slice(address.lastIndexOf("@") + 1).toLowerCase();
 }
 
 function sameOrSub(domain: string, base: string): boolean {
+  if (base.startsWith(".")) return domain.endsWith(base);
   return domain === base || domain.endsWith(`.${base}`);
 }
 
@@ -43,6 +52,7 @@ export function spoofWarnings(
   knownSender: boolean
 ): SpoofWarning[] {
   if (!name || !address.includes("@")) return [];
+  name = name.replace(invisible, "");
   const warnings: SpoofWarning[] = [];
   const actual = address.trim().toLowerCase();
   const shown = name.match(emailInName) ?? [];

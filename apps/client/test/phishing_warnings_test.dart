@@ -7,6 +7,7 @@ import 'package:daily_postbox/features/accounts/accounts_page.dart';
 import 'package:daily_postbox/features/message/html_message_body.dart';
 import 'package:daily_postbox/features/message/link_guard.dart';
 import 'package:daily_postbox/features/message/message_page.dart';
+import 'package:daily_postbox/features/message/privacy_settings.dart';
 import 'package:daily_postbox/main.dart';
 import 'package:daily_postbox/services/mail_api_client.dart';
 
@@ -127,6 +128,7 @@ void main() {
 
   testWidgets('a suspicious message warns and hides images and unsubscribe',
       (tester) async {
+    final imageRequests = <bool>[];
     const account = MailAccountSummary(
       id: 'a1',
       providerId: 'naver',
@@ -144,8 +146,12 @@ void main() {
       overrides: [
         accountsProvider.overrideWith((ref) async => const [account]),
         providersProvider.overrideWith((ref) async => const []),
-        messageProvider
-            .overrideWith((ref, request) async => MessageDetail.fromJson({
+        // The sender was allowed to always show images before.
+        initialPrivacyPreferencesProvider.overrideWithValue(
+            (imageSenders: {'help@naver-security.example'}, cleanLinks: true)),
+        messageProvider.overrideWith((ref, request) async {
+          imageRequests.add(request.remoteImages);
+          return MessageDetail.fromJson({
                   'id': '9',
                   'accountId': 'a1',
                   'from': 'help@naver-security.example',
@@ -158,7 +164,8 @@ void main() {
                     'url': 'https://x.example/u',
                     'oneClick': false
                   },
-                })),
+                });
+        }),
       ],
       child: const DailyPostBoxApp(),
     ));
@@ -170,5 +177,7 @@ void main() {
     expect(find.textContaining('잘 알려진 회사 이름'), findsOneWidget);
     expect(find.text('이번만 보기'), findsNothing);
     expect(find.widgetWithText(TextButton, '수신 거부'), findsNothing);
+    // Even for an allowed sender, a suspicious mail loads no remote images.
+    expect(imageRequests, isNot(contains(true)));
   });
 }

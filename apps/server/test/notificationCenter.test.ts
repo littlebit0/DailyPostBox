@@ -131,7 +131,11 @@ test("mail in the quiet hours is held, kept across a restart and summarized afte
     now: () => now
   });
   await restarted.load();
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  // The quiet-hours timer runs every 5 ms; a slow CI machine may need longer than one fixed wait.
+  for (let waited = 0; second.summaries.length === 0 && waited < 2000; waited += 10) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(second.summaries.map((item) => [item.count, item.afterQuiet]), [[2, true]]);
   assert.equal(JSON.parse(await readFile(filePath, "utf8")).held.length, 0);
   restarted.stop();

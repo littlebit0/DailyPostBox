@@ -313,10 +313,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       });
     }
     final sender = detail == null ? null : senderAddress(detail.sender);
-    final alwaysShow =
-        sender != null && ref.watch(imageSendersProvider).contains(sender);
+    // Not for suspicious mail: a look-alike of an allowed sender must not
+    // learn the address is read through image requests.
+    final alwaysShow = sender != null &&
+        !detail!.suspicious &&
+        ref.watch(imageSendersProvider).contains(sender);
     // A trusted sender's images load without asking: re-request with them allowed.
-    if (alwaysShow && !_showRemoteImages && detail!.remoteImageCount > 0) {
+    if (alwaysShow && !_showRemoteImages && detail.remoteImageCount > 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) setState(() => _showRemoteImages = true);
       });
