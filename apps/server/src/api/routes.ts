@@ -26,7 +26,7 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
-import { maxFollowUpDays, type FollowUpStore } from "../workers/FollowUpStore.js";
+import { answeredInInbox, maxFollowUpDays, type FollowUpStore } from "../workers/FollowUpStore.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
 import {
@@ -883,8 +883,7 @@ export async function registerRoutes(
             // A quick answer may have been synced before SMTP confirmed the send.
             const sentId = result.providerMessageId;
             for (const stored of await deps.accounts.listInbox(demoUserId)) {
-              if (stored.accountId === account.id &&
-                (stored.inReplyTo === sentId || stored.references?.includes(sentId))) {
+              if (answeredInInbox([stored], { accountId: account.id, messageId: sentId })) {
                 await deps.followUps?.incoming(stored);
               }
             }

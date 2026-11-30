@@ -22,7 +22,7 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
-import { FollowUpStore } from "./workers/FollowUpStore.js";
+import { answeredInInbox, FollowUpStore } from "./workers/FollowUpStore.js";
 
 const app = Fastify({
   logger: true
@@ -53,6 +53,7 @@ const followUps = new FollowUpStore(
   async (followUp) => {
     const account = await accounts.getAccount(followUp.accountId);
     if (!account || account.notificationsEnabled === false) return;
+    if (answeredInInbox(await accounts.listInbox(account.userId), followUp)) return;
     await push.notifyNewMessage(await accounts.listPushTargets(account.userId), {
       accountId: followUp.accountId,
       providerMessageId: "",

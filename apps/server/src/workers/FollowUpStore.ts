@@ -43,6 +43,19 @@ interface Saved {
   followUps: FollowUp[];
 }
 
+/**
+ * Whether stored mail already answers [followUp]. Checked again when it comes
+ * due: the save that should have ended it on the reply may have failed.
+ */
+export function answeredInInbox(
+  messages: readonly IncomingMessageSummary[],
+  followUp: Pick<FollowUp, "accountId" | "messageId">
+): boolean {
+  return messages.some((message) =>
+    message.accountId === followUp.accountId &&
+    (message.inReplyTo === followUp.messageId || (message.references ?? []).includes(followUp.messageId)));
+}
+
 const markKey = (accountId: string, providerMessageId: string) =>
   `${accountId}:${providerMessageId}`;
 

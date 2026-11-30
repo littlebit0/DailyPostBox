@@ -4,7 +4,7 @@ import Fastify from "fastify";
 import type { IncomingMessageSummary, MailAccount, OutgoingMessageDraft } from "../src/domain/types.js";
 import { registerRoutes } from "../src/api/routes.js";
 import { SendQueue } from "../src/mail/SendQueue.js";
-import { FollowUpStore, type FollowUp, type FollowUpClock } from "../src/workers/FollowUpStore.js";
+import { answeredInInbox, FollowUpStore, type FollowUp, type FollowUpClock } from "../src/workers/FollowUpStore.js";
 import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
 import { SnoozeStore } from "../src/workers/SnoozeStore.js";
 
@@ -335,4 +335,12 @@ test("a follow-up whose cancel failed to save stays listed and still reminds", a
   await advance(day);
   assert.equal(due.length, 1);
   store.stop();
+});
+
+test("a stored reply still counts when the save that ended the follow-up was lost", () => {
+  const followUp = { accountId: "a1", messageId: "<sent@x>" };
+  assert.equal(answeredInInbox([incoming({ inReplyTo: "<sent@x>" })], followUp), true);
+  assert.equal(answeredInInbox([incoming({ references: ["<root@x>", "<sent@x>"] })], followUp), true);
+  assert.equal(answeredInInbox([incoming({ accountId: "a2", inReplyTo: "<sent@x>" })], followUp), false);
+  assert.equal(answeredInInbox([incoming({ inReplyTo: "<other@x>" })], followUp), false);
 });
