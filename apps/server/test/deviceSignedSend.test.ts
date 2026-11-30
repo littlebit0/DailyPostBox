@@ -20,20 +20,32 @@ const pgpSigned = fixture("pgp-signed.eml");
 const encrypted = fixture("smime-signed-encrypted.eml");
 const mailCa = fixture("mail-ca.pem").toString();
 const now = new Date("2027-06-01T00:00:00Z");
+// The keys the app itself computes for these messages (written with them):
+// the server must name the same key the app would then save.
+const signerKeys = JSON.parse(fixture("signer-keys.json").toString()) as { smime: string; smimeChain: string; openpgp: string };
 
 test("the server's signature check verifies S/MIME mail signed on the device", async () => {
   assert.deepEqual(
     await verifySignedMessage(smimeSigned, "alice@example.test", { trustedRoots: [mailCa], now }),
-    { status: "verified", signer: "alice@example.test", keySource: "certificate" }
+    { status: "verified", signer: "alice@example.test", keySource: "certificate", signerKey: signerKeys.smime }
   );
   const changed = Buffer.from(smimeSigned.toString("latin1").replace(/(\r\n\r\n[A-Za-z0-9+/]{10})[A-Za-z]/, "$1A"), "latin1");
   assert.notEqual((await verifySignedMessage(changed, "alice@example.test", { trustedRoots: [mailCa], now }))?.status, "verified");
 });
 
+test("a signature made through an intermediate CA carries it, so only the root needs trusting", async () => {
+  const chained = fixture("smime-signed-chain.eml");
+  const root = fixture("chain-root.pem").toString();
+  assert.deepEqual(
+    await verifySignedMessage(chained, "alice@example.test", { trustedRoots: [root], now }),
+    { status: "verified", signer: "alice@example.test", keySource: "certificate", signerKey: signerKeys.smimeChain }
+  );
+});
+
 test("the server's signature check verifies PGP/MIME mail signed on the device", async () => {
   assert.deepEqual(
     await verifySignedMessage(pgpSigned, "alice@example.test"),
-    { status: "verified", signer: "alice@example.test", keySource: "autocrypt" }
+    { status: "verified", signer: "alice@example.test", keySource: "autocrypt", signerKey: signerKeys.openpgp }
   );
 });
 

@@ -459,6 +459,9 @@ class AppStrings {
   String get secureMailTooLarge => _ko
       ? '서명·암호화한 메일이 36MB를 넘어 보낼 수 없습니다. 첨부를 줄여 주세요.'
       : 'The signed or encrypted mail is over 36 MB. Remove some attachments.';
+  String get secureKeyMissing => _ko
+      ? '이 메일은 서명·암호화해서 보내야 하는데, 보내는 계정의 키가 이 기기에 없습니다. 설정 > 암호화 메일 키에서 키를 가져온 뒤 보내세요.'
+      : 'This mail must be signed or encrypted, but this device has no key for the sending account. Import it in Settings > Encrypted mail keys, then send.';
   String get preparingSecureMail => _ko ? '이 기기에서 서명·암호화하는 중…' : 'Signing and encrypting on this device…';
   String get contactKeys => _ko ? '받는 사람 공개 키' : 'Recipient public keys';
   String get contactKeysDescription => _ko

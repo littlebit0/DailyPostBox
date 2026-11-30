@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import * as openpgp from "openpgp";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
+import type { SignatureCheck } from "../src/domain/types.js";
 import { splitSignedMessage, verifyOpaqueSignedMessage, verifySignedMessage } from "../src/mail/signatureVerification.js";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/smime/${name}`, import.meta.url));
@@ -11,9 +12,17 @@ const signed = fixture("signed.eml");
 const ca = fixture("ca.pem").toString();
 const now = new Date("2027-06-01T00:00:00Z");
 
+// The checked key's identity varies per run (OpenPGP keys are generated);
+// it must be there, and the rest is compared exactly.
+function withoutSignerKey(check: SignatureCheck | null | undefined) {
+  const { signerKey, ...rest } = check ?? ({} as SignatureCheck);
+  assert.match(signerKey ?? "", /^[0-9a-f]{40,64}$/);
+  return rest;
+}
+
 test("S/MIME: a signature from the sender's certificate chained to a trusted root is verified", async () => {
   assert.deepEqual(
-    await verifySignedMessage(signed, "Alice <alice@example.test>", { trustedRoots: [ca], now }),
+    withoutSignerKey(await verifySignedMessage(signed, "Alice <alice@example.test>", { trustedRoots: [ca], now })),
     { status: "verified", signer: "alice@example.test", keySource: "certificate" }
   );
 });
@@ -71,7 +80,7 @@ async function pgpMessage(options: {
 
 test("OpenPGP: checked against the key in the mail's own Autocrypt header", async () => {
   assert.deepEqual(
-    await verifySignedMessage(await pgpMessage({ autocryptFor: "alice@example.test" }), "alice@example.test"),
+    withoutSignerKey(await verifySignedMessage(await pgpMessage({ autocryptFor: "alice@example.test" }), "alice@example.test")),
     { status: "verified", signer: "alice@example.test", keySource: "autocrypt" }
   );
   assert.equal(
@@ -184,10 +193,10 @@ test("a fake closing delimiter cannot hide a third part", async () => {
 
 test("OpenPGP: a signature part sent base64-encoded is decoded first", async () => {
   assert.deepEqual(
-    await verifySignedMessage(
+    withoutSignerKey(await verifySignedMessage(
       await pgpMessage({ autocryptFor: "alice@example.test", base64Signature: true }),
       "alice@example.test"
-    ),
+    )),
     { status: "verified", signer: "alice@example.test", keySource: "autocrypt" }
   );
 });
@@ -239,7 +248,7 @@ const opaqueCa = fixture("opaque-ca.pem").toString();
 
 test("S/MIME opaque: checked by the same rules, and the signed content is returned", async () => {
   const result = await verifyOpaqueSignedMessage(opaque, "Alice <alice@example.test>", { trustedRoots: [opaqueCa], now });
-  assert.deepEqual(result?.check, { status: "verified", signer: "alice@example.test", keySource: "certificate" });
+  assert.deepEqual(withoutSignerKey(result?.check), { status: "verified", signer: "alice@example.test", keySource: "certificate" });
   assert.match(result!.content!.toString(), /^Content-Type: multipart\/mixed; boundary="inner"/);
   assert.equal(
     (await verifyOpaqueSignedMessage(opaque, "alice@example.test", { trustedRoots: [ca], now }))?.check.status,

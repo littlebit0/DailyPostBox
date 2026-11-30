@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:daily_postbox/core/app_router.dart';
 import 'package:daily_postbox/features/accounts/accounts_page.dart';
+import 'package:daily_postbox/features/message/failed_sends.dart';
 import 'package:daily_postbox/features/message/compose_page.dart';
 import 'package:daily_postbox/features/message/recipient_field.dart';
 import 'package:daily_postbox/main.dart';
@@ -35,9 +36,12 @@ const _account = MailAccountSummary(
 class _Api extends MailApiClient {
   _Api({this.offline = false}) : super(baseUrl: 'http://127.0.0.1:1');
 
-  final bool offline;
+  bool offline;
+  bool failDelivery = false;
   final plain = <String>[];
   final raw = <({Uint8List raw, List<String> bcc})>[];
+  final keys = <String?>[];
+  final attempts = <Uint8List>[];
 
   @override
   Future<SendReceipt> sendMail({
@@ -73,6 +77,8 @@ class _Api extends MailApiClient {
     String? idempotencyKey,
     int? followUpDays,
   }) async {
+    keys.add(idempotencyKey);
+    attempts.add(raw);
     if (offline) {
       throw DioException.connectionError(
           requestOptions: RequestOptions(path: '/mail/send-raw'), reason: 'offline');
@@ -82,7 +88,13 @@ class _Api extends MailApiClient {
   }
 
   @override
-  Future<SendOutcome> fetchSendOutcome(String id) async => const SendOutcome(status: 'sent');
+  Future<SendOutcome> fetchSendOutcome(String id) async => failDelivery
+      // The server's failed draft has no body and no security settings.
+      ? const SendOutcome(
+          status: 'failed',
+          error: 'SMTP down',
+          draft: ComposeDraft(accountId: 'account-1', to: 'bob@example.test', subject: '보안', body: ''))
+      : const SendOutcome(status: 'sent');
 }
 
 class _Keys extends MailKeysController {
@@ -97,7 +109,8 @@ class _Contacts extends ContactKeysController {
   Future<List<ContactKey>> build() async => const [];
 }
 
-Future<_Api> _open(WidgetTester tester, {List<MailKey>? keys, bool offline = false}) async {
+Future<_Api> _open(WidgetTester tester,
+    {List<MailKey>? keys, bool offline = false, ComposeDraft? recover}) async {
   final api = _Api(offline: offline);
   await tester.binding.setSurfaceSize(const Size(1200, 900));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -114,9 +127,14 @@ Future<_Api> _open(WidgetTester tester, {List<MailKey>? keys, bool offline = fal
     child: const DailyPostBoxApp(),
   ));
   await tester.pumpAndSettle();
-  ProviderScope.containerOf(tester.element(find.byType(MaterialApp)))
-      .read(appRouterProvider)
-      .go('/accounts/account-1/compose');
+  final router = ProviderScope.containerOf(tester.element(find.byType(MaterialApp)))
+      .read(appRouterProvider);
+  if (recover != null) {
+    router.push('/compose/recover', extra: recover);
+    await tester.pumpAndSettle();
+    return api;
+  }
+  router.go('/accounts/account-1/compose');
   await tester.pumpAndSettle();
   await tester.enterText(
       find.descendant(of: find.byType(RecipientField), matching: find.byType(TextField)).first,
@@ -185,6 +203,84 @@ void main() {
     await _sendAndWait(tester, () => find.textContaining('보낼 편지함에 넣지 않으니').evaluate().isNotEmpty);
     expect(find.textContaining('보낼 편지함에 넣지 않으니'), findsOneWidget);
     expect(api.plain, isEmpty);
+    expect(find.byType(ComposePage), findsOneWidget);
+  });
+
+  testWidgets('an unchanged retry after a lost answer reuses the key and the built mail', (tester) async {
+    final api = await _open(tester, offline: true);
+    await tester.tap(find.text('서명'));
+    await tester.pump();
+    await _sendAndWait(tester, () => api.attempts.isNotEmpty);
+    api.offline = false;
+    await _sendAndWait(tester, () => api.raw.isNotEmpty);
+    expect(api.keys, hasLength(2));
+    expect(api.keys[1], api.keys[0]);
+    expect(identical(api.attempts[1], api.attempts[0]), isTrue);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a changed draft after a failed attempt gets a new key', (tester) async {
+    final api = await _open(tester, offline: true);
+    await tester.tap(find.text('서명'));
+    await tester.pump();
+    await _sendAndWait(tester, () => api.attempts.isNotEmpty);
+    await tester.enterText(find.widgetWithText(TextField, '보안'), '보안 수정');
+    api.offline = false;
+    await _sendAndWait(tester, () => api.raw.isNotEmpty);
+    expect(api.keys[1], isNot(api.keys[0]));
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a failed delivery keeps sign/encrypt and the key for the rewrite', (tester) async {
+    final api = await _open(tester);
+    api.failDelivery = true;
+    await tester.tap(find.text('서명'));
+    await tester.pump();
+    await _sendAndWait(tester, () => api.raw.isNotEmpty);
+    await tester.pump(const Duration(seconds: 10));
+    final container = ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
+    final failed = container.read(failedSendsProvider).single.draft;
+    expect(failed.sign, isTrue);
+    expect(failed.encrypt, isFalse);
+    expect(failed.secureKeyId, _aliceKey.id);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a recovered secure draft goes out signed and cannot be switched to plain', (tester) async {
+    final api = await _open(tester,
+        recover: ComposeDraft(
+          accountId: 'account-1',
+          to: 'bob@example.test',
+          subject: '보안',
+          body: '본문',
+          sign: true,
+          secureKeyId: _aliceKey.id,
+        ));
+    final chip = tester.widget<FilterChip>(find.widgetWithText(FilterChip, '서명'));
+    expect(chip.selected, isTrue);
+    expect(chip.onSelected, isNull);
+    await _sendAndWait(tester, () => api.raw.isNotEmpty);
+    expect(api.plain, isEmpty);
+    expect(api.raw, hasLength(1));
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a recovered secure draft without its key is not sent as plain mail', (tester) async {
+    final api = await _open(tester,
+        keys: const [],
+        recover: const ComposeDraft(
+          accountId: 'account-1',
+          to: 'bob@example.test',
+          subject: '보안',
+          body: '본문',
+          encrypt: true,
+          secureKeyId: 'gone',
+        ));
+    expect(find.textContaining('보내는 계정의 키가 이 기기에 없습니다'), findsOneWidget);
+    await tester.tap(find.byTooltip('보내기'));
+    await tester.pumpAndSettle();
+    expect(api.plain, isEmpty);
+    expect(api.raw, isEmpty);
     expect(find.byType(ComposePage), findsOneWidget);
   });
 }

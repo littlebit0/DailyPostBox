@@ -31,11 +31,24 @@ final _pgpBob = openPgpKeyFromArmored(_text('pgp-bob.key.asc'), _password);
 final _pgpBobPublic = contactKeysFromFile(Uint8List.fromList(
     utf8.encode(unlockOpenPgpKey(_pgpBob.data, _pgpBob.secret).publicKey.armor())));
 
+String _certKey(MailKey key) => readPkcs12(base64Decode(key.data), key.secret).certificate!.sha256;
+String _pgpKey(MailKey key) => unlockOpenPgpKey(key.data, key.secret)
+    .publicKey
+    .fingerprint
+    .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+    .join();
+
+/// [raw] with an extra top-level header, as a relay (or attacker) could add
+/// outside the signed part.
+Uint8List _withHeader(Uint8List raw, String header) =>
+    Uint8List.fromList(latin1.encode('$header\r\n${latin1.decode(raw)}'));
+
 Uint8List _build(MailKey own, {bool sign = false, bool encrypt = false,
-    List<ContactKey> contacts = const [], List<SecureMailFile> files = const [], List<String>? bcc}) =>
+    List<ContactKey> contacts = const [], List<SecureMailFile> files = const [], List<String>? bcc,
+    List<String>? to}) =>
     buildSecureMail(SecureMailRequest(
       from: 'alice@example.test',
-      to: ['bob@example.test'],
+      to: to ?? ['bob@example.test'],
       bcc: bcc ?? const [],
       subject: '보안 메일 테스트',
       body: _body,
@@ -73,6 +86,19 @@ void main() {
     expect(headers, contains('Subject: =?UTF-8?B?'));
     expect(headers, contains('In-Reply-To: <parent@example.test>'));
     expect(headers, contains('References: <root@example.test>\r\n <parent@example.test>'));
+  });
+
+  test('40 recipients fold onto lines under the SMTP limit', () {
+    final many = [for (var i = 0; i < 40; i++) 'recipient-${i.toString().padLeft(2, '0')}@example.test'];
+    final raw = _build(_alice, sign: true, to: many, files: [
+      (filename: '${'아주 긴 파일 이름' * 30}.pdf', contentType: 'application/pdf', bytes: Uint8List(3)),
+    ]);
+    final lines = latin1.decode(raw).split('\r\n');
+    expect(lines.every((line) => line.length <= 998), isTrue);
+    expect(lines.where((line) => line.startsWith('To:') || line.startsWith(' recipient-')).every((l) => l.length <= 78),
+        isTrue);
+    final message = MimeMessage.parseFromData(raw);
+    expect(message.to!.map((address) => address.email), many);
   });
 
   group('S/MIME', () {
@@ -134,15 +160,43 @@ void main() {
     test('a CA-issued certificate with subjectAltName signs too', () {
       final aliceCa = smimeKeyFromPkcs12(_fixture('alice-ca.p12'), _password);
       expect(aliceCa.emails, ['alice@example.test']);
-      final keys = contactKeysFromSignedMail(_build(aliceCa, sign: true), 'alice@example.test');
+      final keys = contactKeysFromSignedMail(_build(aliceCa, sign: true), 'alice@example.test',
+          keySource: 'certificate', signerKey: _certKey(aliceCa));
       expect(keys.single.emails, ['alice@example.test']);
     });
 
-    test('the sender certificate is saved from a signed mail', () {
-      final keys = contactKeysFromSignedMail(_build(_alice, sign: true), 'Alice <alice@example.test>');
+    test('intermediate CAs from the PKCS#12 file travel with the signature', () {
+      final chained = smimeKeyFromPkcs12(_fixture('alice-chain.p12'), _password);
+      final (_, signature) = _splitSigned(_build(chained, sign: true));
+      final certificates = signedDataCertificates(signature.decodeContentBinary()!);
+      expect(certificates.first.emails, ['alice@example.test']);
+      expect(certificates.map((item) => item.name), contains('Test Only Intermediate CA'));
+    });
+
+    test('only the certificate the verified signature names is saved', () {
+      final raw = _build(_alice, sign: true);
+      final keys = contactKeysFromSignedMail(raw, 'Alice <alice@example.test>',
+          keySource: 'certificate', signerKey: _certKey(_alice));
       expect(keys.single.kind, MailKeyKind.smime);
       expect(keys.single.emails, ['alice@example.test']);
-      expect(contactKeysFromSignedMail(_build(_alice, sign: true), 'mallory@example.test'), isEmpty);
+      expect(
+          contactKeysFromSignedMail(raw, 'mallory@example.test',
+              keySource: 'certificate', signerKey: _certKey(_alice)),
+          isEmpty);
+      // Another certificate's identity matches nothing in this mail.
+      expect(
+          contactKeysFromSignedMail(raw, 'alice@example.test',
+              keySource: 'certificate', signerKey: _certKey(_bob)),
+          isEmpty);
+    });
+
+    test('an Autocrypt header added outside the S/MIME signature is not saved', () {
+      final bobPublic = unlockOpenPgpKey(_pgpBob.data, _pgpBob.secret).publicKey;
+      final forged = _withHeader(_build(_alice, sign: true),
+          'Autocrypt: addr=alice@example.test; keydata=${base64Encode(bobPublic.packetList.encode())}');
+      final keys = contactKeysFromSignedMail(forged, 'alice@example.test',
+          keySource: 'certificate', signerKey: _certKey(_alice));
+      expect(keys.single.kind, MailKeyKind.smime);
     });
   });
 
@@ -158,8 +212,14 @@ void main() {
       final verified = OpenPGP.readSignature(signature.decodeContentText()!.replaceAll('\r\n', '\n'))
           .verify([public], OpenPGP.createLiteralMessage(signed).literalData);
       expect(verified.single.isVerified, isTrue);
-      final saved = contactKeysFromSignedMail(raw, 'alice@example.test');
+      final saved = contactKeysFromSignedMail(raw, 'alice@example.test',
+          keySource: 'autocrypt', signerKey: _pgpKey(_pgpAlice));
       expect(saved.single.kind, MailKeyKind.openpgp);
+      // Not the key the server checked the signature with: nothing is saved.
+      expect(
+          contactKeysFromSignedMail(raw, 'alice@example.test',
+              keySource: 'autocrypt', signerKey: _pgpKey(_pgpBob)),
+          isEmpty);
     });
 
     test('encrypts (and signs) to the recipients and the sender', () {
@@ -218,5 +278,12 @@ void main() {
     File('${out.path}/smime-signed-encrypted.eml')
         .writeAsBytesSync(_build(aliceCa, sign: true, encrypt: true, contacts: _bobCert));
     File('${out.path}/mail-ca.pem').writeAsBytesSync(_fixture('mail-ca.pem'));
+    // Signed through an intermediate CA; only the root is trusted on the server.
+    final chained = smimeKeyFromPkcs12(_fixture('alice-chain.p12'), _password);
+    File('${out.path}/smime-signed-chain.eml').writeAsBytesSync(_build(chained, sign: true));
+    File('${out.path}/chain-root.pem').writeAsBytesSync(_fixture('chain-root.pem'));
+    // The keys the app would save, which the server must name as signerKey.
+    File('${out.path}/signer-keys.json').writeAsStringSync(
+        jsonEncode({'smime': _certKey(aliceCa), 'smimeChain': _certKey(chained), 'openpgp': _pgpKey(_pgpAlice)}));
   }, skip: Platform.environment['WRITE_SERVER_FIXTURES'] != '1');
 }

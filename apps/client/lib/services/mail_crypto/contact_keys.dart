@@ -66,16 +66,6 @@ ContactKey _fromCertificate(SmimeCertificate certificate, int index) {
   );
 }
 
-ContactKey _fromPublicKey(String armored, int index) {
-  final KeyInterface key;
-  try {
-    key = OpenPGP.readPublicKey(armored);
-  } catch (_) {
-    throw const MailCryptoException(MailCryptoError.damaged);
-  }
-  return _fromKey(key, index);
-}
-
 ContactKey _fromKey(KeyInterface key, int index) {
   if (key.getEncryptionKeyPacket() == null) throw const MailCryptoException(MailCryptoError.unsupported);
   final keyId = key.keyID.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
@@ -131,48 +121,67 @@ List<ContactKey> contactKeysFromFile(Uint8List bytes) {
   }
 }
 
-/// The sender's key carried by a signed message: the S/MIME certificate in
-/// its signature naming [sender], or its Autocrypt key for [sender]. Empty
-/// when it carries none. The signature itself is checked by the server.
-List<ContactKey> contactKeysFromSignedMail(Uint8List source, String sender) {
+String _hex(List<int> bytes) => bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+
+/// The key a verified signature was checked with, taken from the signed
+/// message [source]: [keySource] and [signerKey] come from the server's
+/// check (SignatureCheck). Only that exact key is returned, never another
+/// certificate or an Autocrypt header the signature does not cover; empty
+/// when the message does not carry it.
+List<ContactKey> contactKeysFromSignedMail(
+  Uint8List source,
+  String sender, {
+  required String keySource,
+  required String signerKey,
+}) {
   final address = (emailsIn(sender).firstOrNull ?? sender).toLowerCase();
+  final wanted = signerKey.toLowerCase();
   final MimeMessage message;
   try {
     message = MimeMessage.parseFromData(source);
   } catch (_) {
     throw const MailCryptoException(MailCryptoError.damaged);
   }
-  final keys = <ContactKey>[];
-  for (final part in message.allPartsFlat) {
-    final type = part.mediaType.text.toLowerCase();
-    if (type.endsWith('pkcs7-signature') || type.endsWith('pkcs7-mime')) {
+  if (keySource == 'certificate') {
+    for (final part in message.allPartsFlat) {
+      final type = part.mediaType.text.toLowerCase();
+      if (!type.endsWith('pkcs7-signature') && !type.endsWith('pkcs7-mime')) continue;
       for (final certificate in signedDataCertificates(part.decodeContentBinary() ?? Uint8List(0))) {
-        if (certificate.emails.contains(address) && certificate.modulus != null) {
-          keys.add(_fromCertificate(certificate, keys.length));
+        if (certificate.sha256 == wanted &&
+            certificate.emails.contains(address) &&
+            certificate.modulus != null) {
+          return [_fromCertificate(certificate, 0)];
         }
       }
     }
+    return const [];
   }
+  if (keySource != 'autocrypt') return const [];
   final autocrypt = message.getHeaderValue('autocrypt');
-  if (autocrypt != null) {
-    final fields = {
-      for (final item in autocrypt.split(';'))
-        if (item.indexOf('=') case final at when at > 0)
-          item.substring(0, at).trim().toLowerCase(): item.substring(at + 1).trim(),
-    };
-    final keydata = fields['keydata'];
-    if (fields['addr']?.toLowerCase() == address && keydata != null) {
-      // Autocrypt carries the binary key; dart_pg reads armored text only.
-      final armored = '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n'
-          '${keydata.replaceAll(RegExp(r'\s'), '')}\n-----END PGP PUBLIC KEY BLOCK-----\n';
-      try {
-        keys.add(_fromPublicKey(armored, keys.length));
-      } on MailCryptoException {
-        // An unusable key in the header is not worth more than no key.
-      }
-    }
+  if (autocrypt == null) return const [];
+  final fields = {
+    for (final item in autocrypt.split(';'))
+      if (item.indexOf('=') case final at when at > 0)
+        item.substring(0, at).trim().toLowerCase(): item.substring(at + 1).trim(),
+  };
+  final keydata = fields['keydata'];
+  if (fields['addr']?.toLowerCase() != address || keydata == null) return const [];
+  // Autocrypt carries the binary key; dart_pg reads armored text only.
+  final armored = '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n'
+      '${keydata.replaceAll(RegExp(r'\s'), '')}\n-----END PGP PUBLIC KEY BLOCK-----\n';
+  final KeyInterface key;
+  try {
+    key = OpenPGP.readPublicKey(armored);
+  } catch (_) {
+    return const [];
   }
-  return keys;
+  if (_hex(key.fingerprint) != wanted) return const [];
+  try {
+    return [_fromKey(key, 0)];
+  } on MailCryptoException {
+    // A key that cannot encrypt is not worth saving.
+    return const [];
+  }
 }
 
 /// Contact keys live in the same device-only secure store as private keys.

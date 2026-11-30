@@ -37,6 +37,7 @@ class SmimeIdentity {
     required this.privateKey,
     required this.label,
     this.certificate,
+    this.chain = const [],
   });
 
   final RSAPrivateKey privateKey;
@@ -46,6 +47,9 @@ class SmimeIdentity {
 
   /// The key's own certificate; without one the key can decrypt but not sign.
   final SmimeCertificate? certificate;
+
+  /// The other certificates in the PKCS#12 file (issuing CAs).
+  final List<SmimeCertificate> chain;
   BigInt? get serial => certificate?.serial;
   Uint8List? get issuer => certificate?.issuer;
   List<String> get emails => certificate?.emails ?? const [];
@@ -99,7 +103,14 @@ SmimeIdentity _readPkcs12(Uint8List bytes, String password) {
   if (keys.isEmpty) throw const MailCryptoException(MailCryptoError.noPrivateKey);
   final key = keys.first;
   final cert = certs.where((item) => item.modulus == key.modulus).firstOrNull;
-  return SmimeIdentity(privateKey: key, label: cert?.label ?? 'S/MIME', certificate: cert);
+  return SmimeIdentity(
+    privateKey: key,
+    label: cert?.label ?? 'S/MIME',
+    certificate: cert,
+    // Intermediate (and root) CAs exported with the key, sent with signatures
+    // so recipients can build the chain to their trusted root.
+    chain: [for (final item in certs) if (!identical(item, cert)) item],
+  );
 }
 
 void _checkMac(Ber macData, Uint8List data, String password) {
@@ -289,6 +300,11 @@ class SmimeCertificate {
   final String? name;
 
   String? get label => emails.firstOrNull ?? name;
+
+  /// Lower-case hex SHA-256 of the certificate, as the server names a
+  /// verified signer (SignatureCheck.signerKey).
+  String get sha256 =>
+      SHA256Digest().process(der).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
   Uint8List get _issuerAndSerial => derSequence([issuer, serialEncoded]);
 }
 
@@ -492,7 +508,7 @@ Uint8List signCmsDetached(Uint8List content, SmimeIdentity identity, {DateTime? 
     derInteger(BigInt.one),
     derSet([_algorithm(_oidSha256)]),
     derSequence([derOid(_oidData)]),
-    der(0xa0, certificate.der),
+    der(0xa0, [...certificate.der, for (final ca in identity.chain) ...ca.der]),
     derSet([signerInfo]),
   ]);
   return derSequence([derOid(_oidSignedData), der(0xa0, signedData)]);

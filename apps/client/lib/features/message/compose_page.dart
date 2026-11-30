@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -89,6 +90,14 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   bool _sign = false;
   bool _encrypt = false;
   String? _secureKeyId;
+  // A recovered signed/encrypted draft: these stay on, so a retry cannot
+  // silently go out as plain mail.
+  bool _lockSign = false;
+  bool _lockEncrypt = false;
+  // The last device-built mail whose send failed or lost its answer: an
+  // unchanged retry reuses its idempotency key and bytes (memory only), so
+  // the server can recognise a mail it already queued.
+  ({String fingerprint, String key, Uint8List raw})? _secureAttempt;
 
   /// This device's keys for [accountEmail] (lower-cased), in import order.
   List<MailKey> _ownKeys(String? accountEmail) => [
@@ -187,6 +196,11 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     // Only a value the picker offers (the API also takes others).
     _followUpDays = followUpDayOptions.contains(draft?.followUpDays) ? draft?.followUpDays : null;
     _files.addAll(draft?.attachments ?? const []);
+    if (draft != null && draft.secure) {
+      _sign = _lockSign = draft.sign;
+      _encrypt = _lockEncrypt = draft.encrypt;
+      _secureKeyId = draft.secureKeyId;
+    }
     _missingFiles = draft?.missingAttachments ?? const [];
     if (draft != null) {
       _toController.text = draft.to;
@@ -747,6 +761,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     }
     final accounts = ref.read(composeAccountsProvider).valueOrNull ?? const <MailAccountSummary>[];
     final secureKey = _secureKey(accounts);
+    // Switched on but no key for this account (deleted, other account):
+    // never fall back to sending it as plain mail.
+    if ((_sign || _encrypt) && secureKey == null) {
+      report(strings.secureKeyMissing);
+      return;
+    }
     // Forwarded parts are fetched and attached by the server at send time,
     // outside the device's signature and encryption.
     if (secureKey != null && !(_forwardOf?.isEmpty ?? true)) {
@@ -766,7 +786,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         widget.initialDraft?.references ?? widget.reply?.references ?? const <String>[];
 
     setState(() => _sending = true);
-    final idempotencyKey =
+    var idempotencyKey =
         '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}';
     // Captured once: what is sent and what goes to the outbox under the same
     // key must be the same mail, even if the fields change while waiting.
@@ -780,9 +800,23 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       inReplyTo: inReplyTo,
       references: references,
       followUpDays: _followUpDays,
+      sign: secureKey != null && _sign,
+      encrypt: secureKey != null && _encrypt,
+      secureKeyId: secureKey?.id,
     );
     Uint8List? raw;
-    if (secureKey != null) {
+    final fingerprint = secureKey == null
+        ? ''
+        : jsonEncode([
+            accountId, to, cc, bcc, sentDraft.subject, sentDraft.body, inReplyTo, references,
+            sentDraft.followUpDays, _sign, _encrypt, secureKey.id,
+            for (final file in files)
+              '${file.filename}|${file.contentType}|${file.size}|${identityHashCode(file.bytes)}',
+          ]);
+    if (_secureAttempt case final attempt? when secureKey != null && attempt.fingerprint == fingerprint) {
+      idempotencyKey = attempt.key;
+      raw = attempt.raw;
+    } else if (secureKey != null) {
       final contacts = await ref
           .read(contactKeysProvider.future)
           .catchError((Object _) => const <ContactKey>[]);
@@ -823,6 +857,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         fail(strings.secureMailTooLarge);
         return;
       }
+      _secureAttempt = (fingerprint: fingerprint, key: idempotencyKey, raw: raw);
     }
     final SendReceipt receipt;
     try {
@@ -955,10 +990,16 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     final keys = _ownKeys(accountEmail);
     if (keys.isEmpty) {
       // Another account, or the key was deleted: nothing may stay switched on.
-      if (_sign || _encrypt) {
+      if ((_sign || _encrypt) && !_lockSign && !_lockEncrypt) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) setState(() => _sign = _encrypt = false);
         });
+      }
+      if (_lockSign || _lockEncrypt) {
+        return [
+          Text(strings.secureKeyMissing,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ];
       }
       return const [];
     }
@@ -1002,13 +1043,14 @@ class _ComposePageState extends ConsumerState<ComposePage> {
             avatar: const Icon(Icons.draw_outlined, size: 18),
             label: Text(strings.signMail),
             selected: _sign,
-            onSelected: _sending ? null : (value) => setState(() => _sign = value),
+            onSelected: _sending || (_lockSign && _sign) ? null : (value) => setState(() => _sign = value),
           ),
           FilterChip(
             avatar: const Icon(Icons.lock_outline, size: 18),
             label: Text(strings.encryptMail),
             selected: _encrypt,
-            onSelected: _sending ? null : (value) => setState(() => _encrypt = value),
+            onSelected:
+                _sending || (_lockEncrypt && _encrypt) ? null : (value) => setState(() => _encrypt = value),
           ),
         ],
       ),

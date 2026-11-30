@@ -189,8 +189,8 @@ Uint8List buildSecureMail(SecureMailRequest request) {
   final domain = request.from.split('@').last;
   final headers = [
     'From: ${request.from}',
-    'To: ${request.to.join(', ')}',
-    if (request.cc.isNotEmpty) 'Cc: ${request.cc.join(', ')}',
+    _addressHeader('To', request.to),
+    if (request.cc.isNotEmpty) _addressHeader('Cc', request.cc),
     'Subject: ${_encodeWord(request.subject)}',
     'Date: ${_rfc5322Date(date)}',
     'Message-ID: <${_token(16)}@$domain>',
@@ -248,9 +248,9 @@ String _contentEntity(String body, List<SecureMailFile> files) {
     text,
     for (final file in files)
       _part([
-        'Content-Type: ${_safeType(file.contentType)}; name="${_fileName(file.filename)}"',
+        'Content-Type: ${_safeType(file.contentType)};\r\n name="${_fileName(file.filename)}"',
         'Content-Transfer-Encoding: base64',
-        'Content-Disposition: attachment; filename="${_fileName(file.filename)}"',
+        'Content-Disposition: attachment;\r\n filename="${_fileName(file.filename)}"',
       ], _base64Lines(file.bytes)),
   ]);
 }
@@ -277,13 +277,30 @@ String _safeType(String type) =>
 
 String _fileName(String name) {
   final clean = name.replaceAll(RegExp(r'[\r\n"\\]'), '_');
-  return _isAscii(clean) ? clean : _encodeWord(clean, fold: false);
+  // Encoded words fold onto their own lines, so a long name stays under SMTP's line limit.
+  return _isAscii(clean) && clean.length < 900 ? clean : _encodeWord(clean);
+}
+
+/// An address list folded after each comma once a line reaches 76
+/// characters: the raw message is relayed as is, so nothing else folds it,
+/// and SMTP refuses lines over 998.
+String _addressHeader(String name, List<String> addresses) {
+  final lines = <String>['$name:'];
+  for (var i = 0; i < addresses.length; i++) {
+    final item = ' ${addresses[i]}${i < addresses.length - 1 ? ',' : ''}';
+    if (lines.last.length + item.length > 76 && lines.last.length > name.length + 1) {
+      lines.add(item);
+    } else {
+      lines.last += item;
+    }
+  }
+  return lines.join('\r\n');
 }
 
 bool _isAscii(String text) => text.codeUnits.every((unit) => unit >= 0x20 && unit < 0x7f);
 
 /// RFC 2047 encoded words for non-ASCII text, split on character boundaries.
-String _encodeWord(String text, {bool fold = true}) {
+String _encodeWord(String text) {
   text = text.replaceAll(RegExp(r'[\r\n]+'), ' ');
   // Long ASCII is encoded too, so no header line passes SMTP's 998 limit.
   if (_isAscii(text) && text.length < 900) return text;
@@ -298,7 +315,7 @@ String _encodeWord(String text, {bool fold = true}) {
     chunk.addAll(bytes);
   }
   if (chunk.isNotEmpty) words.add('=?UTF-8?B?${base64Encode(chunk)}?=');
-  return words.join(fold ? '\r\n ' : ' ');
+  return words.join('\r\n ');
 }
 
 /// Folds the Autocrypt key data every 76 characters.

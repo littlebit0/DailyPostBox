@@ -175,6 +175,12 @@ export interface SignatureCheck {
   status: "verified" | "invalid" | "mismatch" | "untrusted" | "expired" | "unknown_signer" | "unsupported";
   signer?: string;
   keySource?: "autocrypt" | "certificate";
+  /**
+   * The key the verified signature was checked with, lower-case hex: the
+   * SHA-256 of the signer certificate (S/MIME) or the OpenPGP key
+   * fingerprint. Lets the app save exactly that key, nothing else in the mail.
+   */
+  signerKey?: string;
 }
 
 export interface IncomingMessageAttachment {

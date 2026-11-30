@@ -535,7 +535,10 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                   ),
                 // Only a signature the server verified vouches for the key it
                 // carries; saving it lets mail to this sender be encrypted.
-                if (item.signed && item.signatureStatus == 'verified')
+                if (item.signed &&
+                    item.signatureStatus == 'verified' &&
+                    item.signatureKeySource != null &&
+                    item.signatureSignerKey != null)
                   Align(
                     alignment: AlignmentDirectional.centerStart,
                     child: TextButton.icon(
@@ -552,7 +555,8 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                         } catch (_) {
                           throw const MailCryptoException(MailCryptoError.unavailable);
                         }
-                        return _senderKeysOffUi(source, item.sender);
+                        return _senderKeysOffUi(
+                            source, item.sender, item.signatureKeySource!, item.signatureSignerKey!);
                       }),
                     ),
                   ),
@@ -1241,6 +1245,8 @@ class _SummaryCardState extends ConsumerState<_SummaryCard> {
   }
 }
 
-// Top level, so the closure sent to the isolate holds only these two values.
-Future<List<ContactKey>> _senderKeysOffUi(Uint8List source, String sender) =>
-    Isolate.run(() => contactKeysFromSignedMail(source, sender));
+// Top level, so the closure sent to the isolate holds only these values.
+Future<List<ContactKey>> _senderKeysOffUi(
+        Uint8List source, String sender, String keySource, String signerKey) =>
+    Isolate.run(() => contactKeysFromSignedMail(source, sender,
+        keySource: keySource, signerKey: signerKey));

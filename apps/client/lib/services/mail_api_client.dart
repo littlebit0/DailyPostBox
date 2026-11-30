@@ -41,6 +41,9 @@ class ComposeDraft {
     this.followUpDays,
     this.missingAttachments = const [],
     this.attachments = const [],
+    this.sign = false,
+    this.encrypt = false,
+    this.secureKeyId,
   });
   final String accountId;
   final String to;
@@ -61,6 +64,13 @@ class ComposeDraft {
   /// Files still held by this app for a retry.
   final List<ComposeAttachment> attachments;
 
+  /// Signed/encrypted on the device with this key; a recovered copy must not
+  /// go out any other way. Kept in memory only (failed sends), never in the outbox.
+  final bool sign;
+  final bool encrypt;
+  final String? secureKeyId;
+  bool get secure => sign || encrypt;
+
   ComposeDraft withAttachments(List<ComposeAttachment> files) => ComposeDraft(
         accountId: accountId,
         to: to,
@@ -73,6 +83,9 @@ class ComposeDraft {
         forwardOf: forwardOf,
         followUpDays: followUpDays,
         attachments: files,
+        sign: sign,
+        encrypt: encrypt,
+        secureKeyId: secureKeyId,
       );
 }
 
@@ -1446,6 +1459,7 @@ class MessageDetail {
     this.signatureStatus,
     this.signatureSigner,
     this.signatureKeySource,
+    this.signatureSignerKey,
     this.encrypted = false,
     this.invite,
     this.authenticationFailures = const [],
@@ -1527,6 +1541,9 @@ class MessageDetail {
 
   /// certificate (S/MIME) or autocrypt (the key came with the mail itself).
   final String? signatureKeySource;
+
+  /// The verified signer's key (certificate SHA-256 or OpenPGP fingerprint).
+  final String? signatureSignerKey;
   final bool encrypted;
   final String? unsubscribeUrl;
   final String? unsubscribeMailto;
@@ -1568,6 +1585,8 @@ class MessageDetail {
           ((json['security'] as Map?)?['signature'] as Map?)?['signer'] as String?,
       signatureKeySource: ((json['security'] as Map?)?['signature']
           as Map?)?['keySource'] as String?,
+      signatureSignerKey: ((json['security'] as Map?)?['signature']
+          as Map?)?['signerKey'] as String?,
       encrypted: (json['security'] as Map?)?['encrypted'] != null,
       invite: json['invite'] is Map<String, dynamic>
           ? CalendarInvite.fromJson(json['invite'] as Map<String, dynamic>)
