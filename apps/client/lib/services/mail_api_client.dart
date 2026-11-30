@@ -41,6 +41,9 @@ class ComposeDraft {
     this.followUpDays,
     this.missingAttachments = const [],
     this.attachments = const [],
+    this.sign = false,
+    this.encrypt = false,
+    this.secureKeyId,
   });
   final String accountId;
   final String to;
@@ -61,6 +64,13 @@ class ComposeDraft {
   /// Files still held by this app for a retry.
   final List<ComposeAttachment> attachments;
 
+  /// Signed/encrypted on the device with this key; a recovered copy must not
+  /// go out any other way. Kept in memory only (failed sends), never in the outbox.
+  final bool sign;
+  final bool encrypt;
+  final String? secureKeyId;
+  bool get secure => sign || encrypt;
+
   ComposeDraft withAttachments(List<ComposeAttachment> files) => ComposeDraft(
         accountId: accountId,
         to: to,
@@ -73,6 +83,9 @@ class ComposeDraft {
         forwardOf: forwardOf,
         followUpDays: followUpDays,
         attachments: files,
+        sign: sign,
+        encrypt: encrypt,
+        secureKeyId: secureKeyId,
       );
 }
 
@@ -931,6 +944,47 @@ class MailApiClient {
     return SendReceipt(data['id'] as String, remaining);
   }
 
+  /// Queues a message signed and/or encrypted on this device. The server
+  /// relays [raw] unchanged; [to], [cc] and [bcc] are the SMTP envelope (Bcc
+  /// is not in [raw]), [subject] and the reply fields its bookkeeping.
+  Future<SendReceipt> sendRawMail({
+    required String accountId,
+    required Uint8List raw,
+    required List<String> to,
+    required String subject,
+    int delaySeconds = 5,
+    List<String> cc = const [],
+    List<String> bcc = const [],
+    String? inReplyTo,
+    List<String> references = const [],
+    String? idempotencyKey,
+    int? followUpDays,
+  }) async {
+    final elapsed = Stopwatch()..start();
+    final response = await _dio.post(
+      '/mail/send-raw',
+      data: {
+        'accountId': accountId,
+        'to': to,
+        if (cc.isNotEmpty) 'cc': cc,
+        if (bcc.isNotEmpty) 'bcc': bcc,
+        'subject': subject,
+        'raw': base64Encode(raw),
+        'delaySeconds': delaySeconds,
+        if (idempotencyKey != null) 'idempotencyKey': idempotencyKey,
+        if (followUpDays != null) 'followUpDays': followUpDays,
+        if (inReplyTo != null) 'inReplyTo': inReplyTo,
+        if (inReplyTo != null && references.isNotEmpty) 'references': references,
+      },
+      options: Options(sendTimeout: const Duration(minutes: 2)),
+    );
+    final data = response.data as Map<String, dynamic>;
+    final remaining =
+        DateTime.parse(data['sendAt'] as String).difference(DateTime.parse(data['now'] as String)) -
+            elapsed.elapsed;
+    return SendReceipt(data['id'] as String, remaining);
+  }
+
   /// Hands the mail to the server to send at [sendAt], even if the app is closed.
   Future<ScheduledMail> scheduleMail({
     required String accountId,
@@ -1405,6 +1459,7 @@ class MessageDetail {
     this.signatureStatus,
     this.signatureSigner,
     this.signatureKeySource,
+    this.signatureSignerKey,
     this.encrypted = false,
     this.invite,
     this.authenticationFailures = const [],
@@ -1486,6 +1541,9 @@ class MessageDetail {
 
   /// certificate (S/MIME) or autocrypt (the key came with the mail itself).
   final String? signatureKeySource;
+
+  /// The verified signer's key (certificate SHA-256 or OpenPGP fingerprint).
+  final String? signatureSignerKey;
   final bool encrypted;
   final String? unsubscribeUrl;
   final String? unsubscribeMailto;
@@ -1527,6 +1585,8 @@ class MessageDetail {
           ((json['security'] as Map?)?['signature'] as Map?)?['signer'] as String?,
       signatureKeySource: ((json['security'] as Map?)?['signature']
           as Map?)?['keySource'] as String?,
+      signatureSignerKey: ((json['security'] as Map?)?['signature']
+          as Map?)?['signerKey'] as String?,
       encrypted: (json['security'] as Map?)?['encrypted'] != null,
       invite: json['invite'] is Map<String, dynamic>
           ? CalendarInvite.fromJson(json['invite'] as Map<String, dynamic>)

@@ -59,6 +59,7 @@ import {
   selectForwardedAttachments
 } from "../mail/forwarding.js";
 import { providerRegistry } from "../providers/providerRegistry.js";
+import { checkDeviceSecuredMail } from "../mail/deviceSecuredMail.js";
 import {
   applySyncFailure,
   isAuthenticationFailure
@@ -105,6 +106,14 @@ const sendSchema = z.object({
     data: z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, "attachment data must be base64")
   })).max(20).optional()
 });
+
+// A message signed and/or encrypted on the device. to/cc/bcc are the SMTP
+// envelope (Bcc is not in the raw headers); subject and the reply fields are
+// the outer headers' plain values, for reply-later and follow-up bookkeeping.
+const maxRawMessageBytes = 36 * 1024 * 1024;
+const sendRawSchema = sendSchema
+  .omit({ html: true, text: true, forwardOf: true, attachments: true })
+  .extend({ raw: z.string().min(1).regex(/^[A-Za-z0-9+/]*={0,2}$/, "raw must be base64") });
 
 const pushTokenSchema = z.object({
   platform: z.enum(["ios", "android", "macos", "windows", "web"]),
@@ -1334,9 +1343,11 @@ export async function registerRoutes(
       if (!message) {
         return reply.code(404).send({ error: "Message not found" });
       }
-      // Only encrypted mail: plain mail has a readable body route already.
-      if (!(await deps.fetchMessageContent(account, message)).security.encrypted) {
-        return reply.code(409).send({ error: "Message is not encrypted" });
+      // Encrypted mail to decrypt, or signed mail to save the sender's
+      // certificate or key from; plain mail has a readable body route already.
+      const security = (await deps.fetchMessageContent(account, message)).security;
+      if (!security.encrypted && !security.signed) {
+        return reply.code(409).send({ error: "Message is not encrypted or signed" });
       }
       const download = await deps.downloadMessageSource(account, message);
       if (!download) {
@@ -1643,6 +1654,50 @@ export async function registerRoutes(
       });
   });
 
+  // Signed/encrypted mail built on the device: queued like /mail/send (undo
+  // delay, idempotency key, queue limits, follow-up bookkeeping) but relayed
+  // byte for byte. Not schedulable: scheduled mail is stored and edited as
+  // fields on the server. The body is never logged.
+  // 50 MiB: a 36 MiB message plus its base64 transport in the JSON body.
+  app.post("/mail/send-raw", { bodyLimit: 50 * 1024 * 1024 }, async (request, reply) => {
+    const { delaySeconds, idempotencyKey, raw: encoded, ...parsed } = sendRawSchema.parse(request.body);
+    const account = await deps.accounts.getAccount(parsed.accountId);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    const raw = Buffer.from(encoded, "base64");
+    // Signing and encryption base64 the files once more, so the finished
+    // message gets more room than the 25 MB of files a plain mail may carry.
+    if (raw.length > maxRawMessageBytes) {
+      return reply.code(413).send({ error: "Message is too large", code: "too_large" });
+    }
+    const checked = checkDeviceSecuredMail(raw, account.emailAddress);
+    if ("error" in checked) return reply.code(400).send({ error: checked.error, code: "invalid_raw" });
+    const earlier = idempotencyKey ? sendQueue.byKey(account.id, idempotencyKey) : undefined;
+    if (earlier) {
+      return reply
+        .code(202)
+        .send({ id: earlier.id, delaySeconds, sendAt: earlier.sendAt.toISOString(), now: new Date().toISOString() });
+    }
+    const draft: OutgoingMessageDraft = { ...parsed, raw, rawMessageId: checked.messageId };
+    const log = request.log;
+    let queued: { id: string; sendAt: Date };
+    try {
+      queued = sendQueue.enqueue(account, draft, delaySeconds, (result) =>
+        afterSent(account, draft, result, log), undefined, idempotencyKey);
+    } catch (error) {
+      if (error instanceof SendQueueFullError) {
+        return reply.code(429).send({ error: "Too many pending sends" });
+      }
+      throw error;
+    }
+    return reply
+      .code(202)
+      .send({ id: queued.id, delaySeconds, sendAt: queued.sendAt.toISOString(),
+        now: new Date(queued.sendAt.getTime() - delaySeconds * 1000).toISOString()
+      });
+  });
+
   const scheduled = deps.scheduled;
   if (scheduled) {
     // Sends a due entry through the same path as /mail/send, without the
@@ -1698,6 +1753,11 @@ export async function registerRoutes(
 
   app.post("/mail/schedule", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
     if (!scheduled) return reply.code(404).send({ error: "Not available" });
+    // Device-signed/encrypted mail cannot wait here: scheduled mail is stored
+    // and edited as fields, and zod would otherwise drop the raw message silently.
+    if ((request.body as { raw?: unknown } | null)?.raw !== undefined) {
+      return reply.code(400).send({ error: "Signed or encrypted mail cannot be scheduled", code: "raw_unsupported" });
+    }
     const { sendAt: rawSendAt, attachments: uploads, ...parsed } = scheduleSchema.parse(request.body);
     // Scheduled mail is stored without file content; refuse rather than send it without the files.
     if (uploads?.length) {

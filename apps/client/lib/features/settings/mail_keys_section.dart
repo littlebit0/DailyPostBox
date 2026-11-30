@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/i18n/language_controller.dart';
+import '../../services/mail_crypto/contact_keys.dart';
 import '../../services/mail_crypto/mail_crypto_error.dart';
 import '../../services/mail_crypto/mail_keys.dart';
 
@@ -64,6 +65,8 @@ Future<MailKey> _checkPkcs12(Uint8List bytes, String password) =>
     Isolate.run(() => smimeKeyFromPkcs12(bytes, password));
 Future<MailKey> _checkOpenPgp(String armored, String passphrase) =>
     Isolate.run(() => openPgpKeyFromArmored(armored, passphrase));
+Future<List<ContactKey>> _readContactKeys(Uint8List bytes) =>
+    Isolate.run(() => contactKeysFromFile(bytes));
 
 Future<void> _importSmime(BuildContext context, WidgetRef ref) async {
   final strings = ref.read(appStringsProvider);
@@ -195,5 +198,96 @@ Future<void> _delete(BuildContext context, WidgetRef ref, MailKey key) async {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(strings.mailKeySaveFailed)));
     }
+  }
+}
+
+/// Lists, imports and deletes other people's public keys and certificates,
+/// used to encrypt mail to them.
+class ContactKeysSection extends ConsumerWidget {
+  const ContactKeysSection({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final strings = ref.watch(appStringsProvider);
+    final keys = ref.watch(contactKeysProvider);
+    return ExpansionTile(
+      leading: const Icon(Icons.contact_mail_outlined),
+      title: Text(strings.contactKeys),
+      subtitle: Text(strings.contactKeysDescription),
+      children: [
+        ...keys.when(
+          data: (items) => [
+            if (items.isEmpty) ListTile(title: Text(strings.noContactKeys)),
+            for (final key in items)
+              ListTile(
+                leading: Icon(key.kind == MailKeyKind.smime
+                    ? Icons.badge_outlined
+                    : Icons.vpn_key_outlined),
+                title: Text(key.label),
+                subtitle: Text(
+                    '${key.kind == MailKeyKind.smime ? 'S/MIME' : 'OpenPGP'} · ${key.emails.join(', ')}'),
+                trailing: IconButton(
+                  tooltip: strings.deleteContactKey(key.label),
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () async {
+                    try {
+                      await ref.read(contactKeysProvider.notifier).remove(key.id);
+                    } catch (_) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context)
+                            .showSnackBar(SnackBar(content: Text(strings.mailKeySaveFailed)));
+                      }
+                    }
+                  },
+                ),
+              ),
+          ],
+          loading: () => [const LinearProgressIndicator()],
+          error: (_, __) => [ListTile(title: Text(strings.mailKeySaveFailed))],
+        ),
+        ListTile(
+          leading: const Icon(Icons.file_open_outlined),
+          title: Text(strings.importContactKey),
+          onTap: () async {
+            final file = await openFile();
+            if (file == null || !context.mounted) return;
+            final bytes = await file.readAsBytes();
+            if (!context.mounted) return;
+            await saveContactKeys(context, ref, () => _readContactKeys(bytes));
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// Reads keys with [read] and stores them, reporting the result.
+Future<void> saveContactKeys(
+  BuildContext context,
+  WidgetRef ref,
+  Future<List<ContactKey>> Function() read,
+) async {
+  final strings = ref.read(appStringsProvider);
+  final messenger = ScaffoldMessenger.of(context);
+  void report(String message) => messenger.showSnackBar(SnackBar(content: Text(message)));
+  final List<ContactKey> keys;
+  try {
+    keys = await read();
+  } on MailCryptoException catch (error) {
+    report(strings.mailCryptoError(error.error));
+    return;
+  } catch (_) {
+    report(strings.mailCryptoError(MailCryptoError.damaged));
+    return;
+  }
+  if (keys.isEmpty) {
+    report(strings.noSenderKey);
+    return;
+  }
+  try {
+    await ref.read(contactKeysProvider.notifier).add(keys);
+    report(strings.contactKeysSaved([for (final key in keys) key.label]));
+  } catch (_) {
+    report(strings.mailKeySaveFailed);
   }
 }

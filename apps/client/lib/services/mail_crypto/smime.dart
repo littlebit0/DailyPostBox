@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 
 import 'package:pointycastle/export.dart';
@@ -35,16 +36,23 @@ class SmimeIdentity {
   const SmimeIdentity({
     required this.privateKey,
     required this.label,
-    this.serial,
-    this.issuer,
+    this.certificate,
+    this.chain = const [],
   });
 
   final RSAPrivateKey privateKey;
 
   /// Email address or name from the certificate, for the key list.
   final String label;
-  final BigInt? serial;
-  final Uint8List? issuer;
+
+  /// The key's own certificate; without one the key can decrypt but not sign.
+  final SmimeCertificate? certificate;
+
+  /// The other certificates in the PKCS#12 file (issuing CAs).
+  final List<SmimeCertificate> chain;
+  BigInt? get serial => certificate?.serial;
+  Uint8List? get issuer => certificate?.issuer;
+  List<String> get emails => certificate?.emails ?? const [];
 }
 
 /// Reads the first RSA private key of a PKCS#12 (.p12/.pfx) file.
@@ -67,7 +75,7 @@ SmimeIdentity _readPkcs12(Uint8List bytes, String password) {
   if (pfx.children.length > 2) _checkMac(pfx[2], authData, password);
 
   final keys = <RSAPrivateKey>[];
-  final certs = <_Certificate>[];
+  final certs = <SmimeCertificate>[];
   for (final info in Ber.parse(authData).children) {
     final type = info[0].oid;
     final Uint8List contents;
@@ -87,7 +95,7 @@ SmimeIdentity _readPkcs12(Uint8List bytes, String password) {
         case _oidShroudedKeyBag:
           keys.add(_rsaKey(Ber.parse(_pbeDecrypt(value[0], value[1].octets, password))));
         case _oidCertBag when value[0].oid == _oidX509Cert:
-          certs.add(_Certificate.parse(value[1][0].octets));
+          certs.add(SmimeCertificate.parse(value[1][0].octets));
       }
     }
   }
@@ -98,8 +106,10 @@ SmimeIdentity _readPkcs12(Uint8List bytes, String password) {
   return SmimeIdentity(
     privateKey: key,
     label: cert?.label ?? 'S/MIME',
-    serial: cert?.serial,
-    issuer: cert?.issuer,
+    certificate: cert,
+    // Intermediate (and root) CAs exported with the key, sent with signatures
+    // so recipients can build the chain to their trusted root.
+    chain: [for (final item in certs) if (!identical(item, cert)) item],
   );
 }
 
@@ -224,37 +234,78 @@ RSAPrivateKey _rsaKey(Ber privateKeyInfo) {
   return RSAPrivateKey(key[1].integer, key[3].integer, key[4].integer, key[5].integer);
 }
 
-class _Certificate {
-  _Certificate(this.serial, this.issuer, this.modulus, this.label);
+/// The parts of an X.509 certificate that S/MIME signing and encryption use.
+class SmimeCertificate {
+  SmimeCertificate._(this.der, this.serial, this.serialEncoded, this.issuer, this.modulus,
+      this.exponent, this.emails, this.name);
 
-  factory _Certificate.parse(Uint8List der) {
+  /// Throws [FormatException] (or a range error) for anything but a certificate.
+  factory SmimeCertificate.parse(Uint8List der) {
     final tbs = Ber.parse(der)[0];
     final at = tbs[0].tag == 0xa0 ? 1 : 0;
     final spki = tbs[at + 5];
     BigInt? modulus;
+    BigInt? exponent;
     if (spki[0][0].oid == _oidRsa) {
       final bits = spki[1].value;
-      modulus = Ber.parse(Uint8List.sublistView(bits, 1))[0].integer;
+      final rsa = Ber.parse(Uint8List.sublistView(bits, 1));
+      modulus = rsa[0].integer;
+      exponent = rsa[1].integer;
     }
-    String? email;
+    final emails = <String>[];
     String? name;
     for (final rdn in tbs[at + 4].children) {
       for (final attribute in rdn.children) {
         switch (attribute[0].oid) {
           case _oidEmail:
-            email ??= attribute[1].text;
+            emails.add(attribute[1].text);
           case _oidCommonName:
             name ??= attribute[1].text;
         }
       }
     }
-    return _Certificate(tbs[at].integer, Uint8List.fromList(tbs[at + 2].encoded), modulus, email ?? name);
+    // subjectAltName rfc822Name entries ([3] extensions, then [1] IA5String).
+    for (final field in tbs.children.skip(at + 6)) {
+      if (field.tag != 0xa3) continue;
+      for (final extension in field[0].children) {
+        if (extension[0].oid != '2.5.29.17') continue;
+        for (final general in Ber.parse(extension.children.last.octets).children) {
+          if (general.tag == 0x81) emails.add(general.text);
+        }
+      }
+    }
+    return SmimeCertificate._(
+      Uint8List.fromList(der),
+      tbs[at].integer,
+      Uint8List.fromList(tbs[at].encoded),
+      Uint8List.fromList(tbs[at + 2].encoded),
+      modulus,
+      exponent,
+      {for (final email in emails) email.trim().toLowerCase()}.toList(),
+      name,
+    );
   }
 
+  final Uint8List der;
   final BigInt serial;
+
+  /// The serial INTEGER as encoded, copied as is into recipient and signer IDs.
+  final Uint8List serialEncoded;
   final Uint8List issuer;
   final BigInt? modulus;
-  final String? label;
+  final BigInt? exponent;
+
+  /// Lower-cased addresses from the subject and subjectAltName.
+  final List<String> emails;
+  final String? name;
+
+  String? get label => emails.firstOrNull ?? name;
+
+  /// Lower-case hex SHA-256 of the certificate, as the server names a
+  /// verified signer (SignatureCheck.signerKey).
+  String get sha256 =>
+      SHA256Digest().process(der).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+  Uint8List get _issuerAndSerial => derSequence([issuer, serialEncoded]);
 }
 
 /// Decrypts CMS EnvelopedData/AuthEnvelopedData (the body of an S/MIME
@@ -406,5 +457,112 @@ Uint8List? signedDataContent(Uint8List data) {
     return encapsulated.children.length > 1 ? encapsulated[1][0].octets : null;
   } catch (_) {
     return null;
+  }
+}
+
+const _oidSha256 = '2.16.840.1.101.3.4.2.1';
+const _oidAes256Cbc = '2.16.840.1.101.3.4.1.42';
+
+SecureRandom _secureRandom() {
+  final seed = Random.secure();
+  return FortunaRandom()
+    ..seed(KeyParameter(Uint8List.fromList([for (var i = 0; i < 32; i++) seed.nextInt(256)])));
+}
+
+Uint8List _algorithm(String oid) => derSequence([derOid(oid), derNull]);
+
+String _utcTime(DateTime time) {
+  final t = time.toUtc();
+  String two(int value) => (value % 100).toString().padLeft(2, '0');
+  return '${two(t.year)}${two(t.month)}${two(t.day)}${two(t.hour)}${two(t.minute)}${two(t.second)}Z';
+}
+
+/// A detached CMS SignedData (RFC 5652, the application/pkcs7-signature
+/// part of RFC 8551 multipart/signed) over [content]: SHA-256 with RSA
+/// PKCS#1 v1.5, signed attributes, and the signer's certificate.
+Uint8List signCmsDetached(Uint8List content, SmimeIdentity identity, {DateTime? time}) {
+  final certificate = identity.certificate;
+  if (certificate == null) throw const MailCryptoException(MailCryptoError.unsupported);
+  final digest = SHA256Digest().process(content);
+  final attributes = derSet([
+    derSequence([derOid('1.2.840.113549.1.9.3'), derSet([derOid(_oidData)])]),
+    derSequence([
+      derOid('1.2.840.113549.1.9.5'),
+      derSet([der(0x17, ascii.encode(_utcTime(time ?? DateTime.now())))]),
+    ]),
+    derSequence([derOid('1.2.840.113549.1.9.4'), derSet([derOctets(digest)])]),
+  ]);
+  final signer = RSASigner(SHA256Digest(), '0609608648016503040201')
+    ..init(true, PrivateKeyParameter<RSAPrivateKey>(identity.privateKey));
+  final signature = signer.generateSignature(attributes).bytes;
+  final signerInfo = derSequence([
+    derInteger(BigInt.one),
+    certificate._issuerAndSerial,
+    _algorithm(_oidSha256),
+    // Signed over as a SET (above); carried with the implicit [0] tag.
+    Uint8List.fromList(attributes)..[0] = 0xa0,
+    _algorithm(_oidRsa),
+    derOctets(signature),
+  ]);
+  final signedData = derSequence([
+    derInteger(BigInt.one),
+    derSet([_algorithm(_oidSha256)]),
+    derSequence([derOid(_oidData)]),
+    der(0xa0, [...certificate.der, for (final ca in identity.chain) ...ca.der]),
+    derSet([signerInfo]),
+  ]);
+  return derSequence([derOid(_oidSignedData), der(0xa0, signedData)]);
+}
+
+/// CMS EnvelopedData (the application/pkcs7-mime enveloped-data body) of
+/// [content] for [recipients]: AES-256-CBC content, RSA PKCS#1 v1.5 key
+/// transport to each certificate.
+Uint8List envelopeCms(Uint8List content, List<SmimeCertificate> recipients) {
+  final random = _secureRandom();
+  final key = random.nextBytes(32);
+  final iv = random.nextBytes(16);
+  final cipher = PaddedBlockCipherImpl(PKCS7Padding(), CBCBlockCipher(AESEngine()))
+    ..init(true, PaddedBlockCipherParameters(ParametersWithIV(KeyParameter(key), iv), null));
+  final encrypted = cipher.process(content);
+  final infos = <Uint8List>[];
+  for (final recipient in recipients) {
+    final modulus = recipient.modulus;
+    final exponent = recipient.exponent;
+    if (modulus == null || exponent == null) throw const MailCryptoException(MailCryptoError.unsupported);
+    final wrap = PKCS1Encoding(RSAEngine())
+      ..init(true, ParametersWithRandom(PublicKeyParameter<RSAPublicKey>(RSAPublicKey(modulus, exponent)), random));
+    infos.add(derSequence([
+      derInteger(BigInt.zero),
+      recipient._issuerAndSerial,
+      _algorithm(_oidRsa),
+      derOctets(wrap.process(key)),
+    ]));
+  }
+  final enveloped = derSequence([
+    derInteger(BigInt.zero),
+    derSet(infos),
+    derSequence([
+      derOid(_oidData),
+      derSequence([derOid(_oidAes256Cbc), derOctets(iv)]),
+      der(0x80, encrypted),
+    ]),
+  ]);
+  return derSequence([derOid(_oidEnvelopedData), der(0xa0, enveloped)]);
+}
+
+/// Certificates carried in a CMS SignedData (a .p7s signature or opaque
+/// signed-data); empty for anything else.
+List<SmimeCertificate> signedDataCertificates(Uint8List data) {
+  try {
+    final info = Ber.parse(data);
+    if (info[0].oid != _oidSignedData) return const [];
+    final signedData = info[1][0];
+    final certificates = signedData.children.where((item) => item.tag == 0xa0).firstOrNull;
+    return [
+      for (final item in certificates?.children ?? const <Ber>[])
+        if (item.tag == 0x30) SmimeCertificate.parse(Uint8List.fromList(item.encoded)),
+    ];
+  } catch (_) {
+    return const [];
   }
 }

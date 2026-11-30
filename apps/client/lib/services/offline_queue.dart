@@ -249,6 +249,8 @@ class OfflineQueue extends Notifier<OfflineState> {
   /// Throws [OutboxSaveError] when the mail could not be written to disk:
   /// it would be lost if the app closed, so the composer must stay open.
   Future<OutboxItem> queueMail(ComposeDraft draft, {String? idempotencyKey}) async {
+    // The outbox writes text to disk and later sends plain mail.
+    if (draft.secure) throw ArgumentError('Signed or encrypted mail is never queued in the outbox');
     await ensureLoaded();
     final item = OutboxItem(
       id: '${DateTime.now().microsecondsSinceEpoch}-${_seq++}',

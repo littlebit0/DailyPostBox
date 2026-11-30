@@ -9,7 +9,11 @@ import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
 const source = 'Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"\r\n' +
   "Content-Transfer-Encoding: base64\r\n\r\nMIAGCSqGSIb3DQEHA6CAMIACAQAx\r\n";
 
-async function build(options: { encrypted?: "smime" | "openpgp" | null; source?: string | null } = {}) {
+async function build(options: {
+  encrypted?: "smime" | "openpgp" | null;
+  signed?: "smime" | "openpgp" | null;
+  source?: string | null;
+} = {}) {
   const now = new Date();
   const accounts = new InMemoryAccountRepository();
   await accounts.addAccount({
@@ -48,7 +52,7 @@ async function build(options: { encrypted?: "smime" | "openpgp" | null; source?:
       text: "",
       links: [],
       attachments: [],
-      security: { signed: null, encrypted: options.encrypted === undefined ? "smime" : options.encrypted, verified: false }
+      security: { signed: options.signed ?? null, encrypted: options.encrypted === undefined ? "smime" : options.encrypted, verified: false }
     }),
     downloadMessageSource: async (_account: unknown, message: { mailbox: string; providerMessageId: string }) => {
       sourceReads.push(`${message.mailbox}/${message.providerMessageId}`);
@@ -87,7 +91,15 @@ test("folder mail is found through the mailbox query", async () => {
   assert.deepEqual(sourceReads, ["Archive/9"]);
 });
 
-test("unencrypted mail is refused without reading the source", async () => {
+test("signed mail's source is served so the app can save the sender's certificate or key", async () => {
+  const { app, sourceReads } = await build({ encrypted: null, signed: "smime" });
+  const res = await app.inject({ url, remoteAddress: "127.0.0.1" });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers["cache-control"], "no-store");
+  assert.deepEqual(sourceReads, ["INBOX/7"]);
+});
+
+test("unencrypted, unsigned mail is refused without reading the source", async () => {
   const { app, sourceReads } = await build({ encrypted: null });
   const res = await app.inject({ url, remoteAddress: "127.0.0.1" });
   assert.equal(res.statusCode, 409);

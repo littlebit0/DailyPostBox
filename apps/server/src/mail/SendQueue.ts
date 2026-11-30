@@ -135,6 +135,7 @@ export class SendQueue {
           // names only. Cleared in place: this closure and the prepared copy
           // share these objects, so a copy would leave the buffers reachable.
           for (const item of draft.attachments ?? []) delete item.content;
+          delete draft.raw;
           this.expire(id);
           if (result) await onSent?.(result);
         })();
@@ -187,6 +188,7 @@ export class SendQueue {
       entry.settled = true;
       // Same objects as the run closure's draft, so this frees the buffers.
       for (const item of entry.draft.attachments ?? []) delete item.content;
+      delete entry.draft.raw;
       this.expire(id);
     }
     return entry.status;

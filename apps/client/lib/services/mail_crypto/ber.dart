@@ -140,3 +140,61 @@ bool bytesEqual(List<int> a, List<int> b) {
   }
   return diff == 0;
 }
+
+/// DER element with [tag] around [content] (definite length).
+Uint8List der(int tag, List<int> content) {
+  final length = content.length;
+  final head = <int>[tag];
+  if (length < 0x80) {
+    head.add(length);
+  } else {
+    final bytes = <int>[];
+    for (var rest = length; rest > 0; rest >>= 8) {
+      bytes.insert(0, rest & 0xff);
+    }
+    head
+      ..add(0x80 | bytes.length)
+      ..addAll(bytes);
+  }
+  return Uint8List.fromList([...head, ...content]);
+}
+
+Uint8List derSequence(List<List<int>> items) => der(0x30, [for (final item in items) ...item]);
+
+/// A DER SET OF: members sorted by their encoding (X.690 11.6).
+Uint8List derSet(List<List<int>> items, {int tag = 0x31}) {
+  final sorted = [...items]..sort((a, b) {
+      for (var i = 0; i < a.length && i < b.length; i++) {
+        if (a[i] != b[i]) return a[i] - b[i];
+      }
+      return a.length - b.length;
+    });
+  return der(tag, [for (final item in sorted) ...item]);
+}
+
+Uint8List derOid(String dotted) {
+  final parts = dotted.split('.').map(int.parse).toList();
+  final out = <int>[parts[0] * 40 + parts[1]];
+  for (final part in parts.skip(2)) {
+    final chunk = <int>[part & 0x7f];
+    for (var rest = part >> 7; rest > 0; rest >>= 7) {
+      chunk.insert(0, 0x80 | (rest & 0x7f));
+    }
+    out.addAll(chunk);
+  }
+  return der(0x06, out);
+}
+
+/// A non-negative INTEGER.
+Uint8List derInteger(BigInt value) {
+  final bytes = <int>[];
+  for (var rest = value; rest > BigInt.zero; rest >>= 8) {
+    bytes.insert(0, (rest & BigInt.from(0xff)).toInt());
+  }
+  if (bytes.isEmpty || bytes.first & 0x80 != 0) bytes.insert(0, 0);
+  return der(0x02, bytes);
+}
+
+Uint8List derOctets(List<int> bytes) => der(0x04, bytes);
+
+final derNull = Uint8List.fromList([0x05, 0x00]);

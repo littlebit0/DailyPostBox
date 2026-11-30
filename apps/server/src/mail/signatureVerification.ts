@@ -1,5 +1,5 @@
 import { rootCertificates } from "node:tls";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import * as openpgp from "openpgp";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
@@ -141,7 +141,7 @@ async function verifyOpenPgp(
     return { status: "invalid" };
   }
   if (!result.signatures[0]) return { status: "invalid" };
-  return { status: "verified", signer: sender, keySource: "autocrypt" };
+  return { status: "verified", signer: sender, keySource: "autocrypt", signerKey: key.getFingerprint().toLowerCase() };
 }
 
 function certificateEmails(certificate: pkijs.Certificate): string[] {
@@ -288,5 +288,11 @@ async function verifySmime(
   if (!chained.signatureVerified) return { status: "untrusted", signer: sender };
   if (!allowsEmailSigning(certificate)) return { status: "untrusted", signer: sender };
   if (expired) return { status: "expired", signer: sender };
-  return { status: "verified", signer: sender, keySource: "certificate" };
+  const der = Buffer.from(certificate.toSchema(true).toBER(false));
+  return {
+    status: "verified",
+    signer: sender,
+    keySource: "certificate",
+    signerKey: createHash("sha256").update(der).digest("hex")
+  };
 }

@@ -175,6 +175,12 @@ export interface SignatureCheck {
   status: "verified" | "invalid" | "mismatch" | "untrusted" | "expired" | "unknown_signer" | "unsupported";
   signer?: string;
   keySource?: "autocrypt" | "certificate";
+  /**
+   * The key the verified signature was checked with, lower-case hex: the
+   * SHA-256 of the signer certificate (S/MIME) or the OpenPGP key
+   * fingerprint. Lets the app save exactly that key, nothing else in the mail.
+   */
+  signerKey?: string;
 }
 
 export interface IncomingMessageAttachment {
@@ -262,4 +268,12 @@ export interface OutgoingMessageDraft {
     size: number;
     content?: Buffer;
   }>;
+  /**
+   * A complete message the app signed and/or encrypted on the device, sent
+   * byte for byte to to/cc/bcc. Dropped once the send settles, like
+   * attachment bytes; never stored or logged.
+   */
+  raw?: Buffer;
+  /** The Message-ID header inside [raw]. */
+  rawMessageId?: string;
 }

@@ -413,6 +413,9 @@ class AppStrings {
         MailCryptoError.noPrivateKey => _ko
             ? '이 파일에는 개인 키가 없습니다. 공개 키나 인증서가 아닌 개인 키를 골라 주세요.'
             : 'This file has no private key. Choose a private key, not a public key or certificate.',
+        MailCryptoError.notPublicKey => _ko
+            ? '개인 키는 받는 사람 공개 키로 저장하지 않습니다. 상대의 공개 키(.asc)나 인증서(.cer/.pem)를 골라 주세요.'
+            : 'A private key is not saved as someone\'s public key. Choose their public key (.asc) or certificate (.cer/.pem).',
       };
   String get mailKeys => _ko ? '암호화 메일 키' : 'Encrypted mail keys';
   String get mailKeysDescription => _ko
@@ -437,6 +440,44 @@ class AppStrings {
       ? '이 기기에서 키를 지웁니다. 이 키로만 열리는 메일을 다시 읽으려면 키 파일을 다시 가져와야 합니다.'
       : 'This removes the key from this device. To read mail that only it opens, import the key file again.';
   String get delete => _ko ? '삭제' : 'Delete';
+  String get signMail => _ko ? '서명' : 'Sign';
+  String get encryptMail => _ko ? '암호화' : 'Encrypt';
+  String secureMailKey(String method, String label) =>
+      _ko ? '$method 키 · $label' : '$method key · $label';
+  String missingRecipientKeys(List<String> addresses) => _ko
+      ? '이 받는 사람의 공개 키(인증서)가 이 기기에 없어 암호화할 수 없습니다: ${addresses.join(', ')}. 설정 > 받는 사람 공개 키에서 가져오거나, 그 사람이 보낸 서명 메일에서 저장해 주세요.'
+      : 'Cannot encrypt: no public key (certificate) on this device for ${addresses.join(', ')}. Import it in Settings > Recipient public keys, or save it from a signed mail they sent.';
+  String get secureNoSchedule => _ko
+      ? '서명·암호화 메일은 예약할 수 없습니다. 예약 메일은 서버에 저장했다가 보내므로 이 기기의 키로 서명·암호화할 수 없습니다. 지금 보내거나 서명·암호화를 끄세요.'
+      : 'Signed or encrypted mail cannot be scheduled: scheduled mail waits on the server, where this device\'s key is not. Send it now or turn signing and encryption off.';
+  String get secureNoForward => _ko
+      ? '서명·암호화 메일에는 원본 메일의 첨부를 전달할 수 없습니다. 전달 첨부는 서버가 보낼 때 붙이므로 기기에서 서명·암호화되지 않습니다. 전달 첨부를 빼거나 서명·암호화를 끄세요.'
+      : 'Signed or encrypted mail cannot forward the original\'s attachments: the server adds those when sending, so the device cannot sign or encrypt them. Remove them or turn signing and encryption off.';
+  String get secureNoOutbox => _ko
+      ? '서버에 연결할 수 없습니다. 서명·암호화 메일은 보낼 편지함에 넣지 않으니(보낼 편지함은 일반 메일로 보냅니다) 연결되면 다시 보내 주세요. 작성 내용은 그대로 두었습니다.'
+      : 'Cannot reach the server. Signed or encrypted mail is not put in the outbox (it sends plain mail), so send it again once connected. Your draft is kept.';
+  String get secureMailTooLarge => _ko
+      ? '서명·암호화한 메일이 36MB를 넘어 보낼 수 없습니다. 첨부를 줄여 주세요.'
+      : 'The signed or encrypted mail is over 36 MB. Remove some attachments.';
+  String get secureKeyMissing => _ko
+      ? '이 메일은 서명·암호화해서 보내야 하는데, 보내는 계정의 키가 이 기기에 없습니다. 설정 > 암호화 메일 키에서 키를 가져온 뒤 보내세요.'
+      : 'This mail must be signed or encrypted, but this device has no key for the sending account. Import it in Settings > Encrypted mail keys, then send.';
+  String get preparingSecureMail => _ko ? '이 기기에서 서명·암호화하는 중…' : 'Signing and encrypting on this device…';
+  String get contactKeys => _ko ? '받는 사람 공개 키' : 'Recipient public keys';
+  String get contactKeysDescription => _ko
+      ? '암호화 메일을 보낼 상대의 OpenPGP 공개 키나 S/MIME 인증서입니다. 이 기기의 보안 저장소에만 둡니다.'
+      : 'OpenPGP public keys or S/MIME certificates of people you send encrypted mail to. Kept only in this device\'s secure storage.';
+  String get noContactKeys => _ko ? '저장한 공개 키가 없습니다' : 'No public keys saved';
+  String get importContactKey =>
+      _ko ? '공개 키·인증서 가져오기 (.asc/.cer/.pem)' : 'Import public key or certificate (.asc/.cer/.pem)';
+  String contactKeysSaved(List<String> labels) =>
+      _ko ? '공개 키를 저장했습니다 · ${labels.join(', ')}' : 'Public key saved · ${labels.join(', ')}';
+  String deleteContactKey(String label) => _ko ? '$label 공개 키 삭제' : 'Delete public key $label';
+  String get saveSenderKey => _ko ? '보낸 사람 공개 키 저장' : 'Save sender\'s public key';
+  String get noSenderKey => _ko
+      ? '이 메일에서 보낸 사람 주소의 인증서나 공개 키를 찾지 못했습니다.'
+      : 'This mail carries no certificate or public key for the sender\'s address.';
+
   String remoteImagesBlocked(int count) =>
       _ko ? '원격 이미지 $count개 차단됨' : '$count remote images blocked';
   String get showImagesOnce => _ko ? '이번만 보기' : 'Show this time';
