@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/mail_api_client.dart';
 
@@ -50,3 +51,43 @@ class ThreadViewController extends Notifier<bool> {
 
 final threadViewProvider =
     NotifierProvider<ThreadViewController, bool>(ThreadViewController.new);
+
+/// Folders of an IMAP account (cached for offline use like the account list).
+final mailboxesProvider =
+    FutureProvider.family<List<MailboxSummary>, String>((ref, accountId) {
+  return ref.watch(mailApiClientProvider).fetchMailboxes(accountId);
+});
+
+const _markReadOnOpenKey = 'mark_read_on_open';
+
+/// Saved "mark as read when opened" choice; on when nothing valid is saved.
+Future<bool> loadMarkReadOnOpen() async {
+  try {
+    return (await SharedPreferences.getInstance())
+            .getBool(_markReadOnOpenKey) ??
+        true;
+  } catch (_) {
+    return true;
+  }
+}
+
+/// The value loaded before the app starts; main() overrides it.
+final initialMarkReadOnOpenProvider = Provider<bool>((ref) => true);
+
+class MarkReadOnOpenController extends Notifier<bool> {
+  @override
+  bool build() => ref.read(initialMarkReadOnOpenProvider);
+
+  Future<void> set(bool value) async {
+    state = value;
+    try {
+      await (await SharedPreferences.getInstance())
+          .setBool(_markReadOnOpenKey, value);
+    } catch (_) {
+      // Still applies for this run if it cannot be saved.
+    }
+  }
+}
+
+final markReadOnOpenProvider = NotifierProvider<MarkReadOnOpenController, bool>(
+    MarkReadOnOpenController.new);

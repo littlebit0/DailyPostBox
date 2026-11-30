@@ -209,6 +209,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                                     if (a.part != attachment.part) a,
                                 ],
                                 includeOriginal: forward.includeOriginal,
+                                mailbox: forward.mailbox,
                               );
                             }),
                           ),
@@ -222,6 +223,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                               _forwardOf = ForwardOf(
                                 messageId: forward.messageId,
                                 attachments: forward.attachments,
+                                mailbox: forward.mailbox,
                               );
                             }),
                           ),
@@ -335,7 +337,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
         // Parts already travel inside original.eml; listing them too would duplicate them.
         forwardOf: switch (_forwardOf) {
           final f? when f.includeOriginal =>
-            ForwardOf(messageId: f.messageId, attachments: const [], includeOriginal: true),
+            ForwardOf(
+              messageId: f.messageId,
+              attachments: const [],
+              includeOriginal: true,
+              mailbox: f.mailbox,
+            ),
           final f => f,
         },
       );

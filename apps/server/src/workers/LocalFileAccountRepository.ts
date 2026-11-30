@@ -2,7 +2,13 @@ import { dirname } from "node:path";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import type { IncomingMessageSummary, MailAccount, MessageFlagChange } from "../domain/types.js";
 import type { PushTarget } from "../notifications/PushNotifier.js";
-import { addSentRecipients, type AccountRepository, type SentRecipient } from "./AccountRepository.js";
+import {
+  addSentRecipients,
+  applyChangesTo,
+  type AccountRepository,
+  type MessageChanges,
+  type SentRecipient
+} from "./AccountRepository.js";
 
 type StoredAccount = Omit<MailAccount, "createdAt" | "updatedAt" | "lastSyncedAt"> & {
   createdAt: string;
@@ -163,6 +169,17 @@ export class LocalFileAccountRepository implements AccountRepository {
     if (!message) return;
     this.messages.set(key, { ...message, ...change });
     await this.persist();
+  }
+
+  async deleteMessage(accountId: string, providerMessageId: string): Promise<void> {
+    await this.ensureLoaded();
+    if (!this.messages.delete(`${accountId}:${providerMessageId}`)) return;
+    await this.persist();
+  }
+
+  async applyMessageChanges(accountId: string, changes: MessageChanges): Promise<void> {
+    await this.ensureLoaded();
+    if (applyChangesTo(this.messages, accountId, changes)) await this.persist();
   }
 
   private async ensureLoaded(): Promise<void> {
