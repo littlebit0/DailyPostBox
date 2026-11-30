@@ -97,6 +97,7 @@ Gmail 전체 메일 접근 권한으로 공개 배포하려면 Google의 OAuth �
 - `POST /accounts/:id/sync`
 - `GET /accounts/:id/messages`
 - `GET /accounts/:accountId/messages/:messageId`
+- `GET /accounts/:accountId/messages/:messageId/encrypted-source` — 암호화 메일(S/MIME·PGP/MIME)의 원문을 그대로 전달합니다. 복호화는 기기에서만 하며 서버는 복호화·저장·기록하지 않습니다. 첨부파일과 같은 로컬 전용 제한을 따릅니다.
 - `POST /auth/:providerId/start`
 - `GET /auth/:providerId/callback`
 - `GET /auth/sessions/:state`

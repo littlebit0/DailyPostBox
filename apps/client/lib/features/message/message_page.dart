@@ -19,6 +19,7 @@ import '../../widgets/app_shell.dart';
 import '../settings/mail_rules_section.dart';
 import '../settings/notification_settings_section.dart';
 import 'attachment_list.dart';
+import 'encrypted_message_body.dart';
 import 'html_message_body.dart';
 import 'linked_message_body.dart';
 import 'privacy_settings.dart';
@@ -591,9 +592,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                   ),
                 if (item.trackerCount > 0)
                   _PrivacyNote(text: strings.trackersBlocked(item.trackerCount)),
-                // Nothing readable came back: say why instead of a blank body.
+                // Nothing readable came back: decrypt it here with this device's key.
                 if (item.encrypted && item.html.isEmpty && item.body.trim().isEmpty)
-                  Text(strings.encryptedMailBody)
+                  EncryptedMessageBody(
+                    accountId: accountId,
+                    messageId: messageId,
+                    mailbox: mailbox,
+                  )
                 else if (item.html.isNotEmpty)
                   HtmlMessageBody(html: item.html, linkLauncher: _launchLink, cautious: item.suspicious)
                 else

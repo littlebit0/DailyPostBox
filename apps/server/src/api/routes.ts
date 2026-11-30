@@ -220,7 +220,7 @@ export async function registerRoutes(
       message: IncomingMessageSummary,
       part: string
     ) => Promise<AttachmentDownload | null>;
-    /** Whole raw message (RFC 822 source), for forwarding it as an attachment. */
+    /** Whole raw message (RFC 822 source), for forwarding it as an attachment or device-side decryption. */
     downloadMessageSource: (
       account: MailAccount,
       message: IncomingMessageSummary
@@ -1310,6 +1310,45 @@ export async function registerRoutes(
           "Content-Disposition",
           `attachment; filename*=UTF-8''${encodeURIComponent(download.filename)}`
         )
+        .send(download.stream);
+    }
+  );
+
+  // Encrypted mail (S/MIME enveloped-data, PGP/MIME) as its raw source for
+  // the device to decrypt with its own key: streamed through untouched, never
+  // decrypted, stored or logged here. Same local gate as attachments, since
+  // the source also carries them.
+  app.get(
+    "/accounts/:accountId/messages/:messageId/encrypted-source",
+    async (request, reply) => {
+      if (!canReadAttachments(request)) {
+        return reply.code(403).send({ error: "Encrypted mail is only available locally." });
+      }
+      const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
+      const account = await deps.accounts.getAccount(params.accountId);
+      if (!account || account.userId !== demoUserId) {
+        return reply.code(404).send({ error: "Account not found" });
+      }
+      const { mailbox } = mailboxQuery.parse(request.query);
+      const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
+      if (!message) {
+        return reply.code(404).send({ error: "Message not found" });
+      }
+      // Only encrypted mail: plain mail has a readable body route already.
+      if (!(await deps.fetchMessageContent(account, message)).security.encrypted) {
+        return reply.code(409).send({ error: "Message is not encrypted" });
+      }
+      const download = await deps.downloadMessageSource(account, message);
+      if (!download) {
+        return reply.code(404).send({ error: "Message source not available" });
+      }
+      const closeOnce = () => void download.close();
+      reply.raw.once("close", closeOnce);
+      download.stream.once("error", closeOnce);
+      download.stream.once("end", closeOnce);
+      return reply
+        .header("Content-Type", "message/rfc822")
+        .header("Cache-Control", "no-store")
         .send(download.stream);
     }
   );
