@@ -75,6 +75,7 @@ class _MoveApi extends MailApiClient {
     bool? seen,
     bool? flagged,
     String? mailbox,
+    String? uidValidity,
   }) async {
     flagCalls.add(seen);
   }

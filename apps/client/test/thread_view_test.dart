@@ -59,6 +59,7 @@ class _FlagApi extends MailApiClient {
     bool? seen,
     bool? flagged,
     String? mailbox,
+    String? uidValidity,
   }) async {
     if (seen == true) marked.add((messageId, mailbox));
   }

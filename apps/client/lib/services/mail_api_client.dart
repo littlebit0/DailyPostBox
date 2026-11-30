@@ -360,6 +360,7 @@ class MailApiClient {
     bool? seen,
     bool? flagged,
     String? mailbox,
+    String? uidValidity,
   }) async {
     await _dio.post(
       '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/flags',
@@ -367,6 +368,7 @@ class MailApiClient {
       data: {
         if (seen != null) 'seen': seen,
         if (flagged != null) 'flagged': flagged,
+        if (uidValidity != null) 'uidValidity': uidValidity,
       },
     );
   }
@@ -1328,6 +1330,7 @@ class MessageDetail {
     this.trackerCount = 0,
     this.seen = false,
     this.flagged = false,
+    this.uidValidity,
     this.attachments = const [],
     this.receivedAt,
     this.accountId,
@@ -1358,6 +1361,9 @@ class MessageDetail {
   final List<String> to;
   final List<String> cc;
   final bool flagged;
+
+  /// INBOX UIDVALIDITY when this was fetched (null for other folders).
+  final String? uidValidity;
   final String? accountId;
   final String? messageId;
   final List<String> references;
@@ -1423,6 +1429,7 @@ class MessageDetail {
               .toList(growable: false),
       seen: json['seen'] as bool? ?? false,
       flagged: json['flagged'] as bool? ?? false,
+      uidValidity: json['uidValidity'] as String?,
       attachments: (json['attachments'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(MessageAttachment.fromJson)

@@ -27,6 +27,7 @@ class _Api extends MailApiClient {
   bool refuse = false;
   String outcome = 'sent';
   int flagStatus = 200;
+  final uidValidities = <String?>[];
   Completer<void>? holdSend;
   Completer<void>? failAfter;
   final sent = <String>[];
@@ -81,8 +82,10 @@ class _Api extends MailApiClient {
     bool? seen,
     bool? flagged,
     String? mailbox,
+    String? uidValidity,
   }) async {
     if (!online) throw _offline();
+    uidValidities.add(uidValidity);
     if (flagStatus != 200) {
       throw DioException(
         requestOptions: RequestOptions(),
@@ -590,5 +593,25 @@ void main() {
     final saved = jsonDecode(file.readAsStringSync()) as Map;
     expect(saved['flags'], isEmpty);
     expect(container.read(offlineQueueProvider).flags, isEmpty);
+  });
+
+  test('a queued flag change carries its UIDVALIDITY; a refused replay is dropped', () async {
+    final file = File('${dir.path}/uidvalidity.json');
+    final first = containerWith(file);
+    await first.read(offlineQueueProvider.notifier).queueFlags(const PendingFlagChange(
+        accountId: 'a1', messageId: '9', seen: true, uidValidity: '100'));
+    first.dispose();
+
+    final second = containerWith(file);
+    addTearDown(second.dispose);
+    final queue = second.read(offlineQueueProvider.notifier);
+    await queue.ensureLoaded();
+    // The server answers 409 when the inbox was renumbered meanwhile.
+    final api = _Api()
+      ..online = true
+      ..flagStatus = 409;
+    await queue.flush(api);
+    expect(api.uidValidities, ['100']);
+    expect(second.read(offlineQueueProvider).flags, isEmpty);
   });
 }

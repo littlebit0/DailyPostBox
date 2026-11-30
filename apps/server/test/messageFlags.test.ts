@@ -17,6 +17,7 @@ async function setup(failServer = false) {
     authMode: "app-password",
     incomingProtocol: "imap",
     encryptedSecretRef: "app-password",
+    uidValidity: "100",
     createdAt: now,
     updatedAt: now
   });
@@ -94,4 +95,15 @@ test("keeps the stored copy when the server rejects the change", async () => {
   assert.equal(response.statusCode, 500);
   const list = await app.inject({ method: "GET", url: "/accounts/account-1/messages" });
   assert.equal(list.json()[0].flagged, false);
+});
+
+test("an offline replay from before the inbox was renumbered is refused", async () => {
+  const { app, calls } = await setup();
+  const stale = await app.inject({ method: "POST", url, payload: { seen: true, uidValidity: "99" } });
+  assert.equal(stale.statusCode, 409);
+  assert.equal(stale.json().code, "uid_validity_changed");
+  assert.equal(calls.length, 0);
+  const current = await app.inject({ method: "POST", url, payload: { seen: true, uidValidity: "100" } });
+  assert.equal(current.statusCode, 200);
+  assert.deepEqual(calls, [["7", { seen: true }]]);
 });

@@ -102,6 +102,7 @@ class PendingFlagChange {
     required this.messageId,
     this.seen,
     this.flagged,
+    this.uidValidity,
   });
 
   final String accountId;
@@ -109,11 +110,16 @@ class PendingFlagChange {
   final bool? seen;
   final bool? flagged;
 
+  /// INBOX UIDVALIDITY when queued: the server refuses the replay if the
+  /// mailbox was renumbered and the UID may now be another mail.
+  final String? uidValidity;
+
   Map<String, dynamic> toJson() => {
         'accountId': accountId,
         'messageId': messageId,
         if (seen != null) 'seen': seen,
         if (flagged != null) 'flagged': flagged,
+        if (uidValidity != null) 'uidValidity': uidValidity,
       };
 
   static PendingFlagChange? fromJson(Object? json) {
@@ -127,6 +133,7 @@ class PendingFlagChange {
       messageId: json['messageId'] as String,
       seen: json['seen'] as bool?,
       flagged: json['flagged'] as bool?,
+      uidValidity: json['uidValidity'] as String?,
     );
   }
 }
@@ -331,6 +338,7 @@ class OfflineQueue extends Notifier<OfflineState> {
       final rest = PendingFlagChange(
         accountId: accountId,
         messageId: messageId,
+        uidValidity: change.uidValidity,
         seen: seen ? null : change.seen,
         flagged: flagged ? null : change.flagged,
       );
@@ -374,6 +382,7 @@ class OfflineQueue extends Notifier<OfflineState> {
           messageId: change.messageId,
           seen: change.seen,
           flagged: change.flagged,
+          uidValidity: change.uidValidity,
         );
       } catch (error) {
         // Unreachable: everything waits. A server or IMAP error only holds

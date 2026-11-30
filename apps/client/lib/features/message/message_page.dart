@@ -148,6 +148,16 @@ class _MessagePageState extends ConsumerState<MessagePage> {
 
   Future<void> _setFlags({bool? seen, bool? flagged}) async {
     final id = accountId;
+    // Saved with an offline change so a renumbered inbox does not get it.
+    final uidValidity = ref
+        .read(messageProvider((
+          messageId: messageId,
+          accountId: id,
+          remoteImages: _showRemoteImages,
+          mailbox: mailbox,
+        )))
+        .valueOrNull
+        ?.uidValidity;
     // The container outlives this widget, so invalidation still works after dispose.
     final container = ProviderScope.containerOf(context, listen: false);
     final seenVersion = seen != null ? ++_seenVersion : _seenVersion;
@@ -207,6 +217,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 messageId: messageId,
                 seen: seen,
                 flagged: flagged,
+                uidValidity: uidValidity,
               ));
           if (!mounted) return;
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(

@@ -900,6 +900,8 @@ export async function registerRoutes(
       id: message.providerMessageId,
       receivedAt: message.receivedAt.toISOString(),
       ...flagState(message),
+      // account.uidValidity belongs to INBOX; other folders are not tracked.
+      uidValidity: mailbox === undefined || mailbox === inboxMailbox ? account.uidValidity : undefined,
       replyLater: deps.followUps?.isMarked(
         message.accountId,
         message.providerMessageId,
@@ -926,9 +928,12 @@ export async function registerRoutes(
       accountId: z.string(),
       messageId: z.string()
     }).parse(request.params);
-    const change = z.object({
+    const { uidValidity, ...change } = z.object({
       seen: z.boolean().optional(),
-      flagged: z.boolean().optional()
+      flagged: z.boolean().optional(),
+      // INBOX UIDVALIDITY the client saw (offline replays): a renumbered
+      // inbox may have given this UID to another mail.
+      uidValidity: z.string().max(40).optional()
     }).refine((value) => value.seen !== undefined || value.flagged !== undefined, {
       message: "seen or flagged is required."
     }).parse(request.body);
@@ -938,6 +943,10 @@ export async function registerRoutes(
       return reply.code(404).send({ error: "Account not found" });
     }
     const { mailbox } = mailboxQuery.parse(request.query);
+    const inInbox = mailbox === undefined || mailbox === inboxMailbox;
+    if (inInbox && uidValidity !== undefined && uidValidity !== account.uidValidity) {
+      return reply.code(409).send({ error: "The mailbox changed; this message may be another one.", code: "uid_validity_changed" });
+    }
     const found = await findMessage(request, account, params.messageId, mailbox);
     if (!found) {
       return reply.code(404).send({ error: "Message not found" });

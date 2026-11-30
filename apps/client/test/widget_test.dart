@@ -2327,6 +2327,7 @@ class _FlagApi extends MailApiClient {
     bool? seen,
     bool? flagged,
     String? mailbox,
+    String? uidValidity,
   }) {
     final c = Completer<void>();
     calls.add(c);
