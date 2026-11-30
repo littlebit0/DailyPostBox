@@ -26,6 +26,7 @@ import { suggestContacts } from "../contacts/suggestContacts.js";
 import type { AiSummarizer } from "../ai/AiSummarizer.js";
 import type { RevokeResult } from "../auth/OAuthTokenRevoker.js";
 import type { SnoozeStore } from "../workers/SnoozeStore.js";
+import type { EventStreamNotifier } from "../notifications/EventStreamNotifier.js";
 import { isValidTimeZone, type NotificationCenter } from "../notifications/NotificationCenter.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
@@ -173,6 +174,8 @@ export async function registerRoutes(
     sendQueue?: SendQueue;
     accounts: AccountRepository;
     snoozes: SnoozeStore;
+    /** Live alerts for running apps without a push service (Windows). */
+    events?: EventStreamNotifier;
     /** Missing in tests that do not cover notification rules. */
     notifications?: NotificationCenter;
     validateAccount: (account: MailAccount) => Promise<void>;
@@ -1138,6 +1141,43 @@ export async function registerRoutes(
       return reply.code(202).send({ ok: true });
     }
   );
+
+  // Open event streams; ended before shutdown so a connected app cannot keep
+  // app.close() waiting forever.
+  const openStreams = new Set<() => void>();
+  app.addHook("preClose", async () => {
+    for (const end of [...openStreams]) end();
+  });
+
+  // Server-sent events: one "new-mail" event per alert while the app is open.
+  // Carries sender and subject, so it shares the local-only mail gate.
+  app.get("/events", async (request, reply) => {
+    const events = deps.events;
+    if (!events) return reply.code(404).send({ error: "Not available" });
+    if (!canReadAttachments(request)) {
+      return reply.code(403).send({ error: "Events are only available locally." });
+    }
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-store",
+      connection: "keep-alive"
+    });
+    reply.raw.write(": connected\n\n");
+    const unsubscribe = events.subscribe((event) => {
+      reply.raw.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    });
+    // Comments keep idle proxies and the client's receive timeout from closing it.
+    const keepAlive = setInterval(() => reply.raw.write(": ping\n\n"), 25_000);
+    const end = () => {
+      if (!openStreams.delete(end)) return;
+      clearInterval(keepAlive);
+      unsubscribe();
+      reply.raw.end();
+    };
+    openStreams.add(end);
+    request.raw.once("close", end);
+  });
 
   app.post("/devices/push-token", async (request, reply) => {
     const body = pushTokenSchema.parse(request.body);

@@ -46,6 +46,7 @@ class DailyPostBoxApp extends ConsumerWidget {
     final language = ref.watch(languageControllerProvider);
     final strings = ref.watch(appStringsProvider);
     ref.watch(badgeSyncProvider);
+    ref.watch(pushWiringProvider);
 
     return MaterialApp.router(
       title: strings.appTitle,
