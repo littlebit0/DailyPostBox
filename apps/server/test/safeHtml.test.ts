@@ -191,3 +191,8 @@ test("isTrackingPixel treats unitless 0 size in style as a pixel", () => {
   assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "width: 0 ; height: 1px !important" }), true);
   assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "width:1;height:1" }), false);
 });
+
+test("isTrackingPixel treats opacity:0 !important as hidden", () => {
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "opacity:0!important" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "opacity: 0 !important;" }), true);
+});

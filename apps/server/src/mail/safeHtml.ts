@@ -152,7 +152,7 @@ const trackerUrl =
 export function isTrackingPixel(src: string, attribs: Record<string, string>): boolean {
   if (trackerUrl.test(src)) return true;
   const style = (attribs.style ?? "").toLowerCase();
-  if (/display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/.test(style)) {
+  if (/display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0+)?\s*(?:!important\s*)?(?:;|$)/.test(style)) {
     return true;
   }
   const size = (attr: string | undefined, prop: string): number | undefined => {
