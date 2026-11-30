@@ -95,7 +95,8 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
       { id: "", field: "from", contains: "@both.example", markRead: true, moveTo: "archive" },
       { id: "", field: "from", contains: "@shop.example", category: "newsletter" },
       { id: "", field: "subject", contains: "to gone", moveTo: "Gone" },
-      { id: "", field: "subject", contains: "read ", markRead: true }
+      { id: "", field: "subject", contains: "read ", markRead: true },
+      { id: "", field: "subject", contains: "flag refused", markRead: true, moveTo: "archive" }
     ]
   });
   const notified: string[] = [];
@@ -114,12 +115,13 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
           message("r", "old@shop.example"),
           message("6", "known@example.com", { subject: "to gone" }),
           message("9", "known@example.com", { subject: "read fails" }),
-          message("11", "known@example.com", { subject: "read ok" })
+          message("11", "known@example.com", { subject: "read ok" }),
+          message("12", "known@example.com", { subject: "flag refused" })
         ]);
         return undefined;
       },
       setFlags: async (_a: MailAccount, _m: string, id: string) => {
-        if (id === "9") throw new Error("flag refused");
+        if (id === "9" || id === "12") throw new Error("flag refused");
         seen.push(id);
       }
     } as unknown as ImapReceiver,
@@ -149,7 +151,8 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
   const stored = await accounts.listInbox("demo-user");
   assert.equal(stored.find((item) => item.providerMessageId === "2")?.screening, true);
   assert.equal(stored.find((item) => item.providerMessageId === "4")?.screening, true);
-  assert.deepEqual(moved, [["3", "trash"], ["5", "archive"]]);
+  // A refused read flag does not stop the move of the same rule.
+  assert.deepEqual(moved, [["3", "trash"], ["5", "archive"], ["12", "archive"]]);
   assert.deepEqual(seen, ["5", "11"]);
   assert.equal(stored.find((item) => item.providerMessageId === "r")?.category, "notification");
   // Mail a rule could not move or mark read stays unread in INBOX, so it alerts.

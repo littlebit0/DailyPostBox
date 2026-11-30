@@ -481,23 +481,29 @@ export class MailSyncWorker {
   ): Promise<boolean> {
     let markedRead = false;
     let moved = false;
-    try {
-      // Mark read first: the moved copy keeps the flag.
-      if (outcome.markRead && typeof this.imap.setFlags === "function") {
+    const warn = (error: unknown) => console.warn("rules:action-failed", {
+      accountId: account.id,
+      error: error instanceof Error ? error.message : String(error)
+    });
+    // Each action on its own: a refused flag must not stop the move.
+    // Mark read first: the moved copy keeps the flag.
+    if (outcome.markRead && typeof this.imap.setFlags === "function") {
+      try {
         await this.imap.setFlags(account, message.mailbox, message.providerMessageId, { seen: true });
         markedRead = true;
         await this.accounts.updateMessageFlags(account.id, message.providerMessageId, { seen: true });
+      } catch (error) {
+        warn(error);
       }
-      if (outcome.moveTo && this.options.moveMessage) {
+    }
+    if (outcome.moveTo && this.options.moveMessage) {
+      try {
         moved = await this.options.moveMessage(account, message, outcome.moveTo);
         // The stored copy goes with the move; other-folder lists read this instead.
         if (moved) await this.options.rules?.rememberMoved(account.id, message);
+      } catch (error) {
+        warn(error);
       }
-    } catch (error) {
-      console.warn("rules:action-failed", {
-        accountId: account.id,
-        error: error instanceof Error ? error.message : String(error)
-      });
     }
     return markedRead || moved;
   }
