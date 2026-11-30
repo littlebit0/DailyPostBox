@@ -12,6 +12,7 @@ import 'failed_sends.dart';
 import 'pending_sends.dart';
 import 'recipient_field.dart';
 import 'reply_draft.dart';
+import 'templates.dart';
 import 'scheduled_page.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 
@@ -190,6 +191,22 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           ),
           title: Text(strings.compose),
           actions: [
+            PopupMenuButton<Object>(
+              tooltip: strings.templates,
+              icon: const Icon(Icons.text_snippet_outlined),
+              onSelected: (choice) => choice is MailTemplate
+                  ? _insertTemplate(choice)
+                  : _saveAsTemplate(),
+              itemBuilder: (context) => [
+                for (final template in ref.read(templatesProvider))
+                  PopupMenuItem<Object>(value: template, child: Text(template.name)),
+                if (ref.read(templatesProvider).isNotEmpty) const PopupMenuDivider(),
+                PopupMenuItem<Object>(
+                  value: 'save',
+                  child: Text(strings.saveAsTemplate),
+                ),
+              ],
+            ),
             IconButton(
               tooltip: strings.attachFiles,
               onPressed: _sending || _readingFiles ? null : _attachFiles,
@@ -356,8 +373,83 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     );
   }
 
-  String _signatureOf(List<MailAccountSummary> items, String? accountId) =>
-      items.where((a) => a.id == accountId).firstOrNull?.signature ?? '';
+  // A recovered failed reply/forward has no `reply`, but its draft keeps the
+  // thread or forward fields.
+  bool get _isReplyOrForward =>
+      widget.reply != null ||
+      widget.initialDraft?.inReplyTo != null ||
+      widget.initialDraft?.forwardOf != null;
+
+  // Replies and forwards follow the account's "replies" choice.
+  String _signatureOf(List<MailAccountSummary> items, String? accountId) {
+    final account = items.where((a) => a.id == accountId).firstOrNull;
+    if (account == null) return '';
+    final wanted = _isReplyOrForward
+        ? account.signatureForReplies
+        : account.signatureForNew;
+    return wanted ? account.signature : '';
+  }
+
+  void _insertTemplate(MailTemplate template) {
+    final applied = applyTemplate(
+      template,
+      subject: _subjectController.text,
+      body: _bodyController.text,
+    );
+    setState(() {
+      _subjectController.text = applied.subject;
+      _bodyController.value = TextEditingValue(
+        text: applied.body,
+        // Cursor right after the inserted text, before signature and quote.
+        selection: TextSelection.collapsed(offset: template.body.length),
+      );
+    });
+  }
+
+  /// Saves what the user wrote (without the signature or a reply quote).
+  Future<void> _saveAsTemplate() async {
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    final body = templateTextOf(
+      _bodyController.text,
+      quote: widget.initialDraft == null ? widget.reply?.body ?? '' : '',
+      signature: _signature,
+      // Only a recovered reply/forward carries a quote to cut; a new mail's
+      // own "> " lines stay.
+      recovered: widget.initialDraft != null && _isReplyOrForward,
+    );
+    final name = TextEditingController(text: _subjectController.text.trim());
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(strings.saveAsTemplate),
+        content: TextField(
+          controller: name,
+          autofocus: true,
+          decoration: InputDecoration(labelText: strings.templateName),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(strings.save),
+          ),
+        ],
+      ),
+    );
+    final label = name.text.trim();
+    name.dispose();
+    if (confirmed != true || label.isEmpty) return;
+    await ref.read(templatesProvider.notifier).save(MailTemplate(
+          name: label,
+          subject: _subjectController.text,
+          body: body,
+        ));
+    messenger.showSnackBar(SnackBar(content: Text(strings.templateSaved(label))));
+  }
 
   void _useSignatureOf(List<MailAccountSummary> items, String? accountId) {
     final next = _signatureOf(items, accountId);
@@ -664,6 +756,49 @@ Future<SendOutcome?> awaitSendOutcome(
     delay = delay * 2 > maxInterval ? maxInterval : delay * 2;
   }
   return null;
+}
+
+/// What a template keeps from a draft: the user's own text, without the
+/// managed signature block or a reply/forward quote. A recovered draft has
+/// lost the quote boundary, so everything from its signature (which sits
+/// above the quote) or from the first quoted/forwarded block is cut.
+String templateTextOf(
+  String body, {
+  required String quote,
+  required String signature,
+  required bool recovered,
+}) {
+  var text = body;
+  var cutQuoted = recovered;
+  if (quote.isNotEmpty) {
+    if (text.endsWith(quote)) {
+      text = text.substring(0, text.length - quote.length);
+    } else {
+      // The user edited the quote: cut from where it starts (its first line),
+      // or, if that is gone too, as for a recovered draft.
+      final head = quote.split('\n').firstWhere((line) => line.trim().isNotEmpty, orElse: () => '');
+      final at = head.isEmpty ? -1 : text.indexOf(head);
+      if (at >= 0) {
+        text = text.substring(0, at);
+      } else {
+        cutQuoted = true;
+      }
+    }
+  }
+  final block = (_signatureSeparator + signature).trimRight();
+  if (signature.isNotEmpty && text.trimRight().endsWith(block)) {
+    text = text.trimRight();
+    text = text.substring(0, text.length - block.length);
+  }
+  if (cutQuoted) {
+    final cuts = [
+      text.indexOf(_signatureSeparator),
+      text.indexOf(RegExp(r'^---------- ', multiLine: true)),
+      text.indexOf(RegExp(r'^> ', multiLine: true)),
+    ].where((index) => index >= 0);
+    if (cuts.isNotEmpty) text = text.substring(0, cuts.reduce((a, b) => a < b ? a : b));
+  }
+  return text.trimRight();
 }
 
 /// Content type from the file name when the picker gives none; the server

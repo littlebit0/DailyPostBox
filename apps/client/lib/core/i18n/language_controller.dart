@@ -441,6 +441,16 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get signatureForNew => _ko ? '새 메일에 넣기' : 'Add to new mail';
+  String get signatureForReplies => _ko ? '답장·전달에 넣기' : 'Add to replies and forwards';
+  String get templates => _ko ? '템플릿' : 'Templates';
+  String get saveAsTemplate => _ko ? '현재 내용을 템플릿으로 저장' : 'Save as template';
+  String get templateName => _ko ? '템플릿 이름' : 'Template name';
+  String templateSaved(String name) => _ko ? '템플릿 "$name"을 저장했습니다' : 'Saved template "$name"';
+  String get noTemplates => _ko
+      ? '작성 화면의 템플릿 메뉴에서 현재 내용을 저장할 수 있습니다.'
+      : 'Save one from the composer\'s template menu.';
+  String deleteTemplate(String name) => _ko ? '$name 삭제' : 'Delete $name';
   String get scheduledMail => _ko ? '예약한 메일' : 'Scheduled';
   String get noScheduledMail => _ko ? '예약한 메일이 없습니다' : 'Nothing scheduled';
   String get scheduledLoadFailed =>

@@ -534,11 +534,14 @@ class _AccountDetail extends ConsumerWidget {
 /// Saves a signature and refreshes caches; lives in the provider scope so it
 /// completes even if the editor widget is disposed mid-request.
 final _saveSignatureProvider = Provider<
-    Future<void> Function(String accountId, String signature)>((ref) {
-  return (accountId, signature) async {
+    Future<void> Function(String accountId, String signature,
+        {bool? useForNew, bool? useForReplies})>((ref) {
+  return (accountId, signature, {useForNew, useForReplies}) async {
     await ref.read(mailApiClientProvider).updateAccountSignature(
           accountId: accountId,
           signature: signature,
+          useForNew: useForNew,
+          useForReplies: useForReplies,
         );
     ref.invalidate(accountsProvider);
     ref.invalidate(composeAccountsProvider);
@@ -556,6 +559,8 @@ class _SignatureEditor extends ConsumerStatefulWidget {
 
 class _SignatureEditorState extends ConsumerState<_SignatureEditor> {
   late final _controller = TextEditingController(text: widget.account.signature);
+  late bool _forNew = widget.account.signatureForNew;
+  late bool _forReplies = widget.account.signatureForReplies;
   bool _saving = false;
 
   @override
@@ -570,7 +575,12 @@ class _SignatureEditorState extends ConsumerState<_SignatureEditor> {
     final save = ref.read(_saveSignatureProvider);
     setState(() => _saving = true);
     try {
-      await save(widget.account.id, _controller.text);
+      await save(
+        widget.account.id,
+        _controller.text,
+        useForNew: _forNew,
+        useForReplies: _forReplies,
+      );
       if (!mounted) return;
       messenger?.showSnackBar(SnackBar(content: Text(strings.signatureSaved)));
     } catch (error) {
@@ -599,6 +609,20 @@ class _SignatureEditorState extends ConsumerState<_SignatureEditor> {
             helperText: strings.signatureHint,
             border: const OutlineInputBorder(),
           ),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          value: _forNew,
+          onChanged: (value) => setState(() => _forNew = value ?? true),
+          title: Text(strings.signatureForNew),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          value: _forReplies,
+          onChanged: (value) => setState(() => _forReplies = value ?? true),
+          title: Text(strings.signatureForReplies),
         ),
         const SizedBox(height: 8),
         FilledButton(

@@ -9,6 +9,7 @@ import 'core/app_theme.dart';
 import 'core/i18n/language_controller.dart';
 import 'features/message/privacy_settings.dart';
 import 'features/accounts/account_providers.dart';
+import 'features/message/templates.dart';
 import 'services/badge_service.dart';
 import 'services/push_service.dart';
 
@@ -19,6 +20,7 @@ Future<void> main() async {
   final pushService = PushService();
   await pushService.initialize();
   final language = await loadSavedLanguage();
+  final templates = await loadTemplates();
   final privacy = await loadPrivacyPreferences();
   final recentSearches = await loadRecentSearches();
   final markReadOnOpen = await loadMarkReadOnOpen();
@@ -29,6 +31,7 @@ Future<void> main() async {
       overrides: [
         pushServiceProvider.overrideWithValue(pushService),
         initialLanguageProvider.overrideWithValue(language),
+        initialTemplatesProvider.overrideWithValue(templates),
         initialPrivacyPreferencesProvider.overrideWithValue(privacy),
         initialRecentSearchesProvider.overrideWithValue(recentSearches),
         initialMarkReadOnOpenProvider.overrideWithValue(markReadOnOpen),

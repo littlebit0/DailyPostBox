@@ -2393,6 +2393,8 @@ class _SlowSignatureApi extends MailApiClient {
   Future<void> updateAccountSignature({
     required String accountId,
     required String signature,
+    bool? useForNew,
+    bool? useForReplies,
   }) async {
     await release.future;
     saved.add((accountId, signature));
