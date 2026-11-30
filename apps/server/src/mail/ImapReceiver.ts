@@ -706,10 +706,9 @@ export class ImapReceiver implements MailReceiver {
 
   // Callers persist the account, so the result survives restarts.
   private recordCapabilities(account: MailAccount, client: ImapFlow): void {
-    const detected = detectImapCapabilities(client.capabilities);
-    // watch() refuses accounts without supportsImapIdle, so "idle" means IDLE is actually used.
-    detected.idle &&= supportsImapIdle(account);
-    account.incomingCapabilities = detected;
+    // What the server reports; supportsImapIdle() decides from it (after an
+    // explicit override) whether the account is watched or polled.
+    account.incomingCapabilities = detectImapCapabilities(client.capabilities);
   }
 
   private async withConnectedClient<T>(

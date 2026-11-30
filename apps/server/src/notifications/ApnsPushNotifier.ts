@@ -1,7 +1,7 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { connect, constants, type ClientHttp2Session } from "node:http2";
 import type { IncomingMessageSummary } from "../domain/types.js";
-import type { PushNotifier, PushTarget } from "./PushNotifier.js";
+import type { PushNotifier, PushOptions, PushSummary, PushTarget } from "./PushNotifier.js";
 
 export interface ApnsConfig {
   privateKeyPem: string;
@@ -34,14 +34,22 @@ export class ApnsPushNotifier implements PushNotifier {
 
   async notifyNewMessage(
     targets: PushTarget[],
-    message: IncomingMessageSummary
+    message: IncomingMessageSummary,
+    options: PushOptions = {}
   ): Promise<void> {
+    await this.deliverAll(targets, apnsPayload(message, options));
+  }
+
+  async notifySummary(targets: PushTarget[], summary: PushSummary): Promise<void> {
+    await this.deliverAll(targets, apnsSummaryPayload(summary));
+  }
+
+  private async deliverAll(targets: PushTarget[], payload: object): Promise<void> {
     const appleTargets = targets.filter(
       (target) => target.platform === "macos" || target.platform === "ios"
     );
     if (appleTargets.length === 0) return;
-
-    const body = JSON.stringify(apnsPayload(message));
+    const body = JSON.stringify(payload);
     await Promise.all(appleTargets.map((target) => this.deliver(target, body)));
   }
 
@@ -169,12 +177,29 @@ export function apnsProviderToken(
   return `${header}.${claims}.${signature.toString("base64url")}`;
 }
 
-export function apnsPayload(message: IncomingMessageSummary) {
+/** "N new messages" for a burst or for mail held during the quiet hours. */
+export function apnsSummaryPayload(summary: PushSummary) {
+  return {
+    aps: {
+      alert: {
+        title: summary.afterQuiet ? "방해 금지 동안 온 메일" : "새 메일",
+        body: `${summary.emailAddress}에 새 메일 ${summary.count}통`
+      },
+      sound: summary.afterQuiet ? undefined : "default",
+      "thread-id": summary.accountId
+    },
+    accountId: summary.accountId
+  };
+}
+
+export function apnsPayload(message: IncomingMessageSummary, options: PushOptions = {}) {
+  // Without preview the lock screen shows neither sender nor subject.
+  const preview = options.preview !== false;
   const payload = {
     aps: {
       alert: {
-        title: message.from || "새 메일",
-        body: message.subject || "(제목 없음)"
+        title: preview ? message.from || "새 메일" : "새 메일",
+        body: preview ? message.subject || "(제목 없음)" : "새 메일이 도착했습니다"
       },
       sound: "default",
       "thread-id": message.accountId

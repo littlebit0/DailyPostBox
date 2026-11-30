@@ -22,6 +22,9 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
+import { CompositePushNotifier, EventStreamNotifier } from "./notifications/EventStreamNotifier.js";
+import { FcmPushNotifier, type FcmServiceAccount } from "./notifications/FcmPushNotifier.js";
+import { NotificationCenter, accountLevel } from "./notifications/NotificationCenter.js";
 
 const app = Fastify({
   logger: true
@@ -44,13 +47,27 @@ const tokenRevoker = new OAuthTokenRevoker(secrets);
 const imap = new ImapReceiver(secrets, oauthTokens);
 const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
-const push = createPushNotifier();
+const events = new EventStreamNotifier();
+const push = new CompositePushNotifier([createPushNotifier(), createFcmNotifier(), events]);
+const notifications = new NotificationCenter(
+  push,
+  (userId) => accounts.listPushTargets(userId),
+  (accountId) => accounts.getAccount(accountId),
+  {
+    filePath: localDataPath
+      ? join(dirname(localDataPath), "notification-settings.json")
+      : undefined
+  }
+);
+await notifications.load();
+app.addHook("onClose", async () => notifications.stop());
 
 const worker = new MailSyncWorker(accounts, imap, pop3, push, {
   mailbox: "INBOX",
   pop3PollIntervalMs: 60_000,
   imapReconnectBaseDelayMs: 1_000,
-  imapReconnectMaxDelayMs: 60_000
+  imapReconnectMaxDelayMs: 60_000,
+  notifications
 });
 
 const snoozes = new SnoozeStore(
@@ -62,10 +79,11 @@ const snoozes = new SnoozeStore(
     );
     // The message may have been removed since it was snoozed.
     if (!message) return;
-    // Respects the per-account notification switch (#63).
+    // Respects the per-account notification switch (#63); the user asked for
+    // this reminder, so VIP-only and quiet hours do not hold it back.
     const account = await accounts.getAccount(entry.accountId);
-    if (!account || account.notificationsEnabled === false) return;
-    await push.notifyNewMessage(await accounts.listPushTargets("demo-user"), message);
+    if (!account || accountLevel(account) === "off") return;
+    await notifications.notifyOne("demo-user", message);
   }
 );
 await snoozes.load();
@@ -85,6 +103,8 @@ await registerRoutes(app, {
   sendQueue,
   accounts,
   snoozes,
+  events,
+  notifications,
   revokeOAuthTokens: (account) => tokenRevoker.revoke(account),
   validateAccount: async (account) => {
     if (account.incomingProtocol === "imap") {
@@ -137,7 +157,8 @@ await registerRoutes(app, {
     imap.deleteMessage(account, message.mailbox, message.providerMessageId),
   startAccountSync: async (account) => worker.startAccount(account),
   resumeAccountSync: async (account) => worker.resumeAccount(account),
-  stopAccountSync: async (accountId) => worker.stopAccount(accountId)
+  stopAccountSync: async (accountId) => worker.stopAccount(accountId),
+  updatePolling: async (account) => worker.updatePolling(account)
 });
 
 new OAuthAccountFlow({
@@ -190,6 +211,18 @@ await app.listen({
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => void app.close().finally(() => process.exit(0)));
+}
+
+function createFcmNotifier(): PushNotifier {
+  if (!env.FCM_SERVICE_ACCOUNT_PATH) return new NoopPushNotifier();
+  try {
+    const serviceAccount = JSON.parse(readFileSync(env.FCM_SERVICE_ACCOUNT_PATH, "utf8")) as FcmServiceAccount;
+    return new FcmPushNotifier(serviceAccount, (target) => accounts.deletePushTarget(target));
+  } catch (error) {
+    // Never log the key file's contents.
+    app.log.warn({ code: (error as NodeJS.ErrnoException).code }, "FCM_SERVICE_ACCOUNT_PATH is unreadable; Android push is disabled.");
+    return new NoopPushNotifier();
+  }
 }
 
 function createPushNotifier(): PushNotifier {
