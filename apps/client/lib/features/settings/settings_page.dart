@@ -9,6 +9,7 @@ import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 import '../../widgets/app_shell.dart';
 import '../message/privacy_settings.dart';
+import 'notification_settings_section.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -104,6 +105,7 @@ class SettingsPage extends ConsumerWidget {
                   subtitle: Text(strings.registerThisDeviceDescription),
                   onTap: () => _registerDevice(context, ref),
                 ),
+                const NotificationSettingsSection(),
               ],
             ),
           ),

@@ -64,6 +64,8 @@ export interface MailAccount {
   incomingCapabilities?: IncomingCapabilities;
   // Missing means on, so accounts stored before this field keep notifying.
   notificationsEnabled?: boolean;
+  /** "vip": only senders on the VIP list. Missing: derived from notificationsEnabled. */
+  notificationLevel?: "all" | "vip" | "off";
   // Every message up to this UID was checked by a completed sync, in the
   // mailbox numbering named by syncedUidValidity (IMAP sends a bigint).
   syncedUid?: number;
