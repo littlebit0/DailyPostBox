@@ -366,12 +366,17 @@ class _Renderer {
     // What the link shows, in display order: image alt text appears where
     // the image is when it is blocked or fails to load.
     final label = StringBuffer();
+    // Line breaks and blocks start a new line on screen; without a separator
+    // "Visit<br>paypal.com" would read as the one domain "visitpaypal.com".
     void collect(dom.Node node) {
       if (node is dom.Text) {
         label.write(node.text);
       } else if (node is dom.Element) {
+        final block = _blockTags.contains(node.localName);
+        if (node.localName == 'br' || block) label.write('\n');
         if (node.localName == 'img') label.write(node.attributes['alt'] ?? '');
         node.nodes.forEach(collect);
+        if (block) label.write('\n');
       }
     }
     a.nodes.forEach(collect);

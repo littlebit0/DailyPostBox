@@ -4,8 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/i18n/language_controller.dart';
 import 'linked_message_body.dart' show MessageLinkLauncher;
 
-final _domainLike =
-    RegExp(r'(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})', caseSensitive: false);
+// The last label is letters or a whole punycode label (xn--p1ai), so a
+// punycode TLD is not cut short to "xn".
+final _domainLike = RegExp(
+    r'(?:https?://)?((?:[a-z0-9-]+\.)+(?:xn--[a-z0-9-]+|[a-z]{2,}))',
+    caseSensitive: false);
 
 const _maxLabelChars = 512;
 

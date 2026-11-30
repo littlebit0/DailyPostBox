@@ -41,6 +41,14 @@ void main() {
         linkTextMismatch(
             '${' ' * 600}paypal.com', Uri.parse('https://evil.example')),
         isTrue);
+    // A punycode top-level domain is matched whole.
+    expect(
+        linkTextMismatch(
+            'https://example.xn--p1ai', Uri.parse('https://example.xn--p1ai/')),
+        isFalse);
+    expect(
+        linkTextMismatch('example.xn--p1ai', Uri.parse('https://evil.example')),
+        isTrue);
     // Plain words are not addresses.
     expect(linkTextMismatch('여기를 누르세요', Uri.parse('https://evil.example')),
         isFalse);
@@ -89,6 +97,28 @@ void main() {
     await tester.pumpAndSettle();
     final link = find.textContaining('paypal.', findRichText: true);
     expect(link, findsWidgets);
+    await tester.tapAt(tester.getTopLeft(link.first) + const Offset(10, 8));
+    await tester.pumpAndSettle();
+    expect(find.text('링크 주소가 표시와 다릅니다'), findsOneWidget);
+    expect(opened, isEmpty);
+  });
+
+  testWidgets('a line break inside a link does not join words into its domain',
+      (tester) async {
+    final opened = <Uri>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: HtmlMessageBody(
+          html: '<p><a href="https://visitpaypal.com">Visit<br>paypal.com</a></p>',
+          linkLauncher: (uri) async {
+            opened.add(uri);
+            return true;
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final link = find.textContaining('Visit', findRichText: true);
     await tester.tapAt(tester.getTopLeft(link.first) + const Offset(10, 8));
     await tester.pumpAndSettle();
     expect(find.text('링크 주소가 표시와 다릅니다'), findsOneWidget);
