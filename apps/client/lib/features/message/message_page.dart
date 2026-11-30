@@ -9,9 +9,12 @@ import '../../services/mail_api_client.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/folder_page.dart';
 import '../../widgets/app_shell.dart';
+import '../settings/mail_rules_section.dart';
+import '../settings/notification_settings_section.dart';
 import 'attachment_list.dart';
 import 'html_message_body.dart';
 import 'linked_message_body.dart';
+import 'privacy_settings.dart';
 import 'reply_draft.dart';
 import 'snooze_options.dart';
 
@@ -186,6 +189,49 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     }
   }
 
+  // Local state until the server confirms; null means "as loaded".
+  bool? _replyLater;
+  bool? _confirmedReplyLater;
+  int _replyLaterVersion = 0;
+
+  Future<void> _toggleReplyLater(bool marked) async {
+    final version = ++_replyLaterVersion;
+    setState(() => _replyLater = marked);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final strings = ref.read(appStringsProvider);
+    final container = ProviderScope.containerOf(context, listen: false);
+    try {
+      // Same queue as the flags, so the server applies taps in order.
+      final run = _queue.then(
+        (_) => container.read(mailApiClientProvider).setReplyLater(
+              accountId: accountId,
+              messageId: messageId,
+              marked: marked,
+              mailbox: mailbox,
+            ),
+      );
+      _queue = run.catchError((_) {});
+      await run;
+      _confirmedReplyLater = marked;
+      // The cached detail still says the old state; the next open reloads.
+      container.invalidate(messageProvider);
+    } catch (_) {
+      if (!mounted) return;
+      // A later tap is still on its way; it decides the state.
+      if (version == _replyLaterVersion) {
+        setState(() => _replyLater = _confirmedReplyLater);
+      }
+      messenger?.showSnackBar(SnackBar(content: Text(strings.flagUpdateFailed)));
+    }
+  }
+
+
+  // A method tear-off stays equal across builds, so the body widgets do not
+  // re-parse their links on every rebuild.
+  Future<bool> _launchLink(Uri uri) => launchMessageLink(
+        ref.read(cleanLinksProvider) ? stripTrackingParams(uri) : uri,
+      );
+
   // Opening a message marks it read, matching other mail apps.
   void _markReadOnOpen(AsyncValue<MessageDetail> value) {
     final item = value.valueOrNull;
@@ -213,6 +259,15 @@ class _MessagePageState extends ConsumerState<MessagePage> {
         if (mounted) _markReadOnOpen(message);
       });
     }
+    final sender = detail == null ? null : senderAddress(detail.sender);
+    final alwaysShow =
+        sender != null && ref.watch(imageSendersProvider).contains(sender);
+    // A trusted sender's images load without asking: re-request with them allowed.
+    if (alwaysShow && !_showRemoteImages && detail!.remoteImageCount > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _showRemoteImages = true);
+      });
+    }
     final seen = _seen ?? detail?.seen ?? false;
     final flagged = _flagged ?? detail?.flagged ?? false;
     final strings = ref.watch(appStringsProvider);
@@ -233,114 +288,158 @@ class _MessagePageState extends ConsumerState<MessagePage> {
           ),
           title: Text(strings.message),
           actions: [
-            if (detail?.canUnsubscribe ?? false)
-              TextButton(
-                onPressed: () => _unsubscribe(context, ref, strings, detail!),
-                child: Text(strings.unsubscribe),
-              ),
-            if (detail != null) ...[
-              IconButton(
-                tooltip: flagged ? strings.removeStar : strings.addStar,
-                onPressed: () => _setFlags(flagged: !flagged),
-                icon: Icon(
-                  flagged ? Icons.star : Icons.star_border,
-                  color: flagged ? Colors.amber : null,
-                ),
-              ),
-              IconButton(
-                tooltip: seen ? strings.markUnread : strings.markRead,
-                onPressed: () => _setFlags(seen: !seen),
-                icon: Icon(
-                  seen
-                      ? Icons.mark_email_unread_outlined
-                      : Icons.drafts_outlined,
-                ),
-              ),
-              // Only IMAP accounts list folders; POP3 has nowhere to move mail.
-              if (folders != null) ...[
-                if (currentRole != 'archive' && currentRole != 'all')
-                  IconButton(
-                    tooltip: strings.archiveMessage,
-                    onPressed: () => _move('archive'),
-                    icon: const Icon(Icons.archive_outlined),
-                  ),
-                if (currentRole == 'trash')
-                  IconButton(
-                    tooltip: strings.deleteForever,
-                    onPressed: () => _move('delete'),
-                    icon: const Icon(Icons.delete_forever_outlined),
-                  )
-                else
-                  IconButton(
-                    tooltip: strings.trashMessage,
-                    onPressed: () => _move('trash'),
-                    icon: const Icon(Icons.delete_outline),
-                  ),
-                PopupMenuButton<String>(
-                  tooltip: strings.moveToFolder,
-                  icon: const Icon(Icons.drive_file_move_outlined),
-                  onSelected: (path) => _move('move', destination: path),
-                  itemBuilder: (context) => [
-                    for (final folder in folders)
-                      if (folder.path != (mailbox ?? 'INBOX'))
-                        PopupMenuItem(
-                          value: folder.path,
-                          child: Text(strings.mailboxLabel(folder)),
+            // Reply-later and VIP buttons made the row too wide: scroll instead of overflowing.
+            Flexible(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (detail?.canUnsubscribe ?? false)
+                      TextButton(
+                        onPressed: () => _unsubscribe(context, ref, strings, detail!),
+                        child: Text(strings.unsubscribe),
+                      ),
+                    if (detail != null) ...[
+                      IconButton(
+                        tooltip: flagged ? strings.removeStar : strings.addStar,
+                        onPressed: () => _setFlags(flagged: !flagged),
+                        icon: Icon(
+                          flagged ? Icons.star : Icons.star_border,
+                          color: flagged ? Colors.amber : null,
                         ),
+                      ),
+                      IconButton(
+                        tooltip: (_replyLater ?? detail.replyLater)
+                            ? strings.unmarkReplyLater
+                            : strings.replyLater,
+                        onPressed: () => _toggleReplyLater(!(_replyLater ?? detail.replyLater)),
+                        icon: Icon(
+                          (_replyLater ?? detail.replyLater)
+                              ? Icons.bookmark
+                              : Icons.bookmark_outline,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: seen ? strings.markUnread : strings.markRead,
+                        onPressed: () => _setFlags(seen: !seen),
+                        icon: Icon(
+                          seen
+                              ? Icons.mark_email_unread_outlined
+                              : Icons.drafts_outlined,
+                        ),
+                      ),
+                      // Only IMAP accounts list folders; POP3 has nowhere to move mail.
+                      if (folders != null) ...[
+                        if (currentRole != 'archive' && currentRole != 'all')
+                          IconButton(
+                            tooltip: strings.archiveMessage,
+                            onPressed: () => _move('archive'),
+                            icon: const Icon(Icons.archive_outlined),
+                          ),
+                        if (currentRole == 'trash')
+                          IconButton(
+                            tooltip: strings.deleteForever,
+                            onPressed: () => _move('delete'),
+                            icon: const Icon(Icons.delete_forever_outlined),
+                          )
+                        else
+                          IconButton(
+                            tooltip: strings.trashMessage,
+                            onPressed: () => _move('trash'),
+                            icon: const Icon(Icons.delete_outline),
+                          ),
+                        PopupMenuButton<String>(
+                          tooltip: strings.moveToFolder,
+                          icon: const Icon(Icons.drive_file_move_outlined),
+                          onSelected: (path) => _move('move', destination: path),
+                          itemBuilder: (context) => [
+                            for (final folder in folders)
+                              if (folder.path != (mailbox ?? 'INBOX'))
+                                PopupMenuItem(
+                                  value: folder.path,
+                                  child: Text(strings.mailboxLabel(folder)),
+                                ),
+                          ],
+                        ),
+                      ],
+                    ],
+                    if (message.value case final item?)
+                      if (ref.watch(notificationSettingsProvider).valueOrNull
+                          case final rules?)
+                        Builder(builder: (context) {
+                          final address = vipAddress(item.sender);
+                          final vip = rules.vips.contains(address);
+                          return IconButton(
+                            tooltip: vip ? strings.unmarkVip : strings.markVip,
+                            onPressed: () => saveNotificationSettings(
+                              ref,
+                              context,
+                              (client) => client.setVip(address, !vip),
+                            ),
+                            icon: Icon(vip ? Icons.person_remove_alt_1 : Icons.person_add_alt_1),
+                          );
+                        }),
+                    if (message.value case final item?)
+                      SenderDecisionMenu(
+                        sender: item.sender,
+                        onDecided: (container) =>
+                            container.invalidate(accountMessagesProvider(accountId)),
+                      ),
+                    if (message.value case final item?) ...[
+                      IconButton(
+                        tooltip: strings.reply,
+                        onPressed: () => _reply(context, item, strings, all: false),
+                        icon: const Icon(Icons.reply),
+                      ),
+                      IconButton(
+                        tooltip: strings.replyAll,
+                        onPressed: () => _reply(context, item, strings, all: true),
+                        icon: const Icon(Icons.reply_all),
+                      ),
+                      IconButton(
+                        tooltip: strings.forward,
+                        onPressed: () => context.go(
+                          '/accounts/${item.accountId ?? accountId}/compose',
+                          extra: ReplyDraft.forward(item, strings),
+                        ),
+                        icon: const Icon(Icons.forward),
+                      ),
+                    ],
+                    // Snooze hides stored INBOX mail only.
+                    if (mailbox == null)
+                      PopupMenuButton<String>(
+                        tooltip: strings.snooze,
+                        icon: const Icon(Icons.snooze),
+                        onSelected: (choice) =>
+                            widget._snooze(context, ref, strings, choice, accountId),
+                        itemBuilder: (context) {
+                          final now = DateTime.now();
+                          return [
+                            if (snoozeTonight(now).isAfter(now))
+                              PopupMenuItem(
+                                value: 'tonight',
+                                child: Text(strings.snoozeTonight),
+                              ),
+                            PopupMenuItem(
+                              value: 'tomorrow',
+                              child: Text(strings.snoozeTomorrow),
+                            ),
+                            PopupMenuItem(
+                              value: 'nextWeek',
+                              child: Text(strings.snoozeNextWeek),
+                            ),
+                            PopupMenuItem(
+                              value: 'custom',
+                              child: Text(strings.snoozeCustom),
+                            ),
+                          ];
+                        },
+                      ),
                   ],
                 ),
-              ],
-            ],
-            if (message.value case final item?) ...[
-              IconButton(
-                tooltip: strings.reply,
-                onPressed: () => _reply(context, item, strings, all: false),
-                icon: const Icon(Icons.reply),
               ),
-              IconButton(
-                tooltip: strings.replyAll,
-                onPressed: () => _reply(context, item, strings, all: true),
-                icon: const Icon(Icons.reply_all),
-              ),
-              IconButton(
-                tooltip: strings.forward,
-                onPressed: () => context.go(
-                  '/accounts/${item.accountId ?? accountId}/compose',
-                  extra: ReplyDraft.forward(item, strings),
-                ),
-                icon: const Icon(Icons.forward),
-              ),
-            ],
-            // Snooze hides stored INBOX mail only.
-            if (mailbox == null)
-              PopupMenuButton<String>(
-                tooltip: strings.snooze,
-                icon: const Icon(Icons.snooze),
-                onSelected: (choice) =>
-                    widget._snooze(context, ref, strings, choice, accountId),
-                itemBuilder: (context) {
-                  final now = DateTime.now();
-                  return [
-                    if (snoozeTonight(now).isAfter(now))
-                      PopupMenuItem(
-                        value: 'tonight',
-                        child: Text(strings.snoozeTonight),
-                      ),
-                    PopupMenuItem(
-                      value: 'tomorrow',
-                      child: Text(strings.snoozeTomorrow),
-                    ),
-                    PopupMenuItem(
-                      value: 'nextWeek',
-                      child: Text(strings.snoozeNextWeek),
-                    ),
-                    PopupMenuItem(
-                      value: 'custom',
-                      child: Text(strings.snoozeCustom),
-                    ),
-                  ];
-                },
-              ),
+            ),
           ],
         ),
         Expanded(
@@ -393,11 +492,32 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                   _RemoteImageBanner(
                     count: item.remoteImageCount,
                     onShow: () => setState(() => _showRemoteImages = true),
+                    onAlways: () {
+                      ref
+                          .read(imageSendersProvider.notifier)
+                          .allow(senderAddress(item.sender));
+                      setState(() => _showRemoteImages = true);
+                    },
+                  )
+                else if (_showRemoteImages && alwaysShow)
+                  _PrivacyNote(
+                    text: strings.imagesAlwaysShown(sender),
+                    action: strings.stopAlwaysShowingImages,
+                    onAction: () {
+                      ref.read(imageSendersProvider.notifier).remove(sender);
+                      setState(() => _showRemoteImages = false);
+                    },
                   ),
+                if (item.trackerCount > 0)
+                  _PrivacyNote(text: strings.trackersBlocked(item.trackerCount)),
                 if (item.html.isNotEmpty)
-                  HtmlMessageBody(html: item.html)
+                  HtmlMessageBody(html: item.html, linkLauncher: _launchLink)
                 else
-                  LinkedMessageBody(body: item.body, links: item.links),
+                  LinkedMessageBody(
+                    body: item.body,
+                    links: item.links,
+                    linkLauncher: _launchLink,
+                  ),
                 if (item.attachments.isNotEmpty)
                   AttachmentList(
                     accountId: accountId,
@@ -521,23 +641,70 @@ class _MessagePageState extends ConsumerState<MessagePage> {
   }
 }
 
-class _RemoteImageBanner extends ConsumerWidget {
-  const _RemoteImageBanner({required this.count, required this.onShow});
+class _PrivacyNote extends StatelessWidget {
+  const _PrivacyNote({required this.text, this.action, this.onAction});
 
-  final int count;
-  final VoidCallback onShow;
+  final String text;
+  final String? action;
+  final VoidCallback? onAction;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final strings = ref.watch(appStringsProvider);
+  Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Row(
         children: [
           const Icon(Icons.shield_outlined, size: 18),
           const SizedBox(width: 8),
-          Expanded(child: Text(strings.remoteImagesBlocked(count))),
-          TextButton(onPressed: onShow, child: Text(strings.showImagesOnce)),
+          Expanded(child: Text(text)),
+          if (action != null)
+            TextButton(onPressed: onAction, child: Text(action!)),
+        ],
+      ),
+    );
+  }
+}
+
+class _RemoteImageBanner extends ConsumerWidget {
+  const _RemoteImageBanner({
+    required this.count,
+    required this.onShow,
+    required this.onAlways,
+  });
+
+  final int count;
+  final VoidCallback onShow;
+  final VoidCallback onAlways;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final strings = ref.watch(appStringsProvider);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      // Buttons wrap under the notice so narrow screens and large text never overflow.
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.shield_outlined, size: 18),
+              const SizedBox(width: 8),
+              Expanded(child: Text(strings.remoteImagesBlocked(count))),
+            ],
+          ),
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton(
+                onPressed: onShow,
+                child: Text(strings.showImagesOnce),
+              ),
+              TextButton(
+                onPressed: onAlways,
+                child: Text(strings.alwaysShowImagesFromSender),
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -622,16 +789,39 @@ Future<void> _unsubscribe(
   MessageDetail item,
 ) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
+  // The page may close before the request ends; the container outlives it.
+  final container = ProviderScope.containerOf(context, listen: false);
+  final client = ref.read(mailApiClientProvider);
   final url = item.unsubscribeUrl;
-  var ok = true;
-  if (url != null) {
-    ok = await openExternalBrowser(url);
-  } else {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
+  // One-click is HTTPS only (RFC 8058); an http link opens in the browser.
+  final oneClick = item.unsubscribeOneClick &&
+      url != null &&
+      url.toLowerCase().startsWith('https://') &&
+      item.accountId != null;
+  final byMail = !oneClick && url == null;
+  var autoArchive = false;
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setState) => AlertDialog(
         title: Text(strings.unsubscribeConfirmTitle),
-        content: Text(strings.unsubscribeConfirmBody(item.unsubscribeMailto!)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(oneClick
+                ? strings.unsubscribeOneClickBody
+                : byMail
+                    ? strings.unsubscribeConfirmBody(item.unsubscribeMailto!)
+                    : strings.unsubscribeBrowserBody),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: autoArchive,
+              onChanged: (value) => setState(() => autoArchive = value ?? false),
+              title: Text(strings.autoArchiveLater),
+            ),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -643,23 +833,40 @@ Future<void> _unsubscribe(
           ),
         ],
       ),
-    );
-    if (confirmed != true) return;
-    try {
-      await ref
-          .read(mailApiClientProvider)
-          .unsubscribeByMail(
-            accountId: item.accountId!,
-            messageId: item.id,
-            mailbox: item.mailbox,
-          );
-      messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeSent)));
-      return;
-    } catch (_) {
-      ok = false;
+    ),
+  );
+  if (confirmed != true) return;
+  try {
+    if (oneClick) {
+      await client.unsubscribeOneClick(
+        accountId: item.accountId!,
+        messageId: item.id,
+        mailbox: item.mailbox,
+        autoArchive: autoArchive,
+      );
+    } else if (byMail) {
+      await client.unsubscribeByMail(
+        accountId: item.accountId!,
+        messageId: item.id,
+        mailbox: item.mailbox,
+        autoArchive: autoArchive,
+      );
+    } else {
+      if (!await openExternalBrowser(url)) throw StateError('browser');
+      // The page finishes it; the app only remembers the choice.
+      try {
+        await client.markUnsubscribed(senderAddressOf(item.sender), autoArchive);
+      } catch (_) {
+        // The page still finishes it; only the remembered choice was lost.
+        messenger?.showSnackBar(
+            SnackBar(content: Text(strings.unsubscribeRecordFailed)));
+        return;
+      }
     }
-  }
-  if (!ok) {
+    // The server recorded the sender; settings must show it.
+    container.invalidate(mailRulesProvider);
+    messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeSent)));
+  } catch (_) {
     messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeFailed)));
   }
 }

@@ -9,6 +9,8 @@ import '../features/accounts/thread_page.dart';
 import '../features/message/compose_page.dart';
 import '../features/message/message_page.dart';
 import '../features/message/reply_draft.dart';
+import '../features/message/reply_later_page.dart';
+import '../features/message/scheduled_page.dart';
 import '../features/settings/settings_page.dart';
 import '../services/mail_api_client.dart';
 
@@ -59,6 +61,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           child: ThreadPage(
             accountId: state.pathParameters['accountId']!,
             threadId: state.pathParameters['threadId']!,
+            screening: state.uri.queryParameters['screening'] == 'true',
           ),
         ),
       ),
@@ -101,6 +104,22 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => _verticalPage(
           state: state,
           child: const ComposePage(),
+        ),
+      ),
+      GoRoute(
+        path: '/reply-later',
+        pageBuilder: (context, state) => _verticalPage(
+          state: state,
+          disableTransition: true,
+          child: const ReplyLaterPage(),
+        ),
+      ),
+      GoRoute(
+        path: '/scheduled',
+        pageBuilder: (context, state) => _verticalPage(
+          state: state,
+          disableTransition: true,
+          child: const ScheduledPage(),
         ),
       ),
       GoRoute(

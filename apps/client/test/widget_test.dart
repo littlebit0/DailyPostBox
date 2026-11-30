@@ -929,7 +929,45 @@ void main() {
     await tester.tap(find.text('계정관리').first);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('주기 확인'), findsOneWidget);
+    // Old servers report only the capability: polling with the default 1 minute.
+    expect(find.textContaining('1분마다 확인'), findsOneWidget);
+  });
+
+  testWidgets('a polled account shows its interval and can change it', (
+    WidgetTester tester,
+  ) async {
+    final account = MailAccountSummary.fromJson({
+      'id': 'a',
+      'providerId': 'daum',
+      'emailAddress': 'a@example.com',
+      'incomingProtocol': 'imap',
+      'receiveMode': 'poll',
+      'pollIntervalMinutes': 5,
+      'lastSyncedAt': '2026-01-01T00:00:00Z',
+    });
+    final api = _PollIntervalApi();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          mailApiClientProvider.overrideWithValue(api),
+          accountsProvider.overrideWith((ref) async => [account]),
+          providersProvider.overrideWith((ref) async => const []),
+        ],
+        child: const DailyPostBoxApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('계정관리').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('5분마다 확인 · 마지막 확인'), findsOneWidget);
+
+    await tester.tap(find.byType(DropdownButton<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('15분마다 확인').last);
+    await tester.pumpAndSettle();
+    expect(api.intervals, [15]);
   });
 
   testWidgets('keeps the syncing mailbox when an account refresh fails', (
@@ -2273,6 +2311,11 @@ class _FlagApi extends MailApiClient {
     );
   }
 
+  // No real server in tests: default rules, so no request stays pending.
+  @override
+  Future<NotificationSettings> fetchNotificationSettings() async =>
+      const NotificationSettings();
+
   // No real server in tests; an account without folders shows no move buttons.
   @override
   Future<List<MailboxSummary>> fetchMailboxes(String accountId) async => const [];
@@ -2350,6 +2393,8 @@ class _SlowSignatureApi extends MailApiClient {
   Future<void> updateAccountSignature({
     required String accountId,
     required String signature,
+    bool? useForNew,
+    bool? useForReplies,
   }) async {
     await release.future;
     saved.add((accountId, signature));
@@ -2455,5 +2500,16 @@ class _FakeSummaryApi extends MailApiClient {
   }) async {
     calls++;
     return '가짜 요약';
+  }
+}
+
+class _PollIntervalApi extends MailApiClient {
+  _PollIntervalApi() : super(baseUrl: 'http://127.0.0.1:1');
+
+  final intervals = <int>[];
+
+  @override
+  Future<void> setPollInterval(String accountId, int minutes) async {
+    intervals.add(minutes);
   }
 }
