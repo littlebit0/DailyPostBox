@@ -161,23 +161,28 @@ export class FollowUpStore {
   async replied(accountId: string, inReplyTo: string | undefined): Promise<void> {
     return this.serial(async () => {
       if (!inReplyTo) return;
-      const removed: Array<[string, ReplyLaterMark]> = [];
-      for (const [key, mark] of this.marks) {
-        if (mark.accountId === accountId && mark.messageId === inReplyTo) {
-          this.marks.delete(key);
-          removed.push([key, mark]);
-        }
-      }
-      if (removed.length === 0) return;
-      try {
-        await this.persist();
-      } catch (error) {
-        // Still in the file: keep it until a later try saves the removal.
-        for (const [key, mark] of removed) this.marks.set(key, mark);
-        this.retryLater(() => this.replied(accountId, inReplyTo));
-        throw error;
-      }
+      await this.dropMarks([...this.marks].filter(
+        ([, mark]) => mark.accountId === accountId && mark.messageId === inReplyTo
+      ));
     });
+  }
+
+  /**
+   * Removes exactly these marks. A retry after a failed save leaves alone a
+   * mark the user set again in the meantime (a different object).
+   */
+  private async dropMarks(targets: Array<[string, ReplyLaterMark]>): Promise<void> {
+    const current = targets.filter(([key, mark]) => this.marks.get(key) === mark);
+    if (current.length === 0) return;
+    for (const [key] of current) this.marks.delete(key);
+    try {
+      await this.persist();
+    } catch (error) {
+      // Still in the file: keep it until a later try saves the removal.
+      for (const [key, mark] of current) this.marks.set(key, mark);
+      this.retryLater(() => this.serial(() => this.dropMarks(current)));
+      throw error;
+    }
   }
 
   // Follow-ups

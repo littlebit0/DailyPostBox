@@ -428,3 +428,32 @@ test("an automatic unmark whose save failed is restored and retried until saved"
   assert.deepEqual(JSON.parse(await readFile(filePath, "utf8")).replyLater, []);
   store.stop();
 });
+
+test("a retried automatic unmark leaves a mark the user set again", async () => {
+  const { mkdtemp, mkdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const fs = await import("node:fs/promises");
+  const dir = await mkdtemp(join(tmpdir(), "follow-"));
+  await mkdir(join(dir, "data"));
+  const realWriteFile = fs.writeFile;
+  let failNext = false;
+  const write = (async (...args: Parameters<typeof realWriteFile>) => {
+    if (failNext) {
+      failNext = false;
+      throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+    }
+    return realWriteFile(...args);
+  }) as typeof realWriteFile;
+  const { clock, advance } = fakeClock(Date.UTC(2026, 0, 1));
+  const store = new FollowUpStore(join(dir, "data", "follow-ups.json"), async () => undefined, clock, undefined, write);
+  await store.mark(incoming({ messageId: "<ask@x>" }));
+  failNext = true;
+  await assert.rejects(store.replied("a1", "<ask@x>"));
+  // Within the minute the user unmarks and marks it again.
+  await store.unmark("a1", "9");
+  await store.mark(incoming({ messageId: "<ask@x>" }));
+  await advance(60_000);
+  assert.equal(store.isMarked("a1", "9", "<ask@x>"), true);
+  store.stop();
+});
