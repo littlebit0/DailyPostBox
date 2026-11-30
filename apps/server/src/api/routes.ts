@@ -880,6 +880,14 @@ export async function registerRoutes(
               to: draft.to,
               dueAt: new Date(Date.now() + followUpDays * 24 * 60 * 60_000).toISOString()
             });
+            // A quick answer may have been synced before SMTP confirmed the send.
+            const sentId = result.providerMessageId;
+            for (const stored of await deps.accounts.listInbox(demoUserId)) {
+              if (stored.accountId === account.id &&
+                (stored.inReplyTo === sentId || stored.references?.includes(sentId))) {
+                await deps.followUps?.incoming(stored);
+              }
+            }
           }
         } catch (error) {
           request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save follow-up");

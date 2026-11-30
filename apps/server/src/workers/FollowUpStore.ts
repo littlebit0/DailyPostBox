@@ -108,14 +108,31 @@ export class FollowUpStore {
       messageId: message.messageId,
       markedAt: new Date(this.clock.now()).toISOString()
     };
-    this.marks.set(markKey(mark.accountId, mark.providerMessageId), mark);
-    await this.persist();
+    const key = markKey(mark.accountId, mark.providerMessageId);
+    const before = this.marks.get(key);
+    this.marks.set(key, mark);
+    try {
+      await this.persist();
+    } catch (error) {
+      // Reported as failed, so a later write must not save it either.
+      if (before) this.marks.set(key, before);
+      else this.marks.delete(key);
+      throw error;
+    }
     return mark;
   }
 
   async unmark(accountId: string, providerMessageId: string): Promise<boolean> {
-    if (!this.marks.delete(markKey(accountId, providerMessageId))) return false;
-    await this.persist();
+    const key = markKey(accountId, providerMessageId);
+    const before = this.marks.get(key);
+    if (!before) return false;
+    this.marks.delete(key);
+    try {
+      await this.persist();
+    } catch (error) {
+      this.marks.set(key, before);
+      throw error;
+    }
     return true;
   }
 

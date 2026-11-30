@@ -113,7 +113,7 @@ async function app() {
     fetchMessageSummary: async (_account: MailAccount, id: string) =>
       id === "77" ? incoming({ providerMessageId: "77", messageId: "<old@x>" }) : null
   } as never);
-  return { server, followUps };
+  return { server, followUps, accounts };
 }
 
 test("reply later is marked, listed, and cleared by sending the reply", async () => {
@@ -268,5 +268,44 @@ test("a follow-up whose save failed is not left waiting without a timer", async 
     accountId: "a1", messageId: "<sent@x>", subject: "Plan", to: [], dueAt: new Date(Date.now() + day).toISOString()
   }));
   assert.deepEqual(store.listFollowUps(new Set(["a1"])), []);
+  store.stop();
+});
+
+test("a reply that arrived before the send was confirmed ends the follow-up", async () => {
+  const { server, followUps, accounts } = await app();
+  await accounts.saveIncomingMessage(incoming({ providerMessageId: "10", inReplyTo: "<sent-Plan@x>" }));
+  await server.inject({
+    method: "POST",
+    url: "/mail/send",
+    payload: { accountId: "a1", to: ["boss@example.com"], subject: "Plan", followUpDays: 3, delaySeconds: 0 }
+  });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(followUps.listFollowUps(new Set(["a1"])), []);
+  followUps.stop();
+});
+
+test("a reply-later mark whose save failed is rolled back both ways", async () => {
+  const { mkdtemp, writeFile, rm, mkdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "follow-"));
+  await mkdir(join(dir, "data"));
+  const store = new FollowUpStore(join(dir, "data", "follow-ups.json"), async () => undefined);
+  const breakDisk = async () => {
+    await rm(join(dir, "data"), { recursive: true });
+    await writeFile(join(dir, "data"), "x");
+  };
+  const fixDisk = async () => {
+    await rm(join(dir, "data"));
+    await mkdir(join(dir, "data"));
+  };
+  await breakDisk();
+  await assert.rejects(store.mark(incoming({ messageId: "<a@x>" })));
+  assert.equal(store.isMarked("a1", "9", "<a@x>"), false);
+  await fixDisk();
+  await store.mark(incoming({ messageId: "<a@x>" }));
+  await breakDisk();
+  await assert.rejects(store.unmark("a1", "9"));
+  assert.equal(store.isMarked("a1", "9", "<a@x>"), true);
   store.stop();
 });
