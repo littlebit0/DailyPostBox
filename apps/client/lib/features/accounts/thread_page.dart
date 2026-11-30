@@ -12,21 +12,26 @@ class ThreadPage extends ConsumerWidget {
     super.key,
     required this.accountId,
     required this.threadId,
+    this.screening = false,
   });
 
   final String accountId;
   final String threadId;
+  final bool screening;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final strings = ref.watch(appStringsProvider);
     final messages = ref.watch(
-      threadMessagesProvider((accountId: accountId, threadId: threadId)),
+      threadMessagesProvider(
+          (accountId: accountId, threadId: threadId, screening: screening)),
     );
 
     return AppShell(
       selectedDestinationId: AppShell.accountDestinationId(accountId),
-      cachePaths: [MailApiClient.threadPath(accountId, threadId)],
+      cachePaths: [
+        MailApiClient.threadPath(accountId, threadId, screening: screening)
+      ],
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

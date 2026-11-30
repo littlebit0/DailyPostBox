@@ -514,11 +514,14 @@ export async function registerRoutes(
       return reply.code(404).send({ error: "Account not found" });
     }
 
+    // The screening tab opens the whole conversation; other lists leave screening mail out.
+    const { screening } = z.object({ screening: z.literal("true").optional() }).parse(request.query);
     const messages = await deps.accounts.listInbox(demoUserId);
     return withThreadInfo(
       visibleMessages(messages.filter((message) => message.accountId === params.id))
     )
-      .filter((message) => message.threadId === params.threadId)
+      .filter((message) => message.threadId === params.threadId &&
+        (screening !== undefined || !message.screening))
       .sort((a, b) => a.receivedAt.getTime() - b.receivedAt.getTime())
       .map((message) => ({
         ...message,
