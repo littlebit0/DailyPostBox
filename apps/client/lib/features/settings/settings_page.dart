@@ -14,6 +14,7 @@ import '../../widgets/app_shell.dart';
 import '../ai/ai_settings.dart';
 import 'my_data_page.dart';
 import '../accounts/mail_actions.dart';
+import 'mail_keys_section.dart';
 import 'mail_rules_section.dart';
 import '../message/templates.dart';
 import '../message/privacy_settings.dart';
@@ -191,6 +192,7 @@ class SettingsPage extends ConsumerWidget {
                   onTap: () => _registerDevice(context, ref),
                 ),
                 const NotificationSettingsSection(),
+                const MailKeysSection(),
               ],
             ),
           ),

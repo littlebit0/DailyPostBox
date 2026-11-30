@@ -519,6 +519,24 @@ class MailApiClient {
     return Uint8List.fromList(response.data ?? const []);
   }
 
+  /// Raw source of an encrypted message, decrypted on this device. Not
+  /// cached: it goes straight to the decryptor.
+  Future<Uint8List> fetchEncryptedSource({
+    required String accountId,
+    required String messageId,
+    String? mailbox,
+  }) async {
+    final response = await _dio.get<List<int>>(
+      '/accounts/$accountId/messages/$messageId/encrypted-source',
+      queryParameters: mailboxQuery(mailbox),
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+    );
+    return Uint8List.fromList(response.data ?? const []);
+  }
+
   Future<List<MailboxSummary>> fetchMailboxes(String accountId) async {
     final data =
         await _getCached<List<dynamic>>(mailboxesPath(accountId)) ?? [];

@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/mail_api_client.dart' show MailboxSummary;
+import '../../services/mail_crypto/mail_crypto_error.dart';
 
 enum AppLanguage {
   korean(Locale('ko'), '한국어'),
@@ -386,11 +387,56 @@ class AppStrings {
             : 'Signed message · this signature could not be checked',
       };
   String get encryptedMailStatus => _ko
-      ? '암호화된 메일 · 복호화는 아직 지원하지 않습니다'
-      : 'Encrypted message · decryption is not supported yet';
-  String get encryptedMailBody => _ko
-      ? '암호화된 메일이라 이 앱에서는 아직 읽을 수 없습니다. 이 메일을 복호화할 수 있는 다른 메일 앱에서 열어 주세요.'
-      : 'This message is encrypted, so it cannot be read in this app yet. Open it in a mail app that can decrypt it.';
+      ? '암호화된 메일 · 이 기기에 가져온 개인 키로 엽니다'
+      : 'Encrypted message · opened with a private key on this device';
+  String get decryptingMail => _ko ? '이 기기에서 복호화하는 중…' : 'Decrypting on this device…';
+  String get decryptAgain => _ko ? '다시 시도' : 'Try again';
+  String mailCryptoError(MailCryptoError error) => switch (error) {
+        MailCryptoError.noKeys => _ko
+            ? '이 메일을 열 개인 키가 이 기기에 없습니다. 설정 > 암호화 메일 키에서 S/MIME(.p12/.pfx) 또는 OpenPGP 개인 키를 가져와 주세요.'
+            : 'No private key on this device can open this message. Import an S/MIME (.p12/.pfx) or OpenPGP private key in Settings > Encrypted mail keys.',
+        MailCryptoError.noMatchingKey => _ko
+            ? '가져온 키 중에 이 메일의 받는 사람 키가 없습니다. 이 메일을 받은 주소의 개인 키를 가져와 주세요.'
+            : 'None of the imported keys is a recipient of this message. Import the private key for the address it was sent to.',
+        MailCryptoError.unsupported => _ko
+            ? '이 메일이나 키가 쓰는 암호화 방식은 아직 지원하지 않습니다. (S/MIME은 RSA 키만 지원합니다)'
+            : 'This message or key uses an encryption method that is not supported yet. (S/MIME supports RSA keys only.)',
+        MailCryptoError.damaged => _ko
+            ? '암호화된 내용이 손상되었거나 형식을 읽을 수 없어 열지 못했습니다.'
+            : 'The encrypted content is damaged or in an unreadable format.',
+        MailCryptoError.unavailable => _ko
+            ? '서버에서 암호화된 원문을 받아오지 못했습니다. 연결을 확인해 주세요. (원격 접속에서는 첨부파일처럼 막혀 있을 수 있습니다)'
+            : 'Could not fetch the encrypted message from the server. Check the connection. (Like attachments, it may be blocked for remote access.)',
+        MailCryptoError.wrongPassword => _ko
+            ? '암호 또는 암호문구가 맞지 않습니다.'
+            : 'The password or passphrase is wrong.',
+        MailCryptoError.noPrivateKey => _ko
+            ? '이 파일에는 개인 키가 없습니다. 공개 키나 인증서가 아닌 개인 키를 골라 주세요.'
+            : 'This file has no private key. Choose a private key, not a public key or certificate.',
+      };
+  String get mailKeys => _ko ? '암호화 메일 키' : 'Encrypted mail keys';
+  String get mailKeysDescription => _ko
+      ? '개인 키는 이 기기의 보안 저장소(Keychain·Keystore)에만 보관되고 서버로 보내거나 백업하지 않습니다. 기기마다 따로 가져와야 합니다.'
+      : 'Private keys stay only in this device\'s secure storage (Keychain, Keystore); they are never sent to the server or backed up. Import them on each device.';
+  String get noMailKeys => _ko ? '가져온 키가 없습니다' : 'No keys imported';
+  String get importSmimeKey => _ko ? 'S/MIME 키 가져오기 (.p12/.pfx)' : 'Import S/MIME key (.p12/.pfx)';
+  String get importOpenPgpKey => _ko ? 'OpenPGP 개인 키 가져오기' : 'Import OpenPGP private key';
+  String get smimePassword => _ko ? 'PKCS#12 파일 암호' : 'PKCS#12 file password';
+  String get openPgpPassphrase => _ko ? '개인 키 암호문구 (없으면 비워 두기)' : 'Key passphrase (leave empty if none)';
+  String get armoredKeyHint => _ko
+      ? '-----BEGIN PGP PRIVATE KEY BLOCK----- 로 시작하는 개인 키를 붙여 넣거나 파일을 고르세요'
+      : 'Paste the private key starting with -----BEGIN PGP PRIVATE KEY BLOCK----- or choose a file';
+  String get chooseKeyFile => _ko ? '파일 고르기' : 'Choose file';
+  String get importKey => _ko ? '가져오기' : 'Import';
+  String mailKeyImported(String label) => _ko ? '키를 가져왔습니다 · $label' : 'Key imported · $label';
+  String get mailKeySaveFailed => _ko
+      ? '보안 저장소에 키를 저장하지 못했습니다.'
+      : 'Could not save the key to secure storage.';
+  String deleteMailKey(String label) => _ko ? '$label 키 삭제' : 'Delete key $label';
+  String get deleteMailKeyConfirm => _ko
+      ? '이 기기에서 키를 지웁니다. 이 키로만 열리는 메일을 다시 읽으려면 키 파일을 다시 가져와야 합니다.'
+      : 'This removes the key from this device. To read mail that only it opens, import the key file again.';
+  String get delete => _ko ? '삭제' : 'Delete';
   String remoteImagesBlocked(int count) =>
       _ko ? '원격 이미지 $count개 차단됨' : '$count remote images blocked';
   String get showImagesOnce => _ko ? '이번만 보기' : 'Show this time';

@@ -1,0 +1,37 @@
+From: bob@example.test
+To: alice@example.test
+Subject: test only
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="enc"
+
+--enc
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--enc
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+wcBMA+FH4WoS7fRQAQf+J0w/4j++s+1AdZu9PNgTbKI9JrPeMOePeZBETrfX
+YHdxKRHtBF7ghdOtLzGySkZ0bu9cQ8LNtfAIPmIgZ6z0iO2uvNMSLmlCAhBU
++/ajRTj9pWMNHocrR/dzzA8nGNw0b8yXcgG1hNqGFZgAwlN6YMl4evguSJEc
+Rk3AuhaBPoUL5Fbz92B+g9dn5I67dFlM9J3LN5q+9QKgxo14t81sJF2XBaZK
+G9t/5cPZV4Zd7r+SV8uwHbvHk2fd7WfWM91sn6+UYyysHbDpIvYpGsjuuoKV
+IbzwyQ5ZfwLWc//FbKOocrpgXu8t5dM3DdJGV30m/FwAytm46XcoZ2kgtAsZ
+09LAvgHCWJvDbMtwWk7TFHhgMvlZ+S+ogZHGgkWu5Dyv8MBj0/FEgCy9JvI2
+y6IBh9Qlfod2m04LsH/qvf0cBqWtAtJXT8hLZa/8NgQIGn5q7e5h/sOMAvHb
+MEGsbmjxFKEQtzIzVVR0J8jACbukmCN7wRpazHUKJ0uOZmHwUk+uBCTv+aqX
+BlJEcCEiYbr9Sx6Gq2Yatx5OekQ0slvRlrmZATPchvQfNKecWU0njQoLd/+0
+0ACwQeUpMig+4c0C0Xi8k7NnqwOHuk0IBkeliPFIfi263BpmqTVuaAP/YCo8
+gmdwqXdoJ1Vix3ahmOp7yc5c4GIO+QU3I5R0KfID3wjrcBNsWH0hB6RV1Wnm
+RRHM0WH+LCo/DwqpSv7VoYmjjy1W3U9PylAxNUxcOFxVzocOxRvAzVwOpOck
+JnVm7LqG1ln3f2wKtkoiccognvZ++s4MASxYoom/aL1O/RisvZLwQAvT5RlD
+cj1QSYJGZQQNKM0kFBjbvx46A4huuG7FTFU=
+=pc91
+-----END PGP MESSAGE-----
+
+--enc--
