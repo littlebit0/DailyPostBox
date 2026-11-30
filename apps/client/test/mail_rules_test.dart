@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:daily_postbox/core/app_router.dart';
 import 'package:daily_postbox/features/accounts/accounts_page.dart';
 import 'package:daily_postbox/features/message/message_page.dart';
+import 'package:daily_postbox/features/settings/mail_rules_section.dart' show senderAddressOf;
 import 'package:daily_postbox/main.dart';
 import 'package:daily_postbox/services/mail_api_client.dart';
 
@@ -124,6 +125,12 @@ Future<(ProviderContainer, _RulesApi)> _app(WidgetTester tester,
 }
 
 void main() {
+  test('sender decisions are keyed by the bare address, as the server looks them up', () {
+    expect(senderAddressOf('News <news@example.com>'), 'news@example.com');
+    expect(senderAddressOf('"Shop, Inc." <Sales@Shop.example>'), 'sales@shop.example');
+    expect(senderAddressOf('solo@example.com'), 'solo@example.com');
+  });
+
   test('screening mail shows only in its own tab', () {
     final items = [
       _mail('1'),
