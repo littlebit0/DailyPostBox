@@ -99,7 +99,14 @@ export function postOneClickUnsubscribe(
     return Promise.reject(new OneClickError("Refusing non-public address"));
   }
   const body = "List-Unsubscribe=One-Click";
-  return new Promise((resolve, reject) => {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  return new Promise<number>((resolve, reject) => {
+    // `timeout` below only counts idle time; a server trickling headers would
+    // keep resetting it. This deadline holds regardless of activity.
+    const deadline = setTimeout(
+      () => req.destroy(new OneClickError("Unsubscribe server timed out")),
+      timeoutMs
+    );
     const req = request(target, {
       method: "POST",
       lookup: publicOnlyLookup(options.lookup),
@@ -108,7 +115,7 @@ export function postOneClickUnsubscribe(
         "content-length": Buffer.byteLength(body),
         "user-agent": "DailyPostBox"
       },
-      timeout: options.timeoutMs ?? 10_000
+      timeout: timeoutMs
     }, (response) => {
       const status = response.statusCode ?? 0;
       // The body is not needed: close now so a server that keeps sending
@@ -119,6 +126,7 @@ export function postOneClickUnsubscribe(
     });
     req.on("timeout", () => req.destroy(new OneClickError("Unsubscribe server timed out")));
     req.on("error", (error) => reject(error instanceof OneClickError ? error : new OneClickError(error.message)));
+    req.on("close", () => clearTimeout(deadline));
     req.end(body);
   });
 }
