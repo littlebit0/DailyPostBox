@@ -5,8 +5,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:daily_postbox/core/app_router.dart';
 import 'package:daily_postbox/features/accounts/account_providers.dart';
+import 'package:daily_postbox/features/accounts/account_mailbox_page.dart';
 import 'package:daily_postbox/features/accounts/accounts_page.dart';
 import 'package:daily_postbox/features/accounts/thread_page.dart';
+import 'package:daily_postbox/features/message/linked_message_body.dart';
 import 'package:daily_postbox/features/message/message_page.dart';
 import 'package:daily_postbox/main.dart';
 import 'package:daily_postbox/services/mail_api_client.dart';
@@ -69,6 +71,15 @@ void main() {
     expect(initiallyExpanded(_thread), {'INBOX/2', 'INBOX/3'});
   });
 
+  test('with conversation view on, a single stored message opens as a conversation', () {
+    expect(inboxMessageRoute('a1', _mail('5'), threaded: true), '/accounts/a1/threads/t1');
+    expect(inboxMessageRoute('a1', _mail('5'), threaded: false), '/accounts/a1/messages/5');
+    const noThread = MailSummary(
+      id: '6', sender: 'x', subject: 's', snippet: '', receivedAtLabel: 'now', unread: false,
+    );
+    expect(inboxMessageRoute('a1', noThread, threaded: true), '/accounts/a1/messages/6');
+  });
+
   test('the conversation-view choice is saved', () async {
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -116,6 +127,12 @@ void main() {
     expect(find.text('body 2'), findsOneWidget);
     expect(find.text('body 1'), findsNothing);
     expect(find.textContaining('내 답장'), findsOneWidget);
+    // Inline bodies use the link-cleaning launcher, as the full view does.
+    expect(
+      tester.widgetList<LinkedMessageBody>(find.byType(LinkedMessageBody))
+          .every((body) => body.linkLauncher != null),
+      isTrue,
+    );
     // The unread message shown open counts as read, like opening it.
     expect(api.marked, [('2', null)]);
 

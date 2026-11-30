@@ -6,6 +6,7 @@ import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
 import '../../widgets/app_shell.dart';
 import '../message/linked_message_body.dart';
+import '../message/privacy_settings.dart';
 import '../message/message_page.dart';
 import 'account_providers.dart';
 import 'folder_page.dart' show messageLocation;
@@ -184,7 +185,14 @@ class _ThreadMessageState extends ConsumerState<_ThreadMessage> {
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted) _markRead(accountId, message, widget.threadId);
               });
-              return LinkedMessageBody(body: item.body, links: item.links);
+              return LinkedMessageBody(
+                body: item.body,
+                links: item.links,
+                // Same link-cleaning preference as the full message view.
+                linkLauncher: (uri) => launchMessageLink(
+                  ref.read(cleanLinksProvider) ? stripTrackingParams(uri) : uri,
+                ),
+              );
             },
             loading: () => const LinearProgressIndicator(),
             // The row still opens the full message, which can retry.
