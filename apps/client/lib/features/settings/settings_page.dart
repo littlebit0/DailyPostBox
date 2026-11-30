@@ -49,6 +49,12 @@ class SettingsPage extends ConsumerWidget {
                   ),
                 ),
                 SwitchListTile(
+                  value: ref.watch(markReadOnOpenProvider),
+                  onChanged: ref.read(markReadOnOpenProvider.notifier).set,
+                  title: Text(strings.markReadOnOpen),
+                  subtitle: Text(strings.markReadOnOpenDescription),
+                ),
+                SwitchListTile(
                   value: ref.watch(threadViewProvider),
                   onChanged: ref.read(threadViewProvider.notifier).set,
                   title: Text(strings.threadView),

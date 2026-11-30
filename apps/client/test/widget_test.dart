@@ -2260,6 +2260,7 @@ class _FlagApi extends MailApiClient {
     required String accountId,
     required String messageId,
     bool remoteImages = false,
+    String? mailbox,
   }) async {
     fetches++;
     return const MessageDetail(
@@ -2272,12 +2273,17 @@ class _FlagApi extends MailApiClient {
     );
   }
 
+  // No real server in tests; an account without folders shows no move buttons.
+  @override
+  Future<List<MailboxSummary>> fetchMailboxes(String accountId) async => const [];
+
   @override
   Future<void> setMessageFlags({
     required String accountId,
     required String messageId,
     bool? seen,
     bool? flagged,
+    String? mailbox,
   }) {
     final c = Completer<void>();
     calls.add(c);
@@ -2447,6 +2453,7 @@ class _FakeSummaryApi extends MailApiClient {
   Future<String> summarizeMessage({
     required String accountId,
     required String messageId,
+    String? mailbox,
   }) async {
     calls++;
     return '가짜 요약';
