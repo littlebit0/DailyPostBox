@@ -26,8 +26,12 @@ typedef WidgetMail = ({String line, String accountId, String messageId});
 
 /// Channel form of the widget content; rows use the push payload keys so the
 /// native side hands a tapped row back to [openRequestFrom] unchanged.
-Map<String, Object> widgetPayload(int unread, List<WidgetMail> recent) => {
+/// [showsMail] lets the Apple push extension add a new mail row on its own.
+Map<String, Object> widgetPayload(int unread, List<WidgetMail> recent,
+        {bool showsMail = false}) =>
+    {
       'unread': unread,
+      'showsMail': showsMail,
       'recent': [
         for (final mail in recent)
           {
@@ -103,10 +107,11 @@ final badgeSyncProvider = Provider<void>((ref) {
     (_, count) => ref.read(badgeServiceProvider).setUnreadCount(count),
     fireImmediately: true,
   );
-  ref.listen<(int, List<WidgetMail>)>(
+  ref.listen<(int, bool, List<WidgetMail>)>(
     _widgetContentProvider,
-    (_, content) =>
-        ref.read(badgeServiceProvider).updateWidget(content.$1, content.$2),
+    (_, content) => ref
+        .read(badgeServiceProvider)
+        .updateWidget(content.$1, content.$3, showsMail: content.$2),
     fireImmediately: true,
   );
 
@@ -125,22 +130,26 @@ final badgeSyncProvider = Provider<void>((ref) {
   ref.onDispose(timer.cancel);
 });
 
-final _widgetContentProvider = Provider<(int, List<WidgetMail>)>((ref) => (
-      ref.watch(unreadCountProvider),
-      ref.watch(widgetShowsMailProvider)
-          ? ref.watch(recentUnreadProvider)
-          : const <WidgetMail>[],
-    ));
+final _widgetContentProvider =
+    Provider<(int, bool, List<WidgetMail>)>((ref) {
+  final showsMail = ref.watch(widgetShowsMailProvider);
+  return (
+    ref.watch(unreadCountProvider),
+    showsMail,
+    showsMail ? ref.watch(recentUnreadProvider) : const <WidgetMail>[],
+  );
+});
 
 class BadgeService {
   static const _channel = MethodChannel('dailypostbox/badge');
 
   /// Redraws the home screen widgets (Android, iOS and macOS WidgetKit).
-  Future<void> updateWidget(int unread, List<WidgetMail> recent) async {
+  Future<void> updateWidget(int unread, List<WidgetMail> recent,
+      {bool showsMail = false}) async {
     if (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS) return;
     try {
       await _channel.invokeMethod<void>(
-          'updateWidget', widgetPayload(unread, recent));
+          'updateWidget', widgetPayload(unread, recent, showsMail: showsMail));
     } on PlatformException {
       // The widget is cosmetic; ignore native failures.
     } on MissingPluginException {

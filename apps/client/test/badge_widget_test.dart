@@ -71,5 +71,7 @@ void main() {
     expect(rows.single['line'], 'a@example.test: hi');
     expect(openRequestFrom(rows.single), (accountId: 'a1', messageId: '<x@y>'));
     expect(widgetPayload(0, const [])['recent'], isEmpty);
+    expect(payload['showsMail'], isFalse);
+    expect(widgetPayload(0, const [], showsMail: true)['showsMail'], isTrue);
   });
 }

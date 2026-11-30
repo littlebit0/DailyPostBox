@@ -183,6 +183,8 @@ func saveWidget(_ arguments: Any?) {
   else { return }
   defaults.set(arguments["unread"] as? Int ?? 0, forKey: "unread")
   defaults.set(arguments["recent"] as? [[String: String]] ?? [], forKey: "recent")
+  // The notification service extension adds a new mail row only when allowed.
+  defaults.set(arguments["showsMail"] as? Bool ?? false, forKey: "showsMail")
   WidgetCenter.shared.reloadAllTimelines()
 }
 
