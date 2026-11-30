@@ -1462,7 +1462,7 @@ class MessageDetail {
   final bool signed;
 
   /// Server's signature check (verified, invalid, mismatch, untrusted,
-  /// unknown_signer, unsupported); null when it could not check.
+  /// expired, unknown_signer, unsupported); null when it could not check.
   final String? signatureStatus;
   final String? signatureSigner;
 

@@ -6,7 +6,7 @@ import type {
 } from "imapflow";
 import { simpleParser } from "mailparser";
 import { detectMessageSecurity } from "./messageSecurity.js";
-import { verifySignedMessage } from "./signatureVerification.js";
+import { openOpaqueSigned, verifyOpaqueSignedMessage, verifySignedMessage } from "./signatureVerification.js";
 import { parseAuthenticationFailures } from "./authenticationResults.js";
 import type { OAuthTokenManager } from "../auth/OAuthTokenManager.js";
 import type {
@@ -66,8 +66,8 @@ export interface ImapSyncResult {
 }
 
 export class ImapReceiver implements MailReceiver {
-  private static readonly maxBodyBytes = 2 * 1024 * 1024;
-  private static readonly maxSignedSourceBytes = 10 * 1024 * 1024;
+  static readonly maxBodyBytes = 2 * 1024 * 1024;
+  static readonly maxSignedSourceBytes = 10 * 1024 * 1024;
 
   constructor(
     private readonly secrets: SecretResolver,
@@ -255,12 +255,15 @@ export class ImapReceiver implements MailReceiver {
       );
 
       const security = detectMessageSecurity(message.bodyStructure);
+      let signedContent: Buffer | null = null;
       if (security.signed) {
-        security.signature = await this.checkSignature(
+        const checked = await this.checkSignature(
           client,
           providerMessageId,
           message.envelope?.from?.[0]?.address ?? ""
         );
+        security.signature = checked?.signature;
+        signedContent = checked?.content ?? null;
         security.verified = security.signature?.status === "verified";
       }
       const attachments = extractAttachments(message.bodyStructure);
@@ -273,6 +276,19 @@ export class ImapReceiver implements MailReceiver {
       );
       const invite = calendar?.invite;
       const inviteSource = calendar?.source;
+      // Opaque S/MIME: the body is inside the CMS, out of BODYSTRUCTURE's sight.
+      // Shown whatever the check said; the status warns when it is invalid.
+      if (signedContent) {
+        return {
+          ...(await parseSignedContent(signedContent)),
+          thread,
+          unsubscribe,
+          authenticationFailures,
+          invite,
+          inviteSource,
+          security
+        };
+      }
       let htmlFallback: IncomingMessageContent | null = null;
       let htmlLinks: IncomingMessageLink[] = [];
       let rawHtml: string | undefined;
@@ -518,6 +534,9 @@ export class ImapReceiver implements MailReceiver {
     providerMessageId: string,
     part: string
   ): Promise<AttachmentDownload | null> {
+    if (part.startsWith("0.")) {
+      return this.downloadSignedAttachment(account, mailbox, providerMessageId, part);
+    }
     const client = await this.createClient(account);
     await client.connect();
     const close = async () => {
@@ -672,23 +691,51 @@ export class ImapReceiver implements MailReceiver {
   }
 
   // Signature checks read the whole source; one that fails or is too big
-  // stays unchecked rather than hiding the message.
+  // stays unchecked rather than hiding the message. `content` is the body of
+  // an opaque S/MIME signed message, which only the source carries.
   private async checkSignature(
     client: ImapFlow,
     uid: string,
     from: string
-  ): Promise<SignatureCheck | undefined> {
+  ): Promise<{ signature?: SignatureCheck; content?: Buffer | null } | undefined> {
     try {
-      const download = await client.download(uid, undefined, {
-        uid: true,
-        maxBytes: ImapReceiver.maxSignedSourceBytes
-      });
-      if (!download?.content) return undefined;
-      const raw = await readBodyStream(download.content);
-      if (raw.length >= ImapReceiver.maxSignedSourceBytes) return undefined;
-      return (await verifySignedMessage(raw, from)) ?? undefined;
+      const raw = await readSignedSource(client, uid);
+      if (!raw) return undefined;
+      const detached = await verifySignedMessage(raw, from);
+      if (detached) return { signature: detached };
+      const opaque = await verifyOpaqueSignedMessage(raw, from);
+      return opaque ? { signature: opaque.check, content: opaque.content } : undefined;
     } catch {
       return undefined;
+    }
+  }
+
+  // An attachment inside an opaque S/MIME signed message ("0.N", see signedAttachment).
+  private async downloadSignedAttachment(
+    account: MailAccount,
+    mailbox: string,
+    providerMessageId: string,
+    part: string
+  ): Promise<AttachmentDownload | null> {
+    const client = await this.createClient(account);
+    await client.connect();
+    try {
+      await client.mailboxOpen(mailbox, { readOnly: true });
+      const raw = await readSignedSource(client, providerMessageId);
+      const content = raw ? openOpaqueSigned(raw)?.content : null;
+      if (!content) return null;
+      const index = Number(part.slice(2)) - 1;
+      const found = (await simpleParser(content)).attachments?.[index];
+      if (!found) return null;
+      const attachment = signedAttachment(found, index);
+      return {
+        filename: attachment.filename,
+        contentType: attachment.contentType,
+        stream: Readable.from([found.content]),
+        close: async () => undefined
+      };
+    } finally {
+      await client.logout().catch(() => undefined);
     }
   }
 
@@ -935,6 +982,51 @@ export function decodeCalendarText(raw: Buffer, charset?: string): string {
   } catch {
     return raw.toString("utf8");
   }
+}
+
+// Whole source, or undefined when it is missing or too big to read.
+async function readSignedSource(client: ImapFlow, uid: string): Promise<Buffer | undefined> {
+  const download = await client.download(uid, undefined, {
+    uid: true,
+    maxBytes: ImapReceiver.maxSignedSourceBytes
+  });
+  if (!download?.content) return undefined;
+  const raw = await readBodyStream(download.content);
+  return raw.length >= ImapReceiver.maxSignedSourceBytes ? undefined : raw;
+}
+
+// IMAP part numbers never start at 0, so "0.N" names the Nth attachment
+// inside the signed content without clashing with a real part.
+function signedAttachment(
+  attachment: { filename?: string; contentType: string; size: number },
+  index: number
+): IncomingMessageAttachment {
+  const part = `0.${index + 1}`;
+  return {
+    part,
+    filename: attachment.filename || `attachment-${part}`,
+    contentType: attachment.contentType.toLowerCase(),
+    size: attachment.size
+  };
+}
+
+// The signed MIME entity, parsed like a whole message. HTML stays raw here
+// and goes through sanitizeHtml on its way out, like any other body.
+async function parseSignedContent(
+  content: Buffer
+): Promise<Pick<IncomingMessageContent, "text" | "truncated" | "links" | "html" | "attachments">> {
+  const parsed = await simpleParser(content, {
+    keepCidLinks: true,
+    maxHtmlLengthToParse: ImapReceiver.maxBodyBytes
+  });
+  const html = typeof parsed.html === "string" && parsed.html ? parsed.html : undefined;
+  return {
+    text: cleanMessageText(parsed.text ?? ""),
+    truncated: false,
+    links: html ? extractMessageLinks(html) : [],
+    html,
+    attachments: (parsed.attachments ?? []).map(signedAttachment)
+  };
 }
 
 async function readBodyStream(

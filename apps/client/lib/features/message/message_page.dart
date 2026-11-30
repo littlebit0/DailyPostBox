@@ -522,6 +522,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                     switch (item.signatureStatus) {
                       'verified' => Icons.verified,
                       'invalid' || 'mismatch' => Icons.gpp_bad_outlined,
+                      'expired' => Icons.gpp_maybe_outlined,
                       _ => Icons.verified_outlined,
                     },
                     strings.signatureStatus(item.signatureStatus,
@@ -590,7 +591,10 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                   ),
                 if (item.trackerCount > 0)
                   _PrivacyNote(text: strings.trackersBlocked(item.trackerCount)),
-                if (item.html.isNotEmpty)
+                // Nothing readable came back: say why instead of a blank body.
+                if (item.encrypted && item.html.isEmpty && item.body.trim().isEmpty)
+                  Text(strings.encryptedMailBody)
+                else if (item.html.isNotEmpty)
                   HtmlMessageBody(html: item.html, linkLauncher: _launchLink, cautious: item.suspicious)
                 else
                   LinkedMessageBody(

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import * as openpgp from "openpgp";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
-import { splitSignedMessage, verifySignedMessage } from "../src/mail/signatureVerification.js";
+import { splitSignedMessage, verifyOpaqueSignedMessage, verifySignedMessage } from "../src/mail/signatureVerification.js";
 
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/smime/${name}`, import.meta.url));
 const signed = fixture("signed.eml");
@@ -232,4 +232,56 @@ test("S/MIME: a quoted-printable signature part is decoded first", async () => {
     (await verifySignedMessage(Buffer.from(asQp, "latin1"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
     "verified"
   );
+});
+
+const opaque = fixture("opaque-signed.eml");
+const opaqueCa = fixture("opaque-ca.pem").toString();
+
+test("S/MIME opaque: checked by the same rules, and the signed content is returned", async () => {
+  const result = await verifyOpaqueSignedMessage(opaque, "Alice <alice@example.test>", { trustedRoots: [opaqueCa], now });
+  assert.deepEqual(result?.check, { status: "verified", signer: "alice@example.test", keySource: "certificate" });
+  assert.match(result!.content!.toString(), /^Content-Type: multipart\/mixed; boundary="inner"/);
+  assert.equal(
+    (await verifyOpaqueSignedMessage(opaque, "alice@example.test", { trustedRoots: [ca], now }))?.check.status,
+    "untrusted"
+  );
+  assert.deepEqual(
+    (await verifyOpaqueSignedMessage(opaque, "mallory@example.test", { trustedRoots: [opaqueCa], now }))?.check,
+    { status: "mismatch", signer: "alice@example.test" }
+  );
+  // A multipart/signed message is not opaque, and an opaque one is not multipart/signed.
+  assert.equal(await verifyOpaqueSignedMessage(signed, "alice@example.test"), null);
+  assert.equal(await verifySignedMessage(opaque, "alice@example.test"), null);
+});
+
+test("S/MIME opaque: changed content is invalid but still returned to show under the warning", async () => {
+  const text = opaque.toString("latin1");
+  const start = text.search(/\r?\n\r?\n/) + 2;
+  const der = Buffer.from(text.slice(start).replace(/\s+/g, ""), "base64");
+  const original = Buffer.from("불투명 서명");
+  const at = der.indexOf(original);
+  assert.ok(at > 0);
+  Buffer.from("바뀐 서명!!").copy(der, at);
+  const tampered = Buffer.from(text.slice(0, start) + der.toString("base64"), "latin1");
+  const result = await verifyOpaqueSignedMessage(tampered, "alice@example.test", { trustedRoots: [opaqueCa], now });
+  assert.equal(result?.check.status, "invalid");
+  assert.match(result!.content!.toString(), /바뀐 서명/);
+  // Unreadable CMS: invalid and nothing to show.
+  const broken = Buffer.from(text.slice(0, start) + "AAAA", "latin1");
+  assert.deepEqual(await verifyOpaqueSignedMessage(broken, "alice@example.test"), { check: { status: "invalid" }, content: null });
+});
+
+test("S/MIME: an expired certificate of a trusted sender is reported as expired", async () => {
+  // Both fixture certificates end in November 2036; the signing time is 2026.
+  const later = new Date("2037-06-01T00:00:00Z");
+  assert.deepEqual(
+    await verifySignedMessage(signed, "alice@example.test", { trustedRoots: [ca], now: later }),
+    { status: "expired", signer: "alice@example.test" }
+  );
+  assert.equal(
+    (await verifyOpaqueSignedMessage(opaque, "alice@example.test", { trustedRoots: [opaqueCa], now: later }))?.check.status,
+    "expired"
+  );
+  // Expired and not from a trusted root: untrusted, as before.
+  assert.equal((await verifySignedMessage(signed, "alice@example.test", { trustedRoots: [], now: later }))?.status, "untrusted");
 });
