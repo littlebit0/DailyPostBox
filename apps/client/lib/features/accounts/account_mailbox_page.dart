@@ -354,9 +354,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
   void _openMessage(MailSummary message, {bool threaded = false}) {
     final accountId = widget.account.id;
     context.go(
-      threaded && message.threadCount > 1
-          ? '/accounts/$accountId/threads/${Uri.encodeComponent(message.threadId!)}'
-          : '/accounts/$accountId/messages/${Uri.encodeComponent(message.id)}',
+      inboxMessageRoute(accountId, message, threaded: threaded),
       extra: const {'disableTransition': true},
     );
   }
@@ -724,3 +722,11 @@ class _MissingAccount extends ConsumerWidget {
     );
   }
 }
+
+/// Where tapping an inbox row goes. With conversation view on, a single stored
+/// message opens as a conversation too: it adds the user's own replies from
+/// Sent, which the stored count does not include.
+String inboxMessageRoute(String accountId, MailSummary message, {required bool threaded}) =>
+    threaded && message.threadId != null
+        ? '/accounts/$accountId/threads/${Uri.encodeComponent(message.threadId!)}'
+        : '/accounts/$accountId/messages/${Uri.encodeComponent(message.id)}';
