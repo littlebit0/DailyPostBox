@@ -85,6 +85,22 @@ export function applyRules(
   return { message: result, notify, markRead, moveTo };
 }
 
+/**
+ * Whether an alert waiting to go out (grouped or held for quiet hours) may
+ * still go, under the sender decisions in force now: blocked, still screened
+ * and muted newsletter mail stays silent.
+ */
+export function stillAlerts(
+  settings: MailRulesSettings,
+  message: Pick<IncomingMessageSummary, "category" | "screening"> & { from?: string }
+): boolean {
+  const decision = settings.senders[senderAddress(message.from ?? "")];
+  if (decision === "block") return false;
+  const screening = decision ? false : message.screening === true;
+  const category = decision && decision !== "allow" ? decision : message.category;
+  return !screening && !(settings.muteNewsletters && category === "newsletter");
+}
+
 /** What arrival decided for a message a rule moved out of INBOX. */
 export interface MovedState {
   accountId: string;

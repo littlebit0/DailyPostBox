@@ -1180,7 +1180,10 @@ export async function registerRoutes(
         : null;
       return { mark, message: matches(fetched) };
     }));
-    return found.flatMap(({ mark, message }) => {
+    const settings = deps.rules?.get();
+    return found.flatMap(({ mark, message: item }) => {
+      // Blocked senders stay hidden here as in every other list.
+      const message = item && settings ? effectiveMessage(settings, item) : item;
       // Moved or deleted since: nothing left to answer here.
       return message
         ? [{

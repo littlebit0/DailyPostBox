@@ -10,8 +10,11 @@ import {
   MailRulesStore,
   applyRules,
   defaultMailRules,
-  effectiveMessage
+  effectiveMessage,
+  stillAlerts
 } from "../src/mail/MailRules.js";
+import { NotificationCenter, defaultNotificationSettings } from "../src/notifications/NotificationCenter.js";
+import { FollowUpStore } from "../src/workers/FollowUpStore.js";
 import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
 import { MailSyncWorker } from "../src/workers/MailSyncWorker.js";
 import { SnoozeStore } from "../src/workers/SnoozeStore.js";
@@ -466,4 +469,71 @@ test("screened and muted mail skips the notification center but still ends follo
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(centered, ["1"]);
   assert.deepEqual(stored.sort(), ["1", "2", "3"]);
+});
+
+function waitingCenter(rules: MailRulesStore, now: () => Date) {
+  const sent: string[] = [];
+  const push = {
+    notifyNewMessage: async (_t: unknown, item: IncomingMessageSummary) => { sent.push(item.providerMessageId); },
+    notifySummary: async (_t: unknown, summary: { count: number }) => { sent.push(`summary:${summary.count}`); }
+  } as unknown as PushNotifier;
+  const center = new NotificationCenter(push, async () => [], async () => account(), {
+    groupDelayMs: 10,
+    quietCheckMs: 5,
+    now,
+    stillAlerts: (item) => stillAlerts(rules.get(), item)
+  });
+  return { center, sent };
+}
+
+test("a sender blocked while its grouped alert waits stays silent", async () => {
+  const rules = new MailRulesStore(undefined);
+  const { center, sent } = waitingCenter(rules, () => new Date(Date.UTC(2026, 10, 30, 3)));
+  await center.incoming(account(), message("1", "spam@x.example"));
+  await center.incoming(account(), message("2", "friend@x.example"));
+  await rules.decide("spam@x.example", "block");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  center.stop();
+  assert.deepEqual(sent, ["2"]);
+});
+
+test("mail held for quiet hours leaves out senders blocked or muted meanwhile", async () => {
+  const rules = new MailRulesStore(undefined);
+  // 23:30 in Seoul, then 07:05.
+  let now = new Date(Date.UTC(2026, 10, 30, 14, 30));
+  const { center, sent } = waitingCenter(rules, () => now);
+  await center.updateSettings({
+    ...defaultNotificationSettings,
+    quietHours: { start: "23:00", end: "07:00", timeZone: "Asia/Seoul", weekends: false }
+  });
+  await center.incoming(account(), message("1", "spam@x.example"));
+  await center.incoming(account(), message("2", "friend@x.example"));
+  await center.incoming(account(), message("3", "letters@x.example"));
+  await rules.decide("spam@x.example", "block");
+  await rules.decide("letters@x.example", "newsletter");
+  now = new Date(Date.UTC(2026, 10, 30, 22, 5));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  center.stop();
+  assert.deepEqual(sent, ["summary:1"]);
+});
+
+test("reply later hides mail from blocked senders like other lists", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  await accounts.saveIncomingMessage(message("1", "spam@x.example"));
+  await accounts.saveIncomingMessage(message("2", "friend@x.example"));
+  const rules = new MailRulesStore(undefined);
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    followUps: new FollowUpStore(undefined, async () => undefined),
+    rules
+  } as never);
+  for (const id of ["1", "2"]) {
+    assert.equal((await app.inject({ method: "POST", url: `/accounts/a1/messages/${id}/reply-later` })).statusCode, 204);
+  }
+  await rules.decide("spam@x.example", "block");
+  const listed = (await app.inject({ url: "/reply-later" })).json();
+  assert.deepEqual(listed.map((item: { id: string }) => item.id), ["2"]);
 });

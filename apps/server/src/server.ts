@@ -23,7 +23,7 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
-import { MailRulesStore } from "./mail/MailRules.js";
+import { MailRulesStore, stillAlerts } from "./mail/MailRules.js";
 import { applyRoleOverrides, targetMailbox } from "./mail/mailboxes.js";
 import { answeredInInbox, FollowUpStore } from "./workers/FollowUpStore.js";
 import { ScheduledSendStore } from "./mail/ScheduledSendStore.js";
@@ -54,6 +54,11 @@ const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
 const events = new EventStreamNotifier();
 const push = new CompositePushNotifier([createPushNotifier(), createFcmNotifier(), events]);
+const rules = new MailRulesStore(
+  localDataPath ? join(dirname(localDataPath), "mail-rules.json") : undefined
+);
+await rules.load();
+
 const notifications = new NotificationCenter(
   push,
   (userId) => accounts.listPushTargets(userId),
@@ -61,7 +66,9 @@ const notifications = new NotificationCenter(
   {
     filePath: localDataPath
       ? join(dirname(localDataPath), "notification-settings.json")
-      : undefined
+      : undefined,
+    // A sender blocked while its alert waited (grouping, quiet hours) stays silent.
+    stillAlerts: (message) => stillAlerts(rules.get(), message)
   }
 );
 await notifications.load();
@@ -87,11 +94,6 @@ const followUps = new FollowUpStore(
   }
 );
 await followUps.load();
-
-const rules = new MailRulesStore(
-  localDataPath ? join(dirname(localDataPath), "mail-rules.json") : undefined
-);
-await rules.load();
 
 const worker = new MailSyncWorker(accounts, imap, pop3, push, {
   rules,
