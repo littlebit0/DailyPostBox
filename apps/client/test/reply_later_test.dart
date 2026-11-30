@@ -97,6 +97,8 @@ class _Api extends MailApiClient {
       const SendOutcome(status: 'sent');
 }
 
+var detailLoads = 0;
+
 Future<(ProviderContainer, _Api)> _app(WidgetTester tester) async {
   final api = _Api();
   await tester.binding.setSurfaceSize(const Size(1400, 1000));
@@ -109,8 +111,9 @@ Future<(ProviderContainer, _Api)> _app(WidgetTester tester) async {
         providersProvider.overrideWith((ref) async => const []),
         composeAccountsProvider.overrideWith((ref) async => const [_account]),
         accountMessagesProvider.overrideWith((ref, id) async => const []),
-        messageProvider
-            .overrideWith((ref, request) async => const MessageDetail(
+        messageProvider.overrideWith((ref, request) async {
+          detailLoads += 1;
+          return const MessageDetail(
                   id: '9',
                   sender: 'boss@example.com',
                   subject: 'Need an answer',
@@ -118,7 +121,8 @@ Future<(ProviderContainer, _Api)> _app(WidgetTester tester) async {
                   links: [],
                   receivedAtLabel: 'now',
                   seen: true,
-                )),
+                );
+        }),
       ],
       child: const DailyPostBoxApp(),
     ),
@@ -188,6 +192,34 @@ void main() {
     expect(api.followUpDaysSent, [3]);
     expect(find.byType(ComposePage), findsNothing);
     await tester.pump(const Duration(minutes: 1));
+  });
+
+  testWidgets('a sent reply reloads the original so its mark shows cleared',
+      (tester) async {
+    final (container, _) = await _app(tester);
+    final detail = container.listen(
+        messageProvider((messageId: '9', accountId: 'account-1', remoteImages: false)),
+        (_, __) {});
+    await tester.pumpAndSettle();
+    final before = detailLoads;
+    container.read(appRouterProvider).push(
+          '/compose/recover',
+          extra: const ComposeDraft(
+            accountId: 'account-1',
+            to: 'boss@example.com',
+            subject: 'Re: Need an answer',
+            body: 'done',
+            inReplyTo: '<ask@x>',
+          ),
+        );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('보내기'));
+    await tester.pumpAndSettle();
+    // The server reports it sent after the first poll.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(detailLoads, before + 1);
+    detail.close();
   });
 
   testWidgets('a recovered failed send keeps its reminder choice', (tester) async {

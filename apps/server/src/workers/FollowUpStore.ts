@@ -149,7 +149,13 @@ export class FollowUpStore {
       createdAt: new Date(this.clock.now()).toISOString()
     };
     this.followUps.set(followUp.id, followUp);
-    await this.persist();
+    try {
+      await this.persist();
+    } catch (error) {
+      // Not listed as waiting when it was never saved or timed.
+      this.followUps.delete(followUp.id);
+      throw error;
+    }
     this.arm(followUp);
     return followUp;
   }

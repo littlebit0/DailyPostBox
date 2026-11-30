@@ -871,7 +871,8 @@ export async function registerRoutes(
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
         try {
           await deps.followUps?.replied(account.id, draft.inReplyTo);
-          if (followUpDays && result.providerMessageId) {
+          // Deleted while the mail was on its way: its data must not come back.
+          if (followUpDays && result.providerMessageId && await deps.accounts.getAccount(account.id)) {
             await deps.followUps?.addFollowUp({
               accountId: account.id,
               messageId: result.providerMessageId,

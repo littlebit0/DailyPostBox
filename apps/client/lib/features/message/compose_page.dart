@@ -8,6 +8,7 @@ import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
 import '../../widgets/app_shell.dart';
 import 'failed_sends.dart';
+import 'message_page.dart' show messageProvider;
 import 'pending_sends.dart';
 import 'recipient_field.dart';
 import 'reply_draft.dart';
@@ -393,7 +394,11 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     }
 
     // Detached from this page on purpose: the composer closes right after sending.
-    unawaited(_reportFailure(client, receipt, strings, messenger, router, failedSends));
+    unawaited(_reportFailure(client, receipt, strings, messenger, router, failedSends,
+        onSent: inReplyTo == null
+            // A sent reply clears the original's "reply later" mark on the server.
+            ? null
+            : () => container.invalidate(messageProvider)));
 
     // Pushed pages (recovery compose) pop so the composer underneath keeps its input.
     if (!mounted) return;
@@ -418,9 +423,11 @@ Future<void> _reportFailure(
   AppStrings strings,
   ScaffoldMessengerState messenger,
   GoRouter router,
-  FailedSendsNotifier failedSends,
-) async {
+  FailedSendsNotifier failedSends, {
+  void Function()? onSent,
+}) async {
   final outcome = await awaitSendOutcome(client, receipt);
+  if (outcome == null) onSent?.call();
   final draft = outcome?.draft;
   if (outcome == null || draft == null) return;
   final item = FailedSend(id: receipt.id, draft: draft, error: outcome.error ?? '');

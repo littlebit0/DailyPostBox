@@ -216,3 +216,57 @@ test("a failed send keeps its reminder setting for recovery", async () => {
   assert.equal(status.status, "failed");
   assert.equal(status.draft.followUpDays, 3);
 });
+
+test("an account deleted while its mail was being sent gets no follow-up", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount({
+    id: "a1", userId: "demo-user", providerId: "naver", emailAddress: "me@example.com",
+    authMode: "app-password", incomingProtocol: "imap", encryptedSecretRef: "s",
+    createdAt: new Date(), updatedAt: new Date()
+  } as MailAccount);
+  const followUps = new FollowUpStore(undefined, async () => undefined);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const sender = {
+    send: async (_account: MailAccount, draft: OutgoingMessageDraft) => {
+      await gate;
+      return { providerMessageId: "<sent@x>", accepted: draft.to, rejected: [] };
+    }
+  };
+  const server = Fastify();
+  await registerRoutes(server, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    followUps,
+    sender,
+    sendQueue: new SendQueue(sender as never)
+  } as never);
+  const sent = await server.inject({
+    method: "POST",
+    url: "/mail/send",
+    payload: { accountId: "a1", to: ["boss@example.com"], subject: "Plan", followUpDays: 3, delaySeconds: 0 }
+  });
+  assert.equal(sent.statusCode, 202);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await accounts.deleteAccount("a1");
+  await followUps.removeAccount("a1");
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.deepEqual(followUps.listFollowUps(new Set(["a1"])), []);
+  followUps.stop();
+});
+
+test("a follow-up whose save failed is not left waiting without a timer", async () => {
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "follow-"));
+  // A file where the data folder should be: every write fails.
+  await writeFile(join(dir, "data"), "x");
+  const store = new FollowUpStore(join(dir, "data", "follow-ups.json"), async () => undefined);
+  await assert.rejects(store.addFollowUp({
+    accountId: "a1", messageId: "<sent@x>", subject: "Plan", to: [], dueAt: new Date(Date.now() + day).toISOString()
+  }));
+  assert.deepEqual(store.listFollowUps(new Set(["a1"])), []);
+  store.stop();
+});
