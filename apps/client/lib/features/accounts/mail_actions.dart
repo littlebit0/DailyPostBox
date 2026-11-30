@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
+import '../message/message_page.dart' show messageProvider;
 import '../message/snooze_options.dart';
 import 'account_providers.dart';
 
@@ -84,12 +85,15 @@ const undoWindow = Duration(seconds: 5);
 /// Runs [action] on a message with a few seconds of "undo". Moves wait for
 /// the undo window before reaching the server, so undo needs no server
 /// round trip; read/snooze apply at once and undo reverses them.
+/// [onChanged] runs after each server change (and its undo), e.g. to re-run
+/// a search whose results the account list refresh does not reach.
 Future<void> performMailAction(
   BuildContext context,
   WidgetRef ref, {
   required String accountId,
   required MailSummary message,
   required MailAction action,
+  VoidCallback? onChanged,
 }) async {
   if (action == MailAction.none) return;
   final strings = ref.read(appStringsProvider);
@@ -109,8 +113,39 @@ Future<void> performMailAction(
     ));
   }
 
-  Future<void> refresh() async =>
-      container.invalidate(accountMessagesProvider(accountId));
+  Future<void> refresh() async {
+    container.invalidate(accountMessagesProvider(accountId));
+    // The detail cache outlives the list; drop it so a reopened message
+    // shows the new state (as the message page does after its own change).
+    for (final remoteImages in [false, true]) {
+      container.invalidate(messageProvider((
+        messageId: message.id,
+        accountId: accountId,
+        remoteImages: remoteImages,
+        mailbox: null,
+      )));
+    }
+    onChanged?.call();
+  }
+
+  // Undo reaches the server too; a failure says so and offers another try.
+  VoidCallback undoing(Future<void> Function() revert) {
+    late final VoidCallback run;
+    run = () async {
+      try {
+        await revert();
+      } catch (_) {
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(SnackBar(
+          content: Text(strings.undoFailed),
+          duration: undoWindow,
+          action: SnackBarAction(label: strings.tryAgain, onPressed: run),
+        ));
+      }
+      await refresh();
+    };
+    return run;
+  }
 
   switch (action) {
     case MailAction.toggleRead:
@@ -120,13 +155,8 @@ Future<void> performMailAction(
             accountId: accountId, messageId: message.id, seen: seen);
         await refresh();
         report(seen ? strings.markedRead : strings.markedUnread,
-            undo: () async {
-          await client
-              .setMessageFlags(
-                  accountId: accountId, messageId: message.id, seen: !seen)
-              .catchError((Object _) {});
-          await refresh();
-        });
+            undo: undoing(() => client.setMessageFlags(
+                accountId: accountId, messageId: message.id, seen: !seen)));
       } catch (_) {
         report(strings.flagUpdateFailed);
       }
@@ -138,12 +168,9 @@ Future<void> performMailAction(
           wakeAt: snoozeTomorrowMorning(DateTime.now()),
         );
         await refresh();
-        report(strings.snoozedUntilTomorrow, undo: () async {
-          await client
-              .unsnoozeMessage(accountId: accountId, messageId: message.id)
-              .catchError((Object _) {});
-          await refresh();
-        });
+        report(strings.snoozedUntilTomorrow,
+            undo: undoing(() => client.unsnoozeMessage(
+                accountId: accountId, messageId: message.id)));
       } catch (_) {
         report(strings.snoozeFailed);
       }
@@ -193,8 +220,13 @@ Future<void> performMailAction(
           action: action == MailAction.move ? 'move' : action.name,
           destination: destination,
         );
-        // Stays hidden: the reloaded list no longer has it.
         await refresh();
+        // Unhide once the reloaded list no longer has it, so a later mail
+        // reusing the UID (after a UIDVALIDITY reset) is not hidden.
+        final reloaded = await container
+            .read(accountMessagesProvider(accountId).future)
+            .catchError((Object _) => const <MailSummary>[]);
+        if (!reloaded.any((item) => item.id == message.id)) pending.show(key);
       } catch (_) {
         pending.show(key);
         messenger.showSnackBar(SnackBar(content: Text(strings.moveFailed)));

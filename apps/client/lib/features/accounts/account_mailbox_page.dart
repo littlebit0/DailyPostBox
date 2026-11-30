@@ -167,8 +167,17 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
       accountId: widget.account.id,
       message: message,
       action: action,
+      onChanged: _searchChanged(widget.account.id),
     ));
   }
+
+  // Search results are a separate request; re-run it after a change so the
+  // rows match the server (same account only: UIDs differ across accounts).
+  VoidCallback _searchChanged(String accountId) => () {
+        if (mounted && widget.account.id == accountId && _search != null) {
+          _runSearch(_searchController.text);
+        }
+      };
 
   // Reply, reply all and forward need the full message (body, recipients).
   Future<void> _replyToSelected(_ReplyKind kind) async {
@@ -176,15 +185,18 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     if (message == null) return;
     final strings = ref.read(appStringsProvider);
     final router = GoRouter.of(context);
+    final accountId = widget.account.id;
+    // The mailbox may switch accounts while the detail loads.
     try {
       final detail = await ref.read(messageProvider((
         messageId: message.id,
-        accountId: widget.account.id,
+        accountId: accountId,
         remoteImages: false,
         mailbox: null,
       )).future);
+      if (!mounted || widget.account.id != accountId) return;
       router.go(
-        '/accounts/${widget.account.id}/compose',
+        '/accounts/$accountId/compose',
         extra: switch (kind) {
           _ReplyKind.forward => ReplyDraft.forward(detail, strings),
           _ReplyKind.replyAll => ReplyDraft.from(detail, strings, all: true),
@@ -192,7 +204,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
         },
       );
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || widget.account.id != accountId) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(strings.messageLoadFailedTitle)),
       );
@@ -538,6 +550,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
           accountId: widget.account.id,
           message: message,
           action: side == DismissDirection.startToEnd ? swipe.start : swipe.end,
+          onChanged: _searchChanged(widget.account.id),
         ));
         return false;
       },

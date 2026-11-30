@@ -108,6 +108,8 @@ class AppStrings {
   String get markRead => _ko ? '읽음으로 표시' : 'Mark as read';
   String get addStar => _ko ? '별표 표시' : 'Add star';
   String get removeStar => _ko ? '별표 해제' : 'Remove star';
+  String get undoFailed =>
+      _ko ? '실행 취소하지 못했습니다' : 'Could not undo';
   String get flagUpdateFailed => _ko
       ? '메일 상태를 서버에 반영하지 못했습니다.'
       : 'Could not update the message on the server.';

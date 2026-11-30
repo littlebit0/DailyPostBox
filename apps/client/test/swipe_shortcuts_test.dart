@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,6 +26,30 @@ const _account = MailAccountSummary(
   lastSyncedAtLabel: 'now',
 );
 
+const _otherAccount = MailAccountSummary(
+  id: 'account-2',
+  providerId: 'naver',
+  emailAddress: 'other@example.com',
+  incomingProtocol: 'imap',
+  authMode: 'app-password',
+  syncStatus: 'idle',
+  syncError: null,
+  initialSync: InitialSyncOption.recommended,
+  lastSyncedAtLabel: 'now',
+);
+
+const _detail = MessageDetail(
+  id: '9',
+  sender: 'boss@example.com',
+  subject: 'Plan',
+  body: 'hi',
+  links: [],
+  receivedAtLabel: 'now',
+  seen: true,
+  accountId: 'account-1',
+  replyTo: ['boss@example.com'],
+);
+
 const _mail = MailSummary(
   id: '9',
   sender: 'boss@example.com',
@@ -38,6 +64,26 @@ class _Api extends MailApiClient {
 
   final moves = <String>[];
   final flags = <bool?>[];
+  var searches = 0;
+  // Fails the next undo (seen: false) once.
+  var failUndo = false;
+
+  @override
+  Future<List<MailSummary>> searchAccountMessages(
+      String accountId, String query) async {
+    searches++;
+    final seen = flags.lastOrNull ?? false;
+    return [
+      MailSummary(
+        id: '9',
+        sender: 'boss@example.com',
+        subject: 'Plan',
+        snippet: '',
+        receivedAtLabel: 'now',
+        unread: !seen,
+      ),
+    ];
+  }
 
   @override
   Future<String?> moveMessage({
@@ -59,6 +105,10 @@ class _Api extends MailApiClient {
     bool? flagged,
     String? mailbox,
   }) async {
+    if (failUndo && seen == false) {
+      failUndo = false;
+      throw Exception('offline');
+    }
     flags.add(seen);
   }
 
@@ -68,7 +118,9 @@ class _Api extends MailApiClient {
 }
 
 Future<(ProviderContainer, _Api)> _app(WidgetTester tester,
-    {SwipeActions swipe = defaultSwipeActions}) async {
+    {SwipeActions swipe = defaultSwipeActions,
+    Future<MessageDetail> Function()? detail,
+    void Function()? onDetail}) async {
   final api = _Api();
   await tester.binding.setSurfaceSize(const Size(1400, 1000));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -76,23 +128,18 @@ Future<(ProviderContainer, _Api)> _app(WidgetTester tester,
     ProviderScope(
       overrides: [
         mailApiClientProvider.overrideWithValue(api),
-        accountsProvider.overrideWith((ref) async => const [_account]),
+        accountsProvider
+            .overrideWith((ref) async => const [_account, _otherAccount]),
         providersProvider.overrideWith((ref) async => const []),
-        accountMessagesProvider.overrideWith((ref, id) async => const [_mail]),
+        // The server drops a moved mail from the list.
+        accountMessagesProvider.overrideWith((ref, id) async =>
+            id == _account.id && api.moves.isEmpty ? const [_mail] : const []),
         composeAccountsProvider.overrideWith((ref) async => const [_account]),
         initialSwipeActionsProvider.overrideWithValue(swipe),
-        messageProvider
-            .overrideWith((ref, request) async => const MessageDetail(
-                  id: '9',
-                  sender: 'boss@example.com',
-                  subject: 'Plan',
-                  body: 'hi',
-                  links: [],
-                  receivedAtLabel: 'now',
-                  seen: true,
-                  accountId: 'account-1',
-                  replyTo: ['boss@example.com'],
-                )),
+        messageProvider.overrideWith((ref, request) {
+          onDetail?.call();
+          return detail?.call() ?? Future.value(_detail);
+        }),
       ],
       child: const DailyPostBoxApp(),
     ),
@@ -154,6 +201,90 @@ void main() {
     expect(find.byType(ComposePage), findsOneWidget);
     expect(find.widgetWithText(TextField, 'Re: Plan'), findsOneWidget);
     expect(api.moves, isEmpty);
+  });
+
+  testWidgets('a read swipe drops the cached detail, so it reloads',
+      (tester) async {
+    var loads = 0;
+    final (container, _) = await _app(tester,
+        swipe: (start: MailAction.toggleRead, end: MailAction.none),
+        onDetail: () => loads++);
+    const request = (
+      messageId: '9',
+      accountId: 'account-1',
+      remoteImages: false,
+      mailbox: null,
+    );
+    container.listen(messageProvider(request), (_, __) {});
+    await tester.pumpAndSettle();
+    expect(loads, 1);
+    await tester.drag(find.text('Plan'), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(loads, 2);
+    await tester.pump(const Duration(seconds: 6));
+  });
+
+  testWidgets('a read swipe in search results re-runs the search',
+      (tester) async {
+    final (_, api) = await _app(tester,
+        swipe: (start: MailAction.toggleRead, end: MailAction.none));
+    await tester.enterText(find.byType(TextField), 'boss');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(api.searches, 1);
+    await tester.drag(find.text('Plan'), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(api.searches, 2);
+    // The refreshed row is read now, so the next swipe marks it unread.
+    await tester.drag(find.text('Plan'), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(api.flags, [true, false]);
+    await tester.pump(const Duration(seconds: 6));
+  });
+
+  testWidgets('a failed undo says so and can be tried again', (tester) async {
+    final (_, api) = await _app(tester,
+        swipe: (start: MailAction.toggleRead, end: MailAction.none));
+    api.failUndo = true;
+    await tester.drag(find.text('Plan'), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('실행 취소'));
+    await tester.pumpAndSettle();
+    expect(find.text('실행 취소하지 못했습니다'), findsOneWidget);
+    await tester.tap(find.text('다시 시도'));
+    await tester.pumpAndSettle();
+    expect(api.flags, [true, false]);
+    await tester.pump(const Duration(seconds: 6));
+  });
+
+  testWidgets('a finished move stops hiding the message key', (tester) async {
+    final (container, api) = await _app(tester);
+    await tester.drag(find.text('Plan'), const Offset(600, 0));
+    await tester.pumpAndSettle();
+    expect(container.read(pendingMovesProvider), isNotEmpty);
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(api.moves, ['archive']);
+    expect(find.text('Plan'), findsNothing);
+    expect(container.read(pendingMovesProvider), isEmpty);
+  });
+
+  testWidgets('a reply waits for the detail but not across an account switch',
+      (tester) async {
+    final loading = Completer<MessageDetail>();
+    final (container, _) = await _app(tester, detail: () => loading.future);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+    await tester.pump();
+    final router = container.read(appRouterProvider);
+    router.go('/accounts/account-2/mail');
+    await tester.pumpAndSettle();
+    loading.complete(_detail);
+    await tester.pumpAndSettle();
+    expect(find.byType(ComposePage), findsNothing);
+    expect(router.routeInformationProvider.value.uri.path,
+        '/accounts/account-2/mail');
   });
 
   test('swipe choices are saved', () async {
