@@ -40,9 +40,13 @@ class _SendApi extends MailApiClient {
     required String body,
     int delaySeconds = 5,
     List<String> cc = const [],
+    List<String> bcc = const [],
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
+    int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) async =>
       const SendReceipt('id', Duration(seconds: 5));
 
@@ -367,9 +371,13 @@ class _UndoApi extends _SendApi {
     required String body,
     int delaySeconds = 5,
     List<String> cc = const [],
+    List<String> bcc = const [],
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
+    int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) async =>
       SendReceipt('s${++sent}', const Duration(seconds: 30));
 

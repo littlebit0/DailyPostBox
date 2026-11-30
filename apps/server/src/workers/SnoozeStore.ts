@@ -95,6 +95,10 @@ export class SnoozeStore {
     await this.persist();
   }
 
+  countAccount(accountId: string): number {
+    return [...this.entries.values()].filter((entry) => entry.accountId === accountId).length;
+  }
+
   /** True while the message is snoozed and not yet due. */
   isHidden(accountId: string, messageKey: string): boolean {
     const entry = this.entries.get(keyOf(accountId, messageKey));

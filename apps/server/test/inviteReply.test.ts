@@ -103,6 +103,7 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     messageId: "<inv@example.test>"
   } as IncomingMessageSummary;
   const sent: OutgoingMessageDraft[] = [];
+  const folderLookups: Array<[string, string | undefined]> = [];
   const app = Fastify();
   await registerRoutes(app, {
     accounts: {
@@ -118,8 +119,10 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     } as never,
     validateAccount: async () => undefined,
     fetchMessageContent: async () => ({ inviteSource: request }) as never,
-    fetchMessageSummary: async (_account: MailAccount, id: string) =>
-      id === "8" ? { ...message, providerMessageId: "8" } : null,
+    fetchMessageSummary: async (_account: MailAccount, id: string, mailbox?: string) => {
+      folderLookups.push([id, mailbox]);
+      return id === "8" || mailbox === "Archive" ? { ...message, providerMessageId: id, mailbox: mailbox ?? "INBOX" } : null;
+    },
     startAccountSync: async () => undefined,
     resumeAccountSync: async () => undefined,
     stopAccountSync: async () => undefined
@@ -156,6 +159,14 @@ test("invite-reply mails the organizer; invite.ics serves PUBLISH locally only",
     payload: { response: "accepted" }
   });
   assert.equal(missing.statusCode, 404);
+  // UID 7 in another folder is another mail than INBOX 7: read from that folder.
+  const archived = await app.inject({
+    method: "POST",
+    url: "/accounts/a1/messages/7/invite-reply?mailbox=Archive",
+    payload: { response: "tentative" }
+  });
+  assert.equal(archived.statusCode, 200);
+  assert.deepEqual(folderLookups.at(-1), ["7", "Archive"]);
 
   const ics = await app.inject({ method: "GET", url: "/accounts/a1/messages/7/invite.ics" });
   assert.equal(ics.statusCode, 200);

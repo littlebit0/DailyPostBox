@@ -82,8 +82,17 @@ export function mailOptions(
     ...(draft.calendarReply
       ? { icalEvent: { method: "REPLY", content: draft.calendarReply } }
       : {}),
-    ...(draft.forwardedAttachments?.length
-      ? { attachments: draft.forwardedAttachments }
+    ...(draft.forwardedAttachments?.length || draft.attachments?.length
+      ? {
+          attachments: [
+            ...(draft.forwardedAttachments ?? []),
+            ...(draft.attachments ?? []).flatMap((item) =>
+              item.content
+                ? [{ filename: item.filename, contentType: item.contentType, content: item.content }]
+                : []
+            )
+          ]
+        }
       : {})
   };
 }

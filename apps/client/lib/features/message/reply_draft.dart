@@ -73,6 +73,7 @@ class ReplyDraft {
         messageId: message.id,
         attachments: message.attachments,
         includeOriginal: includeOriginal,
+        mailbox: isOtherMailbox(message.mailbox) ? message.mailbox : null,
       ),
     );
   }

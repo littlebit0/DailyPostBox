@@ -17,6 +17,8 @@ class _Api extends MailApiClient {
     required String messageId,
     bool? seen,
     bool? flagged,
+    String? mailbox,
+    String? uidValidity,
   }) async {}
 
   @override
@@ -24,6 +26,7 @@ class _Api extends MailApiClient {
     required String accountId,
     required String messageId,
     required String response,
+    String? mailbox,
   }) async =>
       replies.add('$accountId/$messageId/$response');
 
@@ -31,6 +34,7 @@ class _Api extends MailApiClient {
   Future<String> fetchInviteCalendar({
     required String accountId,
     required String messageId,
+    String? mailbox,
   }) async =>
       'BEGIN:VCALENDAR\r\nMETHOD:PUBLISH\r\n';
 }

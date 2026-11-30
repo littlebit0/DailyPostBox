@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +11,9 @@ import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
 import '../../widgets/app_shell.dart';
 import 'account_providers.dart';
+import 'mail_actions.dart';
+import '../message/message_page.dart' show messageProvider;
+import '../message/reply_draft.dart';
 import 'accounts_page.dart' show reconnectAccount;
 
 class AccountMailboxPage extends ConsumerWidget {
@@ -75,6 +79,20 @@ class _ShowHelpIntent extends Intent {
   const _ShowHelpIntent();
 }
 
+class _ActIntent extends Intent {
+  const _ActIntent(this.action);
+
+  final MailAction action;
+}
+
+enum _ReplyKind { reply, replyAll, forward }
+
+class _ReplyIntent extends Intent {
+  const _ReplyIntent(this.kind);
+
+  final _ReplyKind kind;
+}
+
 /// Single-key shortcuts must not fire while the user types in a text field.
 bool _typingInTextField() =>
     FocusManager.instance.primaryFocus?.context
@@ -131,11 +149,83 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     next: () => _moveSelection(1),
     previous: () => _moveSelection(-1),
     showHelp: _showHelp,
+    archive: () => _actOnSelected(MailAction.archive),
+    trash: () => _actOnSelected(MailAction.trash),
+    reply: () => _replyToSelected(_ReplyKind.reply),
+    replyAll: () => _replyToSelected(_ReplyKind.replyAll),
+    forward: () => _replyToSelected(_ReplyKind.forward),
   );
+
+  MailSummary? get _selected =>
+      _shownItems.where((item) => item.id == _selectedId).firstOrNull;
+
+  void _actOnSelected(MailAction action) {
+    final message = _selected;
+    if (message == null || !_supports(action)) return;
+    unawaited(performMailAction(
+      context,
+      ref,
+      accountId: widget.account.id,
+      message: message,
+      action: action,
+      onChanged: _searchChanged(widget.account.id),
+    ));
+  }
+
+  // Search results are a separate request; re-run it after a change so the
+  // rows match the server (same account only: UIDs differ across accounts).
+  VoidCallback _searchChanged(String accountId) => () {
+        if (mounted && widget.account.id == accountId && _search != null) {
+          _runSearch(_searchController.text);
+        }
+      };
+
+  // Reply, reply all and forward need the full message (body, recipients).
+  Future<void> _replyToSelected(_ReplyKind kind) async {
+    final message = _selected;
+    if (message == null) return;
+    final strings = ref.read(appStringsProvider);
+    final router = GoRouter.of(context);
+    final accountId = widget.account.id;
+    // The mailbox may switch accounts while the detail loads.
+    try {
+      final detail = await ref.read(messageProvider((
+        messageId: message.id,
+        accountId: accountId,
+        remoteImages: false,
+        mailbox: null,
+      )).future);
+      if (!mounted || widget.account.id != accountId) return;
+      router.go(
+        '/accounts/$accountId/compose',
+        extra: switch (kind) {
+          _ReplyKind.forward => ReplyDraft.forward(detail, strings),
+          _ReplyKind.replyAll => ReplyDraft.from(detail, strings, all: true),
+          _ReplyKind.reply => ReplyDraft.from(detail, strings, all: false),
+        },
+      );
+    } catch (_) {
+      if (!mounted || widget.account.id != accountId) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.messageLoadFailedTitle)),
+      );
+    }
+  }
+
+  // Recent searches show while the empty search field has focus.
+  void _onSearchFieldChanged() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
     super.initState();
+    _searchFocus.addListener(_onSearchFieldChanged);
+    _searchController.addListener(_onSearchFieldChanged);
+    // After the first frame: ref cannot read providers during initState here.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _retryFailedFolders();
+    });
     _configureRefreshTimer();
     // The menu bar sits above this widget; update it after the frame so an
     // ancestor is never marked dirty during build or tree finalization.
@@ -176,13 +266,96 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
 
   void _runSearch(String value) {
     final query = value.trim();
+    if (query.isNotEmpty) ref.read(recentSearchesProvider.notifier).add(query);
     setState(() {
+      // FutureBuilder subscribes on the next build; a fast failure (e.g. a
+      // rejected query) must not surface as an unhandled error before that.
       _search = query.isEmpty
           ? null
-          : ref
+          : (ref
               .read(mailApiClientProvider)
-              .searchAccountMessages(widget.account.id, query);
+              .searchAccountMessages(widget.account.id, query)
+            ..ignore());
     });
+  }
+
+  void _showSearchHelp() {
+    final strings = ref.read(appStringsProvider);
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(strings.searchOperatorsTitle),
+        content: SingleChildScrollView(
+          child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (operator, label) in strings.searchOperators)
+              ListTile(
+                dense: true,
+                title: Text(
+                  operator,
+                  style: const TextStyle(fontFamily: 'monospace'),
+                ),
+                subtitle: Text(label),
+              ),
+          ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: Text(strings.close),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _searchError(Object? error, AppStrings strings) {
+    if (error is DioException && error.response?.statusCode == 400) {
+      final data = error.response?.data;
+      return data is Map && data['code'] == 'bad_charset'
+          ? strings.searchBadCharset
+          : strings.searchInvalidQuery;
+    }
+    return strings.searchFailedTitle;
+  }
+
+  Widget _recentSearchChips(AppStrings strings) {
+    final recent = ref.watch(recentSearchesProvider);
+    if (recent.isEmpty ||
+        !_searchFocus.hasFocus ||
+        _searchController.text.isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+    // Inside the field's tap region, so tapping a chip does not unfocus the
+    // field (and hide the chips) before the tap lands.
+    return TextFieldTapRegion(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+        child: Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(strings.recentSearches),
+            for (final query in recent)
+              ActionChip(
+                label: Text(query),
+                onPressed: () {
+                  _searchController.text = query;
+                  _runSearch(query);
+                },
+              ),
+            TextButton(
+              onPressed: () =>
+                  ref.read(recentSearchesProvider.notifier).clear(),
+              child: Text(strings.clearRecentSearches),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _clearSearch() {
@@ -206,6 +379,21 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
       _refreshTimer = null;
       unawaited(_refresh());
     });
+  }
+
+  // A failed folder list (e.g. a brief IMAP outage) is retried when the user
+  // refreshes or comes back to the mailbox, never by the background poll.
+  // exists(): never starts a folder fetch that nothing has asked for.
+  void _retryFailedFolders() {
+    final folders = mailboxesProvider(widget.account.id);
+    if (ref.exists(folders) && ref.read(folders).hasError) {
+      ref.invalidate(folders);
+    }
+  }
+
+  Future<void> _manualRefresh() {
+    _retryFailedFolders();
+    return _refresh();
   }
 
   // Polls only after both requests finish, so a slow response is never
@@ -244,9 +432,8 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
   void _openMessage(MailSummary message, {bool threaded = false}) {
     final accountId = widget.account.id;
     context.go(
-      threaded && message.threadCount > 1
-          ? '/accounts/$accountId/threads/${Uri.encodeComponent(message.threadId!)}'
-          : '/accounts/$accountId/messages/${Uri.encodeComponent(message.id)}',
+      inboxMessageRoute(accountId, message,
+          threaded: threaded, screening: _category == 'screening'),
       extra: const {'disableTransition': true},
     );
   }
@@ -267,6 +454,11 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
       ('Enter', strings.shortcutOpenMessage),
       ('/', strings.shortcutFocusSearch),
       ('c', strings.compose),
+      ('r', strings.shortcutReply),
+      ('a', strings.shortcutReplyAll),
+      ('f', strings.shortcutForward),
+      ('e', strings.shortcutArchive),
+      ('#', strings.shortcutTrash),
       ('?', strings.shortcutHelp),
     ];
     showDialog<void>(
@@ -306,6 +498,11 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
         CharacterActivator('/'): _FocusSearchIntent(),
         CharacterActivator('c'): _ComposeIntent(),
         CharacterActivator('?'): _ShowHelpIntent(),
+        CharacterActivator('e'): _ActIntent(MailAction.archive),
+        CharacterActivator('#'): _ActIntent(MailAction.trash),
+        CharacterActivator('r'): _ReplyIntent(_ReplyKind.reply),
+        CharacterActivator('a'): _ReplyIntent(_ReplyKind.replyAll),
+        CharacterActivator('f'): _ReplyIntent(_ReplyKind.forward),
       },
       child: Actions(
         actions: {
@@ -325,14 +522,27 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
           _ShowHelpIntent: _GuardedCallbackAction<_ShowHelpIntent>(
             onInvoke: (_) => _showHelp(),
           ),
+          _ActIntent: _GuardedCallbackAction<_ActIntent>(
+            onInvoke: (intent) => _actOnSelected(intent.action),
+          ),
+          _ReplyIntent: _GuardedCallbackAction<_ReplyIntent>(
+            onInvoke: (intent) => _replyToSelected(intent.kind),
+          ),
         },
         child: Focus(focusNode: _mailboxFocus, autofocus: true, child: child),
       ),
     );
   }
 
-  Widget _messageList(List<MailSummary> items, {bool threaded = false}) {
+  Widget _messageList(List<MailSummary> all, {bool threaded = false}) {
     final strings = ref.read(appStringsProvider);
+    // Moved rows vanish at once; the move itself waits for the undo window.
+    final hidden = ref.watch(pendingMovesProvider);
+    final items = [
+      for (final item in all)
+        if (!hidden.contains(pendingKey(widget.account.id, item.id))) item,
+    ];
+    final swipe = ref.watch(swipeActionsProvider);
     _shownItems = items;
     _shownThreaded = threaded;
     return ListView.separated(
@@ -357,7 +567,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               thread,
           onTap: open,
           excludeSemantics: true,
-          child: ListTile(
+          child: _swipeable(message, swipe, threaded, ListTile(
             key: _rowKeys.putIfAbsent(message.id, GlobalKey.new),
             selected: message.id == _selectedId,
             minLeadingWidth: 28,
@@ -392,9 +602,58 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               ],
             ),
             onTap: open,
-          ),
+          )),
         );
       },
+    );
+  }
+
+  // POP3 has no folders on the server: moves would fail (501) after the undo
+  // window, so they are left out; read and snooze still work.
+  bool _supports(MailAction action) =>
+      widget.account.incomingProtocol == 'imap' || !isMoveAction(action);
+
+  // A swipe acts on one message; a thread row stays put (its messages differ).
+  Widget _swipeable(MailSummary message, SwipeActions saved, bool threaded, Widget row) {
+    if (threaded && message.threadCount > 1) return row;
+    final swipe = (
+      start: _supports(saved.start) ? saved.start : MailAction.none,
+      end: _supports(saved.end) ? saved.end : MailAction.none,
+    );
+    final strings = ref.read(appStringsProvider);
+    Widget background(MailAction action, Alignment alignment) => Container(
+          color: action == MailAction.trash
+              ? Theme.of(context).colorScheme.errorContainer
+              : Theme.of(context).colorScheme.secondaryContainer,
+          alignment: alignment,
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Text(strings.mailActionLabel(action.name)),
+        );
+    final direction = switch ((swipe.start != MailAction.none, swipe.end != MailAction.none)) {
+      (true, true) => DismissDirection.horizontal,
+      (true, false) => DismissDirection.startToEnd,
+      (false, true) => DismissDirection.endToStart,
+      _ => DismissDirection.none,
+    };
+    return Dismissible(
+      key: ValueKey('swipe-${message.id}'),
+      direction: direction,
+      background: background(swipe.start, Alignment.centerLeft),
+      secondaryBackground: background(swipe.end, Alignment.centerRight),
+      // The list itself drops moved rows (pending moves), so the row is
+      // never dismissed by the widget.
+      confirmDismiss: (side) async {
+        unawaited(performMailAction(
+          context,
+          ref,
+          accountId: widget.account.id,
+          message: message,
+          action: side == DismissDirection.startToEnd ? swipe.start : swipe.end,
+          onChanged: _searchChanged(widget.account.id),
+        ));
+        return false;
+      },
+      child: row,
     );
   }
 
@@ -406,6 +665,10 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
     final strings = ref.watch(appStringsProvider);
     // _messageList refills this when rows are shown.
     _shownItems = const [];
+    final hasScreening =
+        (messages.valueOrNull ?? const <MailSummary>[]).any((m) => m.screening);
+    // The screening tab is gone once its last mail is decided: show all again.
+    if (!hasScreening && _category == 'screening') _category = null;
 
     return _withShortcuts(
       Column(
@@ -431,7 +694,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               ),
             IconButton(
               tooltip: strings.refresh,
-              onPressed: _refresh,
+              onPressed: _manualRefresh,
               icon: const Icon(Icons.refresh),
             ),
           ],
@@ -470,7 +733,11 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               prefixIcon: const Icon(Icons.search),
               hintText: strings.searchHint,
               suffixIcon: _search == null
-                  ? null
+                  ? IconButton(
+                      tooltip: strings.searchOperatorsTitle,
+                      onPressed: _showSearchHelp,
+                      icon: const Icon(Icons.help_outline),
+                    )
                   : IconButton(
                       tooltip: strings.clearSearch,
                       onPressed: _clearSearch,
@@ -479,6 +746,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
             ),
           ),
         ),
+        _recentSearchChips(strings),
         Wrap(
           spacing: 8,
           children: [
@@ -487,6 +755,7 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
               ('person', strings.categoryPerson),
               ('notification', strings.categoryNotification),
               ('newsletter', strings.categoryNewsletter),
+              if (hasScreening) ('screening', strings.categoryScreening),
             ])
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
@@ -509,7 +778,15 @@ class _MailboxContentState extends ConsumerState<_MailboxContent> {
                       return const Center(child: CircularProgressIndicator());
                     }
                     if (snapshot.hasError) {
-                      return Center(child: Text(strings.searchFailedTitle));
+                      return Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            _searchError(snapshot.error, strings),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      );
                     }
                     final results = filterByCategory(snapshot.data!, _category);
                     if (results.isEmpty) {
@@ -601,3 +878,12 @@ class _MissingAccount extends ConsumerWidget {
     );
   }
 }
+
+/// Where tapping an inbox row goes. With conversation view on, a single stored
+/// message opens as a conversation too: it adds the user's own replies from
+/// Sent, which the stored count does not include.
+String inboxMessageRoute(String accountId, MailSummary message,
+        {required bool threaded, bool screening = false}) =>
+    threaded && message.threadId != null
+        ? MailApiClient.threadPath(accountId, message.threadId!, screening: screening)
+        : '/accounts/$accountId/messages/${Uri.encodeComponent(message.id)}';

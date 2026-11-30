@@ -3,6 +3,7 @@ import test from "node:test";
 import Fastify from "fastify";
 import type { MailAccount } from "../src/domain/types.js";
 import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
+import { registerRoutes } from "../src/api/routes.js";
 
 process.env.GOOGLE_OAUTH_CLIENT_ID = "test-client";
 const { registerRoutes } = await import("../src/api/routes.js");
@@ -59,4 +60,27 @@ test("rejects unknown accounts", async () => {
     payload: { signature: "x" }
   });
   assert.equal(response.statusCode, 404);
+});
+
+test("signature use for new mail and replies is saved and kept when omitted", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount({
+    id: "a1", userId: "demo-user", providerId: "naver", emailAddress: "me@example.com",
+    authMode: "app-password", incomingProtocol: "imap", encryptedSecretRef: "s",
+    createdAt: new Date(), updatedAt: new Date()
+  } as never);
+  const app = Fastify();
+  await registerRoutes(app, { accounts } as never);
+  const first = await app.inject({
+    method: "PUT",
+    url: "/accounts/a1/signature",
+    payload: { signature: "Kim", useForReplies: false }
+  });
+  assert.deepEqual(first.json().signatureUse, { newMail: true, replies: false });
+  const second = await app.inject({
+    method: "PUT",
+    url: "/accounts/a1/signature",
+    payload: { signature: "Kim Hwi" }
+  });
+  assert.deepEqual(second.json().signatureUse, { newMail: true, replies: false });
 });

@@ -21,8 +21,11 @@ export function parseListUnsubscribe(
   }
   if (!result.url && !result.mailto) return undefined;
 
+  // RFC 8058 one-click needs HTTPS; plain http stays a browser link.
   result.oneClick = Boolean(
-    result.url && /List-Unsubscribe=One-Click/i.test(listUnsubscribePost ?? "")
+    result.url &&
+      /^https:\/\//i.test(result.url) &&
+      /List-Unsubscribe=One-Click/i.test(listUnsubscribePost ?? "")
   );
   return result;
 }

@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../services/mail_api_client.dart' show MailboxSummary;
+
 enum AppLanguage {
   korean(Locale('ko'), '한국어'),
   english(Locale('en'), 'English');
@@ -106,6 +108,8 @@ class AppStrings {
   String get markRead => _ko ? '읽음으로 표시' : 'Mark as read';
   String get addStar => _ko ? '별표 표시' : 'Add star';
   String get removeStar => _ko ? '별표 해제' : 'Remove star';
+  String get undoFailed =>
+      _ko ? '실행 취소하지 못했습니다' : 'Could not undo';
   String get flagUpdateFailed => _ko
       ? '메일 상태를 서버에 반영하지 못했습니다.'
       : 'Could not update the message on the server.';
@@ -140,10 +144,24 @@ class AppStrings {
   String unsubscribeConfirmBody(String address) => _ko
       ? '$address 로 수신 거부 메일을 보냅니다.'
       : 'An unsubscribe email will be sent to $address.';
+  String get unsubscribeOneClickBody => _ko
+      ? '이 목록은 원클릭 수신 거부를 지원합니다. 서버가 바로 수신 거부를 요청합니다.'
+      : 'This list supports one-click unsubscribe; the server will send the request now.';
+  String get unsubscribeBrowserBody => _ko
+      ? '수신 거부 페이지를 브라우저로 엽니다.'
+      : 'The unsubscribe page opens in your browser.';
+  String get autoArchiveLater => _ko
+      ? '이 보낸 사람의 이후 메일은 자동으로 보관'
+      : 'Archive later mail from this sender';
+  String get unsubscribedSenders => _ko ? '수신 거부한 보낸 사람' : 'Unsubscribed senders';
+  String get forgetUnsubscribed => _ko ? '목록에서 지우기' : 'Remove from list';
   String get unsubscribeSent =>
       _ko ? '수신 거부 메일을 보냈습니다' : 'Unsubscribe email sent';
   String get unsubscribeFailed =>
       _ko ? '수신 거부를 처리하지 못했습니다' : 'Could not unsubscribe';
+  String get unsubscribeRecordFailed => _ko
+      ? '브라우저에서 수신 거부를 마치세요. 이 보낸 사람을 목록에 저장하지 못해 이후 메일은 자동 보관되지 않습니다'
+      : 'Finish unsubscribing in the browser. This sender could not be saved, so later mail will not be archived';
   String get from => _ko ? '보낸 사람' : 'From';
   String get to => _ko ? '받는 사람' : 'To';
   String get invalidRecipient =>
@@ -232,6 +250,31 @@ class AppStrings {
   String get accountMessages => _ko ? '계정별 메일' : 'Account Mail';
   String get syncNow => _ko ? '동기화' : 'Sync';
   String get validateConnection => _ko ? '연결 테스트' : 'Test connection';
+  String notificationLevel(String level) => switch (level) {
+        'vip' => _ko ? 'VIP만' : 'VIPs only',
+        'off' => _ko ? '끔' : 'Off',
+        _ => _ko ? '모두' : 'All',
+      };
+  String get notificationRules => _ko ? '알림 규칙' : 'Notification rules';
+  String get notificationPreview => _ko ? '알림에 보낸 사람·제목 표시' : 'Show sender and subject';
+  String get notificationPreviewDescription => _ko
+      ? '끄면 잠금 화면 알림에 "새 메일"만 보입니다.'
+      : 'When off, lock-screen alerts only say "new mail".';
+  String get quietHours => _ko ? '방해 금지 시간' : 'Quiet hours';
+  String get quietHoursDescription => _ko
+      ? '이 시간에 온 메일은 끝난 뒤 한 번에 알려줍니다.'
+      : 'Mail arriving then is announced once afterwards.';
+  String get quietHoursRange => _ko ? '시작 · 끝' : 'Start · end';
+  String get quietWeekends => _ko ? '주말 내내 방해 금지' : 'Quiet all weekend';
+  String get vipSenders => _ko ? 'VIP 보낸 사람' : 'VIP senders';
+  String get vipSendersEmpty => _ko
+      ? '메일 화면에서 보낸 사람을 VIP로 지정하세요. "VIP만" 계정은 이들의 메일만 알립니다.'
+      : 'Mark senders as VIP from a message. "VIPs only" accounts alert only for them.';
+  String removeVip(String address) => _ko ? '$address VIP 해제' : 'Remove VIP $address';
+  String get markVip => _ko ? 'VIP로 지정' : 'Mark sender as VIP';
+  String get unmarkVip => _ko ? 'VIP 해제' : 'Remove sender from VIPs';
+  String get notificationSettingsFailed =>
+      _ko ? '알림 설정을 저장하지 못했습니다.' : 'Could not save notification settings.';
   String get accountNotifications =>
       _ko ? '이 계정의 새 메일 알림' : 'New mail notifications for this account';
   String get deleteAccount => _ko ? '삭제' : 'Delete';
@@ -254,10 +297,53 @@ class AppStrings {
   String get categoryPerson => _ko ? '사람' : 'People';
   String get categoryNotification => _ko ? '알림' : 'Notifications';
   String get categoryNewsletter => _ko ? '뉴스레터' : 'Newsletters';
+  String get attachFiles => _ko ? '파일 첨부' : 'Attach files';
+  String attachedFilesSummary(int count, String size) =>
+      _ko ? '첨부 $count개 · 합계 $size' : '$count attached · $size total';
+  String attachmentsTooLarge(String limit) => _ko
+      ? '첨부 합계가 $limit를 넘어 보낼 수 없습니다. 큰 파일은 클라우드 링크로 보내세요.'
+      : 'Attachments exceed $limit in total and cannot be sent. Share large files as a cloud link.';
+  String attachmentsOverProviderLimit(String limit) => _ko
+      ? '이 메일 서비스의 일반 첨부 한도($limit)를 넘어 거절될 수 있습니다.'
+      : 'This exceeds the provider\'s attachment limit ($limit) and may be rejected.';
+  String filesNotAttached(List<String> names, String limit, int maxCount) => _ko
+      ? '합계 $limit 또는 $maxCount개를 넘어 붙이지 않았습니다: ${names.join(', ')}'
+      : 'Not attached, over $limit in total or $maxCount files: ${names.join(', ')}';
+  String filesUnreadable(List<String> names) => _ko
+      ? '파일을 읽지 못해 붙이지 않았습니다: ${names.join(', ')}'
+      : 'Could not read, not attached: ${names.join(', ')}';
+  String reattachFiles(List<String> names) => _ko
+      ? '보내지 못한 메일의 첨부는 다시 추가해야 합니다: ${names.join(', ')}'
+      : 'Attach these files again: ${names.join(', ')}';
+  String get previewAttachment => _ko ? '미리보기' : 'Preview';
+  String get openAttachment => _ko ? '기본 앱으로 열기' : 'Open in default app';
+  String get attachmentOpenFailed =>
+      _ko ? '첨부파일을 열지 못했습니다.' : 'Could not open the attachment.';
   String get searchMail => _ko ? '메일 검색' : 'Search mail';
   String get searchHint => _ko
-      ? '검색: 제목·보낸 사람, from: subject: after: before:'
-      : 'Search subject or sender, from: subject: after: before:';
+      ? '검색: 제목·보낸 사람·본문 (조건은 ? 버튼)'
+      : 'Search subject, sender or body (? for filters)';
+  String get searchOperatorsTitle => _ko ? '검색 조건' : 'Search filters';
+  List<(String, String)> get searchOperators => [
+        ('from:', _ko ? '보낸 사람' : 'Sender'),
+        ('to:', _ko ? '받는 사람' : 'Recipient'),
+        ('subject:', _ko ? '제목' : 'Subject'),
+        ('body:', _ko ? '본문' : 'Body'),
+        ('has:attachment', _ko ? '첨부 있음' : 'Has attachments'),
+        ('is:unread', _ko ? '안 읽음 (is:read 읽음)' : 'Unread (is:read for read)'),
+        ('is:starred', _ko ? '별표' : 'Starred'),
+        ('after:2026-01-01', _ko ? '이 날짜 이후' : 'On or after this date'),
+        ('before:2026-02-01', _ko ? '이 날짜 이전' : 'Before this date'),
+        ('"…"', _ko ? '띄어쓰기를 포함한 값' : 'A value with spaces'),
+      ];
+  String get recentSearches => _ko ? '최근 검색' : 'Recent searches';
+  String get clearRecentSearches => _ko ? '최근 검색 지우기' : 'Clear recent searches';
+  String get searchInvalidQuery => _ko
+      ? '검색어 형식을 확인하세요. ? 버튼에서 쓸 수 있는 조건을 볼 수 있습니다.'
+      : 'Check the search. The ? button lists the filters you can use.';
+  String get searchBadCharset => _ko
+      ? '이 메일 서버는 한글 검색을 지원하지 않습니다. 영문이나 보낸 사람 주소로 검색해 보세요.'
+      : 'This mail server cannot search non-English text. Try English words or an address.';
   String get clearSearch => _ko ? '검색 지우기' : 'Clear search';
   String get noSearchResults => _ko ? '검색 결과가 없습니다' : 'No messages found';
   String get searchFailedTitle => _ko ? '검색하지 못했습니다' : 'Search failed';
@@ -281,6 +367,23 @@ class AppStrings {
   String remoteImagesBlocked(int count) =>
       _ko ? '원격 이미지 $count개 차단됨' : '$count remote images blocked';
   String get showImagesOnce => _ko ? '이번만 보기' : 'Show this time';
+  String get alwaysShowImagesFromSender =>
+      _ko ? '이 보낸 사람은 항상' : 'Always from this sender';
+  String imagesAlwaysShown(String sender) => _ko
+      ? '$sender의 이미지는 항상 표시합니다'
+      : 'Images from $sender always show';
+  String get stopAlwaysShowingImages => _ko ? '해제' : 'Stop';
+  String trackersBlocked(int count) => _ko
+      ? '추적 픽셀 $count개를 막았습니다'
+      : '$count tracking pixels blocked';
+  String get cleanTrackingLinks => _ko ? '링크 추적 정보 지우기' : 'Remove link tracking';
+  String get cleanTrackingLinksDescription => _ko
+      ? '메일 속 링크를 열 때 utm_ 같은 추적 파라미터를 지웁니다.'
+      : 'Strips tracking parameters such as utm_ when opening links in mail.';
+  String imageSendersSetting(int count) => _ko
+      ? '이미지를 항상 보는 보낸 사람 $count명'
+      : '$count senders with images always shown';
+  String get clearImageSenders => _ko ? '모두 지우기' : 'Clear all';
   String get attachments => _ko ? '첨부파일' : 'Attachments';
   String get saveAttachment => _ko ? '저장' : 'Save';
   String attachmentSaved(String path) =>
@@ -363,12 +466,196 @@ class AppStrings {
   String get revokeNotCompleted => _ko
       ? '계정은 삭제했지만 제공자의 앱 접근 해제는 끝내지 못했습니다. 제공자의 보안 설정에서 DailyPostBox 접근을 직접 해제하세요.'
       : 'The account was deleted, but app access at the provider could not be revoked. Remove DailyPostBox in the provider security settings.';
+  String get bcc => _ko ? '숨은 참조' : 'Bcc';
+  String get addCcBcc => _ko ? '참조·숨은 참조 추가' : 'Add Cc/Bcc';
+  String get myData => _ko ? '내 데이터' : 'My data';
+  String get myDataDescription => _ko
+      ? '서버가 계정별로 보관하는 정보'
+      : 'What the server keeps for each account';
+  String get myDataPrinciple => _ko
+      ? '메일 내용은 광고, 판매, AI 학습에 쓰지 않습니다. 계정을 삭제하면 아래 정보와 자격 증명이 모두 지워지고, Google 계정은 앱 접근 권한도 해제합니다.'
+      : 'Mail content is never used for ads, sale, or AI training. Deleting an account removes everything below with its credentials, and revokes app access for Google accounts.';
+  String get myDataNoAccounts =>
+      _ko ? '연결된 계정이 없습니다.' : 'No accounts connected.';
+  String get myDataLoadFailed =>
+      _ko ? '보관 정보를 불러오지 못했습니다.' : 'Could not load the stored data.';
+  String storedCredential(String authMode, String storage) {
+    final kind = switch (authMode) {
+      'oauth2' => _ko ? 'OAuth 토큰' : 'OAuth token',
+      'app-password' => _ko ? '앱 비밀번호' : 'App password',
+      _ => _ko ? '비밀번호' : 'Password',
+    };
+    final how = storage == 'encrypted'
+        ? (_ko ? '암호화해 저장' : 'stored encrypted')
+        : (_ko ? '개발용 저장소에 암호화 없이 저장' : 'kept unencrypted in the development store');
+    return _ko ? '자격 증명: $kind, $how' : 'Credential: $kind, $how';
+  }
+  String storedMessages(int count) => _ko
+      ? '메일 요약 $count통: 보낸 사람, 제목, 미리보기, 받은 시각, 읽음·별표 상태, 대화 묶음 정보, 수신 거부 주소'
+      : '$count mail summaries: sender, subject, preview, time, read/star state, thread headers, unsubscribe address';
+  String get bodiesNotStored => _ko
+      ? '본문·첨부: 서버에 보관하지 않고 열 때마다 메일 서버에서 가져옵니다'
+      : 'Bodies and attachments: not kept, fetched from the mail server when opened';
+  String storedRecipients(int count) => _ko
+      ? '보낸 주소 $count개 (받는 사람 자동 완성용)'
+      : '$count addresses you sent to (for recipient suggestions)';
+  String storedSnoozes(int count) =>
+      _ko ? '다시 알림 $count개' : '$count snoozed messages';
+  String storedQueuedSends(int count) => _ko
+      ? '발송 대기·결과 보관 중인 메일 $count통 (최대 10분)'
+      : '$count sends waiting or kept with their result (up to 10 minutes)';
+  String storedScheduledSends(int count) => _ko
+      ? '예약한 메일 $count통: 받는 사람·제목·본문을 보낼 때까지 보관'
+      : '$count scheduled mails: recipients, subject and text kept until sent';
+  String storedReplyLater(int count) =>
+      _ko ? '나중에 답장 표시 $count개' : '$count reply-later marks';
+  String storedFollowUps(int count) => _ko
+      ? '답장 기다리는 보낸 메일 $count통: 받는 사람·제목'
+      : '$count sent mails awaiting a reply: recipients and subject';
+  String get aiSummaryData => _ko
+      ? 'AI 요약: 요약을 누를 때만 그 메일 본문을 AI 제공자로 보냅니다'
+      : 'AI summary: a body goes to the AI provider only when you ask for its summary';
+  String get keptUntilDeleted =>
+      _ko ? '보관 기간: 계정을 삭제할 때까지' : 'Kept until the account is deleted';
   String get signature => _ko ? '서명' : 'Signature';
   String get signatureHint => _ko
       ? '새 메일 끝에 자동으로 붙습니다. 비워 두면 서명을 붙이지 않습니다.'
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get linkCheckTitle => _ko ? '이 주소로 이동할까요?' : 'Open this address?';
+  String get linkMismatchTitle => _ko ? '링크 주소가 표시와 다릅니다' : 'This link goes somewhere else';
+  String linkMismatchBody(String label) => _ko
+      ? '"$label"(으)로 보이지만 실제로는 아래 주소로 이동합니다. 피싱일 수 있습니다.'
+      : 'It shows "$label" but opens the address below. This may be phishing.';
+  String get openLinkAnyway => _ko ? '열기' : 'Open';
+  String spoofWarning(String code) => switch (code) {
+        'display_name_address' => _ko
+            ? '보낸 사람 이름에 실제와 다른 메일 주소가 들어 있습니다. 사칭일 수 있습니다.'
+            : 'The sender name shows a different address than the real one. It may be impersonation.',
+        'brand_impersonation' => _ko
+            ? '처음 보는 주소가 잘 알려진 회사 이름을 쓰고 있습니다. 링크와 첨부를 조심하세요.'
+            : 'A first-time sender uses a well-known company name. Be careful with links and attachments.',
+        _ => code,
+      };
+  String get outboxRemoveFailed => _ko
+      ? '보낼 편지함을 저장하지 못해 메일을 그대로 두었습니다.'
+      : 'Could not save the outbox, so the mail is still queued.';
+  String get outboxSaveFailed => _ko
+      ? '연결이 없고 보낼 편지함에도 저장하지 못했습니다. 작성 화면을 닫지 마세요.'
+      : 'Offline, and the mail could not be saved to the outbox. Keep this draft open.';
+  String get outboxQueued => _ko
+      ? '서버에 연결할 수 없어 보낼 편지함에 넣었습니다. 연결되면 보냅니다.'
+      : 'Offline: saved to the outbox. It sends when the server is back.';
+  String outboxCount(int count) => _ko ? '보낼 편지함 $count통' : '$count in outbox';
+  String get outboxTitle => _ko ? '보낼 편지함' : 'Outbox';
+  String get outboxWaiting => _ko ? '연결되면 보냅니다' : 'Sends when online';
+  String outboxRefused(String error) => _ko ? '서버가 거절함: $error' : 'Refused: $error';
+  String get outboxRetryNow => _ko ? '지금 다시 시도' : 'Try now';
+  String get outboxRewrite => _ko ? '다시 쓰기' : 'Rewrite';
+  String get outboxDelete => _ko ? '삭제' : 'Delete';
+  String get outboxSendingNow =>
+      _ko ? '지금 보내는 중이라 바꿀 수 없습니다' : 'It is being sent right now';
+  String get flagQueuedOffline => _ko
+      ? '오프라인이라 연결되면 메일 서버에 반영합니다'
+      : 'Offline: the change applies when the server is back';
+  String get undo => _ko ? '실행 취소' : 'Undo';
+  String get markedRead => _ko ? '읽음으로 표시했습니다' : 'Marked as read';
+  String get markedUnread => _ko ? '읽지 않음으로 표시했습니다' : 'Marked as unread';
+  String get snoozedUntilTomorrow => _ko ? '내일 아침까지 다시 알림으로 미뤘습니다' : 'Snoozed until tomorrow morning';
+  String get archived => _ko ? '보관했습니다' : 'Archived';
+  String get movedToTrash => _ko ? '휴지통으로 옮겼습니다' : 'Moved to trash';
+  String get swipeStart => _ko ? '오른쪽으로 밀기' : 'Swipe right';
+  String get swipeEnd => _ko ? '왼쪽으로 밀기' : 'Swipe left';
+  String mailActionLabel(String action) => switch (action) {
+        'archive' => _ko ? '보관' : 'Archive',
+        'trash' => _ko ? '휴지통' : 'Trash',
+        'toggleRead' => _ko ? '읽음 전환' : 'Toggle read',
+        'snooze' => _ko ? '내일 아침까지 미루기' : 'Snooze to tomorrow',
+        'move' => _ko ? '다른 메일함으로 이동' : 'Move to folder',
+        _ => _ko ? '없음' : 'None',
+      };
+  String get shortcutReply => _ko ? '답장' : 'Reply';
+  String get shortcutReplyAll => _ko ? '전체 답장' : 'Reply all';
+  String get shortcutForward => _ko ? '전달' : 'Forward';
+  String get shortcutArchive => _ko ? '보관' : 'Archive';
+  String get shortcutTrash => _ko ? '휴지통으로 이동' : 'Move to trash';
+  String get categoryScreening => _ko ? '심사 대기' : 'Screening';
+  String get senderDecision => _ko ? '보낸 사람 처리' : 'Sender';
+  String senderDecisionLabel(String decision) => switch (decision) {
+        'allow' => _ko ? '허용' : 'Allow',
+        'block' => _ko ? '차단(목록·알림에서 숨김)' : 'Block (hide from lists and alerts)',
+        'person' => _ko ? '사람으로 분류' : 'Classify as person',
+        'notification' => _ko ? '알림으로 분류' : 'Classify as notification',
+        'newsletter' => _ko ? '뉴스레터로 분류' : 'Classify as newsletter',
+        _ => decision,
+      };
+  String get senderDecided => _ko ? '보낸 사람 처리를 저장했습니다' : 'Saved for this sender';
+  String get mailRules => _ko ? '메일 규칙' : 'Mail rules';
+  String get screeningSetting => _ko ? '새 발신자 심사' : 'Screen new senders';
+  String get screeningDescription => _ko
+      ? '처음 보는 보낸 사람의 메일은 "심사 대기"에 모으고 알리지 않습니다.'
+      : 'Mail from first-time senders waits in "Screening" without alerts.';
+  String get muteNewsletters => _ko ? '뉴스레터는 알리지 않기' : 'No alerts for newsletters';
+  String get addRule => _ko ? '규칙 추가' : 'Add rule';
+  String get ruleFieldFrom => _ko ? '보낸 사람에' : 'Sender contains';
+  String get ruleFieldSubject => _ko ? '제목에' : 'Subject contains';
+  String get ruleContains => _ko ? '포함된 글자' : 'Text';
+  String get ruleCategory => _ko ? '분류' : 'Category';
+  String get ruleMarkRead => _ko ? '읽음으로 표시' : 'Mark as read';
+  String get ruleMove => _ko ? '이동' : 'Move to';
+  String get ruleNone => _ko ? '그대로' : 'Keep';
+  String ruleSummary(String field, String contains, List<String> actions) => _ko
+      ? '${field == 'from' ? '보낸 사람' : '제목'}에 "$contains" → ${actions.join(', ')}'
+      : '${field == 'from' ? 'Sender' : 'Subject'} has "$contains" → ${actions.join(', ')}';
+  String get deleteRule => _ko ? '규칙 삭제' : 'Delete rule';
+  String get senderDecisions => _ko ? '보낸 사람 처리' : 'Sender decisions';
+  String get forgetSenderDecision => _ko ? '처리 지우기' : 'Forget decision';
+  String get rulesSaveFailed => _ko ? '규칙을 저장하지 못했습니다' : 'Could not save the rules';
+  String get replyLater => _ko ? '나중에 답장' : 'Reply later';
+  String get unmarkReplyLater => _ko ? '나중에 답장 해제' : 'Remove from reply later';
+  String get noReplyLater => _ko ? '나중에 답장할 메일이 없습니다' : 'Nothing to reply to later';
+  String get waitingForReply => _ko ? '답장 기다리는 보낸 메일' : 'Waiting for a reply';
+  String get noFollowUps => _ko
+      ? '보낼 때 "답장 없으면 알림"을 고르면 여기에 보입니다'
+      : 'Pick "remind if no reply" when sending to see it here';
+  String get replyLaterLoadFailed => _ko ? '목록을 불러오지 못했습니다' : 'Could not load the list';
+  String remindsAt(String time) => _ko ? '$time까지 답장 없으면 알림' : 'Reminds $time if unanswered';
+  String get cancelFollowUp => _ko ? '알림 취소' : 'Cancel reminder';
+  String get cancelFollowUpFailed =>
+      _ko ? '알림을 취소하지 못했습니다' : 'Could not cancel the reminder';
+  String get followUpSetting => _ko ? '답장 없으면 알림' : 'Remind if no reply';
+  String followUpDays(int? days) => days == null
+      ? (_ko ? '끔' : 'Off')
+      : (_ko ? '$days일 뒤' : 'after $days days');
+  String get signatureForNew => _ko ? '새 메일에 넣기' : 'Add to new mail';
+  String get signatureForReplies => _ko ? '답장·전달에 넣기' : 'Add to replies and forwards';
+  String get templates => _ko ? '템플릿' : 'Templates';
+  String get saveAsTemplate => _ko ? '현재 내용을 템플릿으로 저장' : 'Save as template';
+  String get templateName => _ko ? '템플릿 이름' : 'Template name';
+  String templateSaved(String name) => _ko ? '템플릿 "$name"을 저장했습니다' : 'Saved template "$name"';
+  String get noTemplates => _ko
+      ? '작성 화면의 템플릿 메뉴에서 현재 내용을 저장할 수 있습니다.'
+      : 'Save one from the composer\'s template menu.';
+  String deleteTemplate(String name) => _ko ? '$name 삭제' : 'Delete $name';
+  String get scheduledMail => _ko ? '예약한 메일' : 'Scheduled';
+  String get noScheduledMail => _ko ? '예약한 메일이 없습니다' : 'Nothing scheduled';
+  String get scheduledLoadFailed =>
+      _ko ? '예약한 메일을 불러오지 못했습니다' : 'Could not load scheduled mail';
+  String get scheduledChangeFailed =>
+      _ko ? '예약을 바꾸지 못했습니다. 이미 보내는 중일 수 있습니다.' : 'Could not change it; it may be sending now.';
+  String get sendLater => _ko ? '나중에 보내기' : 'Send later';
+  String get scheduleWithoutFiles => _ko
+      ? '파일을 첨부한 메일은 아직 예약할 수 없습니다. 첨부를 빼거나 지금 보내세요.'
+      : 'Mail with attached files cannot be scheduled yet. Remove the files or send now.';
+  String scheduledFor(String time) => _ko ? '$time에 보내도록 예약했습니다' : 'Scheduled for $time';
+  String sendsAt(String time) => _ko ? '$time에 보냄' : 'Sends $time';
+  String scheduledFailed(String error) =>
+      _ko ? '보내지 못했습니다: $error' : 'Not sent: $error';
+  String get changeSendTime => _ko ? '보낼 시각 바꾸기' : 'Change time';
+  String get editScheduled => _ko ? '내용 수정' : 'Edit';
+  String get cancelScheduled => _ko ? '예약 취소' : 'Cancel schedule';
+  String get noSubject => _ko ? '(제목 없음)' : '(no subject)';
   String get cancel => _ko ? '취소' : 'Cancel';
   String get statusIdle => _ko ? '대기' : 'Idle';
   String get statusValidating => _ko ? '검증 중' : 'Validating';
@@ -388,6 +675,10 @@ class AppStrings {
   String get receiveMode => _ko ? '수신 방식' : 'Receive mode';
   String get receiveRealtime => _ko ? '실시간(IDLE)' : 'Realtime (IDLE)';
   String get receivePolling => _ko ? '주기 확인' : 'Periodic check';
+  String pollEvery(int minutes) =>
+      _ko ? '$minutes분마다 확인' : 'Checks every $minutes min';
+  String lastChecked(String time) => _ko ? '마지막 확인 $time' : 'last checked $time';
+  String get pollInterval => _ko ? '확인 주기' : 'Check interval';
   String get receiveUnknown => _ko ? '확인 전' : 'Not checked yet';
   String get capabilitiesChecked => _ko ? '확인' : 'checked';
   String get protocol => _ko ? '수신 방식' : 'Protocol';
@@ -398,6 +689,8 @@ class AppStrings {
         'password' => _ko ? '비밀번호' : 'Password',
         _ => mode,
       };
+  String get myReply => _ko ? '내 답장' : 'My reply';
+  String get openMessage => _ko ? '메일 열기' : 'Open message';
   String get threadView => _ko ? '대화 보기' : 'Conversation view';
   String get threadViewDescription => _ko
       ? '같은 대화의 메일을 한 줄로 묶어 보여줍니다.'
@@ -455,4 +748,55 @@ class AppStrings {
         ? '발신자 인증 실패($names): 보낸 사람을 사칭한 메일일 수 있습니다. 링크와 첨부를 열지 마세요.'
         : 'Sender authentication failed ($names): this message may be spoofed. Do not open links or attachments.';
   }
+
+  // Mailboxes (issue 26)
+  String mailboxRoleName(String role) => switch (role) {
+        'inbox' => inbox,
+        'sent' => _ko ? '보낸편지함' : 'Sent',
+        'drafts' => _ko ? '임시보관함' : 'Drafts',
+        'trash' => _ko ? '휴지통' : 'Trash',
+        'junk' => _ko ? '스팸' : 'Junk',
+        'archive' => _ko ? '보관함' : 'Archive',
+        'all' => _ko ? '전체 메일' : 'All Mail',
+        _ => role,
+      };
+
+  /// Known folders get the app's name for their role; user folders keep theirs.
+  String mailboxLabel(MailboxSummary mailbox) =>
+      mailbox.role == null ? mailbox.name : mailboxRoleName(mailbox.role!);
+  String get mailboxRoleMenu => _ko ? '이 메일함의 역할' : 'Folder role';
+  String useMailboxAs(String role) =>
+      _ko ? '${mailboxRoleName(role)}으로 사용' : 'Use as ${mailboxRoleName(role)}';
+  String get mailboxRoleFailed =>
+      _ko ? '메일함 역할을 바꾸지 못했습니다.' : 'Could not change the folder role.';
+  String get folderEmpty =>
+      _ko ? '이 메일함에 메일이 없습니다.' : 'No mail in this folder.';
+  String get folderLoadFailed => _ko
+      ? '메일함을 불러오지 못했습니다. 이 기기에서 실행 중인 서버에서만 열 수 있습니다.'
+      : 'Could not load this folder. Folders open only from a server running on this device.';
+  String get archiveMessage => _ko ? '보관' : 'Archive';
+  String get trashMessage => _ko ? '휴지통으로 이동' : 'Move to trash';
+  String get deleteForever => _ko ? '영구 삭제' : 'Delete forever';
+  String get deleteForeverTitle => _ko ? '영구 삭제할까요?' : 'Delete forever?';
+  String get deleteForeverBody => _ko
+      ? '메일 서버에서 이 메일을 지웁니다. 되돌릴 수 없습니다.'
+      : 'This removes the message from the mail server. It cannot be undone.';
+  String get moveToFolder => _ko ? '다른 메일함으로 이동' : 'Move to folder';
+  String movedTo(String folder) =>
+      _ko ? '$folder(으)로 옮겼습니다.' : 'Moved to $folder.';
+  String get messageDeleted => _ko ? '메일을 영구 삭제했습니다.' : 'Message deleted.';
+  String noMailboxFor(String action) => action == 'archive'
+      ? (_ko
+          ? '보관함을 찾지 못했습니다. 메일함 메뉴에서 보관함으로 쓸 폴더를 지정하세요.'
+          : 'No archive folder found. Pick one from a folder\'s menu.')
+      : (_ko
+          ? '휴지통을 찾지 못했습니다. 메일함 메뉴에서 휴지통으로 쓸 폴더를 지정하세요.'
+          : 'No trash folder found. Pick one from a folder\'s menu.');
+  String get moveFailed => _ko
+      ? '메일을 옮기지 못했습니다. 잠시 후 다시 시도하세요.'
+      : 'Could not move the message. Try again later.';
+  String get markReadOnOpen => _ko ? '열면 읽음으로 표시' : 'Mark as read when opened';
+  String get markReadOnOpenDescription => _ko
+      ? '메일을 열 때 메일 서버에도 읽음으로 표시합니다.'
+      : 'Opening a message also marks it read on the mail server.';
 }
