@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -11,7 +12,18 @@ import '../features/message/pending_sends.dart';
 import '../services/mail_api_client.dart';
 import '../services/mail_cache.dart';
 
-class AppShell extends ConsumerWidget {
+/// Moves focus to the first item of a region (sidebar or page). Does
+/// nothing when the region is not on screen (a closed drawer).
+void focusRegion(FocusNode region) {
+  if (region.context == null) return;
+  if (region.hasFocus) return; // already in it: keep the user's place
+  region.descendants
+      .where((node) => node.canRequestFocus && !node.skipTraversal)
+      .firstOrNull
+      ?.requestFocus();
+}
+
+class AppShell extends ConsumerStatefulWidget {
   const AppShell({
     super.key,
     required this.selectedDestinationId,
@@ -40,13 +52,36 @@ class AppShell extends ConsumerWidget {
   final List<String> cachePaths;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends ConsumerState<AppShell> {
+  // Focus regions for keyboard users: Ctrl/Cmd+1 jumps to the sidebar,
+  // Ctrl/Cmd+2 to the page. Groups, not scopes: Tab still reaches the
+  // banners and the floating button outside them. Own nodes per shell: two
+  // shells exist during a page transition, and a node is attached once.
+  final _sidebarScope = FocusNode(debugLabel: 'sidebar', skipTraversal: true);
+  final _contentScope = FocusNode(debugLabel: 'content', skipTraversal: true);
+
+  @override
+  void dispose() {
+    _sidebarScope.dispose();
+    _contentScope.dispose();
+    super.dispose();
+  }
+
+  String get selectedDestinationId => widget.selectedDestinationId;
+  Widget get child => widget.child;
+  List<String> get cachePaths => widget.cachePaths;
+
+  @override
+  Widget build(BuildContext context) {
     final strings = ref.watch(appStringsProvider);
     final accounts = ref.watch(accountsProvider).asData?.value ?? const [];
     // Folders are listed only under the open account: one LIST per account in view.
     bool isOpen(MailAccountSummary account) =>
-        selectedDestinationId == accountDestinationId(account.id) ||
-        selectedDestinationId.startsWith('mail-folder:${account.id}:');
+        widget.selectedDestinationId == AppShell.accountDestinationId(account.id) ||
+        widget.selectedDestinationId.startsWith('mail-folder:${account.id}:');
     List<MailboxSummary> foldersOf(MailAccountSummary account) =>
         account.incomingProtocol == 'imap' && isOpen(account)
             ? [
@@ -58,14 +93,14 @@ class AppShell extends ConsumerWidget {
             : const [];
     final destinations = [
       _Destination(
-        id: managementDestinationId,
+        id: AppShell.managementDestinationId,
         label: strings.accountManagement,
         icon: Icons.alternate_email,
         path: '/accounts',
       ),
       for (final account in accounts) ...[
         _Destination(
-          id: accountDestinationId(account.id),
+          id: AppShell.accountDestinationId(account.id),
           label: account.emailAddress,
           subtitle:
               '${account.providerId.toUpperCase()} · ${account.incomingProtocol.toUpperCase()}',
@@ -74,7 +109,7 @@ class AppShell extends ConsumerWidget {
         ),
         for (final folder in foldersOf(account))
           _Destination(
-            id: folderDestinationId(account.id, folder.path),
+            id: AppShell.folderDestinationId(account.id, folder.path),
             label: strings.mailboxLabel(folder),
             icon: mailboxIcon(folder.role),
             path: folderLocation(account.id, folder.path),
@@ -82,19 +117,19 @@ class AppShell extends ConsumerWidget {
           ),
       ],
       _Destination(
-        id: replyLaterDestinationId,
+        id: AppShell.replyLaterDestinationId,
         label: strings.replyLater,
         icon: Icons.bookmark_outline,
         path: '/reply-later',
       ),
       _Destination(
-        id: scheduledDestinationId,
+        id: AppShell.scheduledDestinationId,
         label: strings.scheduledMail,
         icon: Icons.schedule_send_outlined,
         path: '/scheduled',
       ),
       _Destination(
-        id: settingsDestinationId,
+        id: AppShell.settingsDestinationId,
         label: strings.settings,
         icon: Icons.settings_outlined,
         path: '/settings',
@@ -124,18 +159,27 @@ class AppShell extends ConsumerWidget {
       );
     }
 
-    final navigation = Semantics(
-      container: true,
-      explicitChildNodes: true,
-      label: strings.sidebarLabel,
-      child: _SideNavigation(
-        selectedIndex: selectedIndex,
-        destinations: destinations,
-        onDestinationSelected: selectDestination,
+    final sidebarScope = _sidebarScope;
+    final contentScope = _contentScope;
+    // Tab goes through a region in reading order, then on to the next one;
+    // the shortcuts below jump between regions.
+    final navigation = Focus(
+      focusNode: sidebarScope,
+      child: FocusTraversalGroup(
+        child: Semantics(
+          container: true,
+          explicitChildNodes: true,
+          label: strings.sidebarLabel,
+          child: _SideNavigation(
+            selectedIndex: selectedIndex,
+            destinations: destinations,
+            onDestinationSelected: selectDestination,
+          ),
+        ),
       ),
     );
 
-    final content = cachePaths.isEmpty
+    final page = cachePaths.isEmpty
         ? child
         : Column(
             children: [
@@ -143,7 +187,27 @@ class AppShell extends ConsumerWidget {
               OfflineBanner(cachePaths: cachePaths),
             ],
           );
+    final content = Focus(
+      focusNode: contentScope,
+      child: FocusTraversalGroup(child: page),
+    );
 
+    // On a phone the sidebar is in the drawer, opened by its own button.
+    void toSidebar() => focusRegion(sidebarScope);
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.digit1, meta: true): toSidebar,
+        const SingleActivator(LogicalKeyboardKey.digit1, control: true): toSidebar,
+        const SingleActivator(LogicalKeyboardKey.digit2, meta: true): () => focusRegion(contentScope),
+        const SingleActivator(LogicalKeyboardKey.digit2, control: true): () => focusRegion(contentScope),
+      },
+      child: _shell(context, compact, navigation, content),
+    );
+  }
+
+  Widget _shell(BuildContext context, bool compact, Widget navigation, Widget content) {
+    final floatingActionButton = widget.floatingActionButton;
     return Scaffold(
       drawer: compact
           ? Drawer(

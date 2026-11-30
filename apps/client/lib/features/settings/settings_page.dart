@@ -32,24 +32,32 @@ class SettingsPage extends ConsumerWidget {
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
+                // The choice sits under the text, so it fits a phone even
+                // at the largest text size.
                 ListTile(
                   leading: const Icon(Icons.language),
                   title: Text(strings.languageSetting),
-                  subtitle: Text(strings.languageDescription),
-                  trailing: SegmentedButton<AppLanguage>(
-                    segments: [
-                      for (final item in AppLanguage.values)
-                        ButtonSegment(
-                          value: item,
-                          label: Text(item.label),
-                        ),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(strings.languageDescription),
+                      const SizedBox(height: 8),
+                      SegmentedButton<AppLanguage>(
+                        segments: [
+                          for (final item in AppLanguage.values)
+                            ButtonSegment(
+                              value: item,
+                              label: Text(item.label),
+                            ),
+                        ],
+                        selected: {language},
+                        onSelectionChanged: (value) {
+                          ref
+                              .read(languageControllerProvider.notifier)
+                              .setLanguage(value.first);
+                        },
+                      ),
                     ],
-                    selected: {language},
-                    onSelectionChanged: (value) {
-                      ref
-                          .read(languageControllerProvider.notifier)
-                          .setLanguage(value.first);
-                    },
                   ),
                 ),
                 SwitchListTile(
@@ -83,7 +91,10 @@ class SettingsPage extends ConsumerWidget {
                   ListTile(
                     leading: Icon(isStart ? Icons.swipe_right_alt : Icons.swipe_left_alt),
                     title: Text(label),
-                    trailing: DropdownButton<MailAction>(
+                    // Below the label, full width: long action names at large
+                    // text sizes do not fit beside it on a phone.
+                    subtitle: DropdownButton<MailAction>(
+                      isExpanded: true,
                       value: isStart
                           ? ref.watch(swipeActionsProvider).start
                           : ref.watch(swipeActionsProvider).end,

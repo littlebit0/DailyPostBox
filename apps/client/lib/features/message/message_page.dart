@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -595,8 +596,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     // Same single keys as the mailbox; the message's own actions run them.
     final shortcutsReady = detail != null;
     final withShortcuts = CallbackShortcuts(
-      bindings: shortcutsReady && detail.accountId != null
-          ? {
+      bindings: {
+        // Esc goes back to the list, like the back button.
+        const SingleActivator(LogicalKeyboardKey.escape): () => context.go(
+              mailboxPath,
+              extra: const {'disableTransition': true},
+            ),
+        if (shortcutsReady && detail.accountId != null) ...{
               const CharacterActivator('r'): () => _reply(context, detail, strings, all: false),
               const CharacterActivator('a'): () => _reply(context, detail, strings, all: true),
               const CharacterActivator('f'): () => context.go(
@@ -607,8 +613,8 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 const CharacterActivator('e'): () => _move('archive'),
               if (folders != null && currentRole != 'trash')
                 const CharacterActivator('#'): () => _move('trash'),
-            }
-          : const {},
+        },
+      },
       child: Focus(autofocus: true, child: content),
     );
 
