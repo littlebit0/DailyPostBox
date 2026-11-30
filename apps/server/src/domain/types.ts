@@ -140,6 +140,8 @@ export interface IncomingMessageContent {
   links: IncomingMessageLink[];
   security: MessageSecurity;
   invite?: CalendarInvite;
+  /** The invite's iCalendar text, for replying to it; never sent to the client as is. */
+  inviteSource?: string;
   authenticationFailures?: AuthenticationFailure[];
   unsubscribe?: ListUnsubscribe | null;
   /** Raw HTML alternative. Must go through sanitizeHtml before leaving the server. */
@@ -208,6 +210,8 @@ export interface OutgoingMessageDraft {
   text?: string;
   inReplyTo?: string;
   references?: string[];
+  /** iTIP REPLY (RFC 5546) sent as the text/calendar part. */
+  calendarReply?: string;
   /** Remind after this many days if nobody answers (kept for recovery). */
   followUpDays?: number;
   // Original attachments to forward; the server fetches them from IMAP at send time.

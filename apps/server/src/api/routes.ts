@@ -1,4 +1,5 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { buildInviteReply, inviteAsPublish } from "../mail/calendarInvite.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { SearchObject } from "imapflow";
@@ -969,6 +970,77 @@ export async function registerRoutes(
       ...replyFields(message, content, account),
       ...safeHtmlFields(content, request.query)
     };
+  });
+
+  // A stored message and its invite source, or the reply to send instead.
+  async function storedInvite(
+    params: { accountId: string; messageId: string },
+    request: FastifyRequest,
+    reply: FastifyReply
+  ) {
+    const account = await deps.accounts.getAccount(params.accountId);
+    if (!account || account.userId !== demoUserId) {
+      reply.code(404).send({ error: "Account not found" });
+      return null;
+    }
+    // Like the detail route: other folders and search results are read from
+    // IMAP (behind the same local gate) and not saved; a folder UID is not an INBOX one.
+    const { mailbox } = mailboxQuery.parse(request.query);
+    const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
+    if (!message) {
+      reply.code(404).send({ error: "Message not found" });
+      return null;
+    }
+    const source = (await deps.fetchMessageContent(account, message)).inviteSource;
+    if (!source) {
+      reply.code(404).send({ error: "No invite in this message" });
+      return null;
+    }
+    return { account, message, source };
+  }
+
+  // Answers a meeting request with an iTIP REPLY mailed to the organizer.
+  app.post("/accounts/:accountId/messages/:messageId/invite-reply", async (request, reply) => {
+    const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
+    const parsed = z.object({ response: z.enum(["accepted", "tentative", "declined"]) }).safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "response must be accepted, tentative or declined" });
+    const body = parsed.data;
+    const found = await storedInvite(params, request, reply);
+    if (!found) return reply;
+    const { account, message, source } = found;
+    const answer = buildInviteReply(source, account.emailAddress, body.response);
+    if (!answer) {
+      return reply.code(422).send({ error: "This invite cannot be answered" });
+    }
+    const label = { accepted: "Accepted", tentative: "Tentative", declined: "Declined" }[body.response];
+    try {
+      await deps.sender.send(account, {
+        accountId: account.id,
+        to: [answer.organizer],
+        subject: `${label}: ${answer.summary || message.subject}`,
+        text: `${account.emailAddress} ${label.toLowerCase()} this invitation.`,
+        calendarReply: answer.ics,
+        ...(message.messageId ? { inReplyTo: message.messageId, references: message.references ?? [] } : {})
+      });
+    } catch (error) {
+      request.log.warn({ err: error }, "invite reply failed");
+      return reply.code(502).send({ error: "The reply could not be sent" });
+    }
+    return { response: body.response };
+  });
+
+  // The invite as a plain event for the device calendar; adding it sends nothing.
+  app.get("/accounts/:accountId/messages/:messageId/invite.ics", async (request, reply) => {
+    if (!canReadAttachments(request)) {
+      return reply.code(403).send({ error: "Invites are only available locally." });
+    }
+    const params = z.object({ accountId: z.string(), messageId: z.string() }).parse(request.params);
+    const found = await storedInvite(params, request, reply);
+    if (!found) return reply;
+    return reply
+      .header("content-type", "text/calendar; charset=utf-8")
+      .header("content-disposition", 'attachment; filename="invite.ics"')
+      .send(inviteAsPublish(found.source));
   });
 
   app.post("/accounts/:accountId/messages/:messageId/flags", async (request, reply) => {

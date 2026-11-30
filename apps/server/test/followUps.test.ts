@@ -35,6 +35,14 @@ function fakeClock(start: number) {
   return { clock, advance };
 }
 
+// File writes run on the real event loop: wait for their outcome instead of a
+// fixed delay, which a loaded CI machine can outlast.
+async function until(condition: () => boolean, ms = 2000) {
+  for (let waited = 0; !condition() && waited < ms; waited += 10) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 const day = 24 * 60 * 60_000;
 const incoming = (extra: Partial<IncomingMessageSummary>): IncomingMessageSummary => ({
   accountId: "a1",
@@ -392,11 +400,14 @@ test("a due follow-up whose removal failed to save is retried, not lost", async 
   await rm(join(dir, "data"), { recursive: true });
   await writeFile(join(dir, "data"), "x");
   await advance(day);
+  // The removal's save fails, so the follow-up comes back.
+  await until(() => store.listFollowUps(new Set(["a1"])).length === 1);
   assert.equal(due.length, 0);
   assert.equal(store.listFollowUps(new Set(["a1"])).length, 1);
   await rm(join(dir, "data"));
   await mkdir(join(dir, "data"));
   await advance(60_000);
+  await until(() => due.length === 1);
   assert.equal(due.length, 1);
   assert.equal(store.listFollowUps(new Set(["a1"])).length, 0);
   store.stop();
