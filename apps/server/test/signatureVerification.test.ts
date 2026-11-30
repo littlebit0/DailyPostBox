@@ -32,7 +32,7 @@ test("not multipart/signed gives null", async () => {
   assert.equal(await verifySignedMessage(Buffer.from("Content-Type: text/plain\r\n\r\nhi"), "a@example.test"), null);
 });
 
-async function pgpMessage(options: { autocryptFor?: string; tamper?: boolean }) {
+async function pgpMessage(options: { autocryptFor?: string; tamper?: boolean; base64Signature?: boolean }) {
   const { privateKey, publicKey } = await openpgp.generateKey({
     type: "ecc",
     curve: "curve25519Legacy",
@@ -52,8 +52,11 @@ async function pgpMessage(options: { autocryptFor?: string; tamper?: boolean }) 
     'Content-Type: multipart/signed; micalg=pgp-sha256; protocol="application/pgp-signature"; boundary="b1"'
   ];
   const body = options.tamper ? part.replace("서명된", "바뀐") : part;
+  const signaturePart = options.base64Signature
+    ? `Content-Type: application/pgp-signature\r\nContent-Transfer-Encoding: base64\r\n\r\n${Buffer.from(signature).toString("base64").replace(/(.{76})/g, "$1\r\n")}`
+    : `Content-Type: application/pgp-signature\r\n\r\n${signature}`;
   return Buffer.from(
-    `${headers.join("\r\n")}\r\n\r\n--b1\r\n${body}\r\n--b1\r\nContent-Type: application/pgp-signature\r\n\r\n${signature}\r\n--b1--\r\n`
+    `${headers.join("\r\n")}\r\n\r\n--b1\r\n${body}\r\n--b1\r\n${signaturePart}\r\n--b1--\r\n`
   );
 }
 
@@ -167,5 +170,15 @@ test("a fake closing delimiter cannot hide a third part", async () => {
   assert.equal(
     (await verifySignedMessage(Buffer.from(forged, "latin1"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
     "invalid"
+  );
+});
+
+test("OpenPGP: a signature part sent base64-encoded is decoded first", async () => {
+  assert.deepEqual(
+    await verifySignedMessage(
+      await pgpMessage({ autocryptFor: "alice@example.test", base64Signature: true }),
+      "alice@example.test"
+    ),
+    { status: "verified", signer: "alice@example.test", keySource: "autocrypt" }
   );
 });

@@ -126,7 +126,8 @@ async function verifyOpenPgp(
   const keydata = /keydata\s*=\s*([A-Za-z0-9+/=\s]+)$/i.exec(autocrypt ?? "")?.[1];
   if (!autocrypt || !keydata || addr !== sender) return { status: "unknown_signer" };
   const key = await openpgp.readKey({ binaryKey: Buffer.from(keydata.replace(/\s+/g, ""), "base64") });
-  const signature = await openpgp.readSignature({ armoredSignature: split.signature.body.toString("utf8") });
+  // The armored text may itself be sent base64-encoded.
+  const signature = await openpgp.readSignature({ armoredSignature: decodeBody(split.signature).toString("utf8") });
   const message = await openpgp.createMessage({ binary: split.signed });
   const result = await openpgp.verify({ message, signature, verificationKeys: key, date: now });
   try {
