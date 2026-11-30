@@ -1,9 +1,12 @@
 import Flutter
 import UIKit
 import UserNotifications
+import WidgetKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate,
+  FlutterSceneLifeCycleDelegate
+{
   private var pendingTokenResult: FlutterResult?
   private var pushChannel: FlutterMethodChannel?
   // A tap that launched the app before Dart listened; Dart takes it once.
@@ -40,13 +43,55 @@ import UserNotifications
       name: "dailypostbox/badge",
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     ).setMethodCallHandler { call, result in
-      guard call.method == "setBadge", let count = call.arguments as? Int else {
+      switch call.method {
+      case "setBadge":
+        guard let count = call.arguments as? Int else {
+          result(FlutterMethodNotImplemented)
+          return
+        }
+        UIApplication.shared.applicationIconBadgeNumber = max(0, count)
+        result(nil)
+      case "updateWidget":
+        saveWidget(call.arguments)
+        result(nil)
+      default:
         result(FlutterMethodNotImplemented)
-        return
       }
-      UIApplication.shared.applicationIconBadgeNumber = max(0, count)
-      result(nil)
     }
+    // Widget row taps arrive as dailypostbox:// URLs through the scene.
+    engineBridge.pluginRegistry.registrar(forPlugin: "MailWidgetLinks")?.addSceneDelegate(self)
+  }
+
+  // Cold start from a widget row.
+  @objc(scene:willConnectToSession:options:)
+  func scene(
+    _ scene: UIScene, willConnectTo session: UISceneSession,
+    options connectionOptions: UIScene.ConnectionOptions?
+  ) -> Bool {
+    openWidgetURLs(connectionOptions?.urlContexts ?? [])
+  }
+
+  @objc(scene:openURLContexts:)
+  func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) -> Bool {
+    openWidgetURLs(contexts)
+  }
+
+  private func openWidgetURLs(_ contexts: Set<UIOpenURLContext>) -> Bool {
+    var handled = false
+    for context in contexts {
+      if let message = widgetMessage(context.url) {
+        open(message)
+        handled = true
+      }
+    }
+    return handled
+  }
+
+  private func open(_ message: [String: String]) {
+    // Kept for a cold start, where Dart asks once before it listens; a
+    // running app gets the call. Opening the same message twice is harmless.
+    launchMessage = message
+    pushChannel?.invokeMethod("openMessage", arguments: message)
   }
 
   private func requestDeviceToken(result: @escaping FlutterResult) {
@@ -107,12 +152,30 @@ import UserNotifications
     if let accountId = info["accountId"] as? String,
       let messageId = info["providerMessageId"] as? String
     {
-      let message = ["accountId": accountId, "providerMessageId": messageId]
-      // Kept for a cold start, where Dart asks once before it listens; a
-      // running app gets the call. Opening the same message twice is harmless.
-      launchMessage = message
-      pushChannel?.invokeMethod("openMessage", arguments: message)
+      open(["accountId": accountId, "providerMessageId": messageId])
     }
     completionHandler()
   }
+}
+
+/// Writes what the WidgetKit extension shows to the shared App Group and redraws it.
+func saveWidget(_ arguments: Any?) {
+  guard let arguments = arguments as? [String: Any],
+    let group = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String,
+    let defaults = UserDefaults(suiteName: group)
+  else { return }
+  defaults.set(arguments["unread"] as? Int ?? 0, forKey: "unread")
+  defaults.set(arguments["recent"] as? [[String: String]] ?? [], forKey: "recent")
+  WidgetCenter.shared.reloadAllTimelines()
+}
+
+/// dailypostbox://open?accountId=…&providerMessageId=… from a widget row.
+func widgetMessage(_ url: URL) -> [String: String]? {
+  guard url.scheme == "dailypostbox", url.host == "open",
+    let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+    let accountId = items.first(where: { $0.name == "accountId" })?.value, !accountId.isEmpty,
+    let messageId = items.first(where: { $0.name == "providerMessageId" })?.value,
+    !messageId.isEmpty
+  else { return nil }
+  return ["accountId": accountId, "providerMessageId": messageId]
 }

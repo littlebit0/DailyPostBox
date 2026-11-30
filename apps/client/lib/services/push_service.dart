@@ -112,7 +112,7 @@ class PushService {
   @visibleForTesting
   void debugOpen(OpenMessageRequest request) => _addOpen(request);
 
-  /// Tapped notifications; listen once (the app root does).
+  /// Tapped notifications and widget rows; listen once (the app root does).
   Stream<OpenMessageRequest> get openRequests => _openRequests.stream;
 
   /// New FCM tokens after a rotation, to register again with the server.
@@ -139,7 +139,8 @@ class PushService {
 
   Future<void> initialize() async {
     try {
-      if (Platform.isMacOS || Platform.isIOS) {
+      // Notification taps (Apple) and widget row taps (all three) arrive here.
+      if (Platform.isMacOS || Platform.isIOS || Platform.isAndroid) {
         _channel.setMethodCallHandler((call) async {
           if (call.method != 'openMessage') return;
           final request = openRequestFrom(call.arguments as Map? ?? const {});

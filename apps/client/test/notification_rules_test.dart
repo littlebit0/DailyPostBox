@@ -108,7 +108,7 @@ void main() {
   testWidgets('quiet hours and preview are saved from settings',
       (tester) async {
     final (_, api) = await _app(tester, '/settings');
-    await tester.ensureVisible(find.text('방해 금지 시간'));
+    await tester.ensureVisible(find.text('방해 금지 시간', skipOffstage: false));
     await tester.pumpAndSettle();
     await tester.tap(find.text('방해 금지 시간'));
     await tester.pumpAndSettle();
