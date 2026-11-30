@@ -335,7 +335,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                 const <String>[],
             forwardOf: switch (_forwardOf) {
               final f? when f.includeOriginal =>
-                ForwardOf(messageId: f.messageId, attachments: const [], includeOriginal: true),
+                ForwardOf(
+                  messageId: f.messageId,
+                  attachments: const [],
+                  includeOriginal: true,
+                  mailbox: f.mailbox,
+                ),
               final f => f,
             },
           );

@@ -629,6 +629,7 @@ class MailApiClient {
             'messageId': forwardOf.messageId,
             'parts': [for (final a in forwardOf.attachments) a.part],
             if (forwardOf.includeOriginal) 'includeOriginal': true,
+            if (forwardOf.mailbox != null) 'mailbox': forwardOf.mailbox,
           },
       },
     );
