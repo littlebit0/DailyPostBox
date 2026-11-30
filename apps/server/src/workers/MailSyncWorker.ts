@@ -60,6 +60,9 @@ export class MailSyncWorker {
   async startAccount(account: MailAccount): Promise<void> {
     if (supportsImapIdle(account)) {
       if (!this.stopHandlers.has(account.id)) {
+        // Switching a polled account (e.g. after re-validation found IDLE):
+        // mail since the last poll raised no IDLE event, so the sync below announces it.
+        if (this.pollingTimers.has(account.id)) this.announceNextSync.add(account.id);
         await this.startImapAccount(account);
       }
       // The watcher stopped on rejected credentials; a sync would fail the

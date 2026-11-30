@@ -277,3 +277,57 @@ test("mail found by the catch-up sync after switching to watching is announced",
     await syncWorker.stop();
   }
 });
+
+test("re-validation that finds IDLE on a polled account announces mail from its catch-up sync", async () => {
+  const accounts = new InMemoryAccountRepository();
+  const account = customAccount();
+  await accounts.addAccount(account);
+  const notified: string[] = [];
+  let syncs = 0;
+  let watches = 0;
+  const syncWorker = new MailSyncWorker(accounts, {
+    fetchLatestBatches: async (
+      _target: MailAccount,
+      _mailbox: string,
+      _limit: unknown,
+      onBatch: (items: unknown[]) => Promise<void>
+    ) => {
+      syncs += 1;
+      // Arrived after the last poll, before the watcher opened the mailbox.
+      if (syncs === 2) {
+        await onBatch([{
+          accountId: account.id, providerMessageId: "61", mailbox: "INBOX",
+          from: "a@example.com", subject: "since last poll", receivedAt: new Date(),
+          arrivedAt: new Date(Date.now() + 1000), hasAttachments: false
+        }]);
+      }
+      return undefined;
+    },
+    watch: async () => {
+      watches += 1;
+      return async () => undefined;
+    }
+  } as unknown as ImapReceiver, {} as Pop3Receiver, {
+    notifyNewMessage: async (_targets, message) => {
+      notified.push(message.providerMessageId);
+    }
+  } as PushNotifier, {
+    mailbox: "INBOX",
+    pop3PollIntervalMs: 60_000,
+    imapReconnectBaseDelayMs: 1,
+    imapReconnectMaxDelayMs: 1,
+    backfillYieldMs: 0
+  });
+  try {
+    await syncWorker.startAccount(account);
+    // Re-validation measured IDLE and resumes the account.
+    account.incomingCapabilities = capabilities(true);
+    await syncWorker.resumeAccount(account);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(watches, 1);
+    assert.equal(syncs, 2);
+    assert.deepEqual(notified, ["61"]);
+  } finally {
+    await syncWorker.stop();
+  }
+});
