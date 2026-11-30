@@ -125,3 +125,32 @@ test("S/MIME: a signature carrying its own content cannot vouch for a replaced p
     "invalid"
   );
 });
+
+test("S/MIME: a second part that is not the signature type, or extra bytes after the CMS, are invalid", async () => {
+  const text = signed.toString("latin1");
+  const boundary = /boundary="([^"]+)"/.exec(text)![1];
+  const first = text.indexOf(`--${boundary}`);
+  const second = text.indexOf(`--${boundary}`, first + 1);
+  const headerEnd = /\r?\n\r?\n/.exec(text.slice(second))!;
+  const bodyStart = second + headerEnd.index + headerEnd[0].length;
+  const close = text.indexOf(`--${boundary}--`);
+  const der = Buffer.from(text.slice(bodyStart, close).replace(/\s+/g, ""), "base64");
+  // Shown as HTML under "verified": the same CMS bytes, then attacker markup.
+  const withHtml = Buffer.concat([der, Buffer.from("<p>Pay the attacker now.</p>")]);
+  const b64 = withHtml.toString("base64").replace(/(.{64})/g, "$1\r\n");
+  const asHtml = text.slice(0, second) +
+    text.slice(second, bodyStart)
+      .replace(/Content-Type: application\/x-pkcs7-signature; name="smime.p7s"/, "Content-Type: text/html")
+      .replace(/Content-Disposition:[^\r\n]*/, "Content-Disposition: inline") +
+    b64 + "\r\n\r\n" + text.slice(close);
+  assert.equal(
+    (await verifySignedMessage(Buffer.from(asHtml, "latin1"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
+    "invalid"
+  );
+  // Same trailing bytes with the signature type kept: still refused.
+  const trailing = text.slice(0, bodyStart) + b64 + "\r\n\r\n" + text.slice(close);
+  assert.equal(
+    (await verifySignedMessage(Buffer.from(trailing, "latin1"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
+    "invalid"
+  );
+});

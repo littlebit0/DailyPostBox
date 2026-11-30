@@ -11,6 +11,7 @@
     "build": "tsc"
   },
   "dependencies": {
+    "asn1js": "^3.1.0",
     "fastify": "^5.2.1",
     "htmlparser2": "^10.1.0",
     "imapflow": "^1.0.170",
@@ -23,7 +24,6 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "asn1js": "^3.1.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

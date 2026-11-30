@@ -1,6 +1,7 @@
 import { rootCertificates } from "node:tls";
 import { webcrypto } from "node:crypto";
 import * as openpgp from "openpgp";
+import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import type { SignatureCheck } from "../domain/types.js";
 
@@ -93,6 +94,10 @@ export async function verifySignedMessage(
   // RFC 1847: exactly the signed part and the signature. An extra part would
   // be displayed as signed without being covered by the signature.
   if (split.partCount !== 2) return { status: "invalid" };
+  // The second part must really be the signature: any other type (say
+  // text/html) would be shown as a body under "signature verified".
+  const signatureType = split.signature.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+  if (protocol && signatureType !== protocol) return { status: "invalid" };
   try {
     if (protocol === "application/pgp-signature") return await verifyOpenPgp(split, sender, options.now);
     if (protocol === "application/pkcs7-signature" || protocol === "application/x-pkcs7-signature") {
@@ -165,7 +170,10 @@ async function verifySmime(
   sender: string,
   options: { trustedRoots?: readonly string[]; now?: Date }
 ): Promise<SignatureCheck> {
-  const info = pkijs.ContentInfo.fromBER(new Uint8Array(der));
+  // Bytes after the CMS structure are not covered by the signature.
+  const parsed = asn1js.fromBER(new Uint8Array(der));
+  if (parsed.offset === -1 || parsed.offset !== der.byteLength) return { status: "invalid" };
+  const info = new pkijs.ContentInfo({ schema: parsed.result });
   if (info.contentType !== pkijs.ContentInfo.SIGNED_DATA) return { status: "invalid" };
   const signedData = new pkijs.SignedData({ schema: info.content });
   // Detached signature only: with embedded content, PKI.js verifies that
