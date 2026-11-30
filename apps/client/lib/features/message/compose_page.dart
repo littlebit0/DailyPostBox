@@ -769,14 +769,28 @@ String templateTextOf(
   required bool recovered,
 }) {
   var text = body;
-  if (quote.isNotEmpty && text.endsWith(quote)) {
-    text = text.substring(0, text.length - quote.length);
+  var cutQuoted = recovered;
+  if (quote.isNotEmpty) {
+    if (text.endsWith(quote)) {
+      text = text.substring(0, text.length - quote.length);
+    } else {
+      // The user edited the quote: cut from where it starts (its first line),
+      // or, if that is gone too, as for a recovered draft.
+      final head = quote.split('\n').firstWhere((line) => line.trim().isNotEmpty, orElse: () => '');
+      final at = head.isEmpty ? -1 : text.indexOf(head);
+      if (at >= 0) {
+        text = text.substring(0, at);
+      } else {
+        cutQuoted = true;
+      }
+    }
   }
-  final block = _signatureSeparator + signature;
-  if (signature.isNotEmpty && text.endsWith(block)) {
+  final block = (_signatureSeparator + signature).trimRight();
+  if (signature.isNotEmpty && text.trimRight().endsWith(block)) {
+    text = text.trimRight();
     text = text.substring(0, text.length - block.length);
   }
-  if (recovered) {
+  if (cutQuoted) {
     final cuts = [
       text.indexOf(_signatureSeparator),
       text.indexOf(RegExp(r'^---------- ', multiLine: true)),

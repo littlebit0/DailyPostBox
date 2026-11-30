@@ -131,6 +131,19 @@ void main() {
     expect(find.byType(ComposePage), findsOneWidget);
   });
 
+  test('templates from a reply whose quote was edited still drop quote and signature', () {
+    const quote = '\n\nOn Mon, Boss wrote:\n> plan?\n> due Friday';
+    const body = 'Thanks!\n\n-- \nKim$quote';
+    // A line break added at the end, and a quoted line changed.
+    final edited = '${body.replaceFirst('> due Friday', '> due Monday')}\n';
+    expect(
+      templateTextOf(edited, quote: quote, signature: 'Kim', recovered: false),
+      'Thanks!',
+    );
+    // Quote untouched: unchanged behaviour.
+    expect(templateTextOf(body, quote: quote, signature: 'Kim', recovered: false), 'Thanks!');
+  });
+
   test('templates from a recovered reply drop its signature and quote', () {
     const recovered = 'Thanks!\n\n-- \nKim\n\nOn Mon, Boss wrote:\n> plan?';
     expect(
