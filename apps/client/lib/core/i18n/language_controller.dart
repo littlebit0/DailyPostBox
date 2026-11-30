@@ -108,6 +108,8 @@ class AppStrings {
   String get markRead => _ko ? '읽음으로 표시' : 'Mark as read';
   String get addStar => _ko ? '별표 표시' : 'Add star';
   String get removeStar => _ko ? '별표 해제' : 'Remove star';
+  String get undoFailed =>
+      _ko ? '실행 취소하지 못했습니다' : 'Could not undo';
   String get flagUpdateFailed => _ko
       ? '메일 상태를 서버에 반영하지 못했습니다.'
       : 'Could not update the message on the server.';
@@ -455,6 +457,27 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get undo => _ko ? '실행 취소' : 'Undo';
+  String get markedRead => _ko ? '읽음으로 표시했습니다' : 'Marked as read';
+  String get markedUnread => _ko ? '읽지 않음으로 표시했습니다' : 'Marked as unread';
+  String get snoozedUntilTomorrow => _ko ? '내일 아침까지 다시 알림으로 미뤘습니다' : 'Snoozed until tomorrow morning';
+  String get archived => _ko ? '보관했습니다' : 'Archived';
+  String get movedToTrash => _ko ? '휴지통으로 옮겼습니다' : 'Moved to trash';
+  String get swipeStart => _ko ? '오른쪽으로 밀기' : 'Swipe right';
+  String get swipeEnd => _ko ? '왼쪽으로 밀기' : 'Swipe left';
+  String mailActionLabel(String action) => switch (action) {
+        'archive' => _ko ? '보관' : 'Archive',
+        'trash' => _ko ? '휴지통' : 'Trash',
+        'toggleRead' => _ko ? '읽음 전환' : 'Toggle read',
+        'snooze' => _ko ? '내일 아침까지 미루기' : 'Snooze to tomorrow',
+        'move' => _ko ? '다른 메일함으로 이동' : 'Move to folder',
+        _ => _ko ? '없음' : 'None',
+      };
+  String get shortcutReply => _ko ? '답장' : 'Reply';
+  String get shortcutReplyAll => _ko ? '전체 답장' : 'Reply all';
+  String get shortcutForward => _ko ? '전달' : 'Forward';
+  String get shortcutArchive => _ko ? '보관' : 'Archive';
+  String get shortcutTrash => _ko ? '휴지통으로 이동' : 'Move to trash';
   String get categoryScreening => _ko ? '심사 대기' : 'Screening';
   String get senderDecision => _ko ? '보낸 사람 처리' : 'Sender';
   String senderDecisionLabel(String decision) => switch (decision) {

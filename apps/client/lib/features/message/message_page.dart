@@ -535,6 +535,26 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       ],
     );
 
+    // Same single keys as the mailbox; the message's own actions run them.
+    final shortcutsReady = detail != null;
+    final withShortcuts = CallbackShortcuts(
+      bindings: shortcutsReady && detail.accountId != null
+          ? {
+              const CharacterActivator('r'): () => _reply(context, detail, strings, all: false),
+              const CharacterActivator('a'): () => _reply(context, detail, strings, all: true),
+              const CharacterActivator('f'): () => context.go(
+                    '/accounts/${detail.accountId ?? accountId}/compose',
+                    extra: ReplyDraft.forward(detail, strings),
+                  ),
+              if (folders != null && currentRole != 'archive' && currentRole != 'all')
+                const CharacterActivator('e'): () => _move('archive'),
+              if (folders != null && currentRole != 'trash')
+                const CharacterActivator('#'): () => _move('trash'),
+            }
+          : const {},
+      child: Focus(autofocus: true, child: content),
+    );
+
     return AppShell(
       selectedDestinationId: mailbox == null
           ? AppShell.accountDestinationId(accountId)
@@ -544,7 +564,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
         if (mailbox == null)
           MailApiClient.messagePath(accountId: accountId, messageId: messageId),
       ],
-      child: content,
+      child: withShortcuts,
     );
   }
 

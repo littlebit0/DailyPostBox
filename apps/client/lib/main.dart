@@ -7,6 +7,7 @@ import 'core/app_menu_bar.dart';
 import 'core/app_router.dart';
 import 'core/app_theme.dart';
 import 'core/i18n/language_controller.dart';
+import 'features/accounts/mail_actions.dart';
 import 'features/message/privacy_settings.dart';
 import 'features/accounts/account_providers.dart';
 import 'features/message/templates.dart';
@@ -24,6 +25,7 @@ Future<void> main() async {
   final privacy = await loadPrivacyPreferences();
   final recentSearches = await loadRecentSearches();
   final markReadOnOpen = await loadMarkReadOnOpen();
+  final swipeActions = await loadSwipeActions();
   final threadView = await loadThreadView();
 
   runApp(
@@ -35,6 +37,7 @@ Future<void> main() async {
         initialPrivacyPreferencesProvider.overrideWithValue(privacy),
         initialRecentSearchesProvider.overrideWithValue(recentSearches),
         initialMarkReadOnOpenProvider.overrideWithValue(markReadOnOpen),
+        initialSwipeActionsProvider.overrideWithValue(swipeActions),
         initialThreadViewProvider.overrideWithValue(threadView),
       ],
       child: const DailyPostBoxApp(),

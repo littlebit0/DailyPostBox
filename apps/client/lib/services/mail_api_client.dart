@@ -524,6 +524,13 @@ class MailApiClient {
         .toList();
   }
 
+  Future<void> unsnoozeMessage({
+    required String accountId,
+    required String messageId,
+  }) async {
+    await _dio.delete('/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/snooze');
+  }
+
   Future<MailRules> fetchMailRules() async {
     final response = await _dio.get<Map<String, dynamic>>('/mail-rules');
     return MailRules.fromJson(response.data ?? const {});
