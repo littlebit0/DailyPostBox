@@ -44,6 +44,7 @@ class _SendApi extends MailApiClient {
     List<String> references = const [],
     ForwardOf? forwardOf,
     int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) async =>
       const SendReceipt('id', Duration(seconds: 5));
 
@@ -372,6 +373,7 @@ class _UndoApi extends _SendApi {
     List<String> references = const [],
     ForwardOf? forwardOf,
     int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) async =>
       SendReceipt('s${++sent}', const Duration(seconds: 30));
 

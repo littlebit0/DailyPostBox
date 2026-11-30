@@ -89,6 +89,7 @@ class _Api extends MailApiClient {
     List<String> references = const [],
     ForwardOf? forwardOf,
     int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) async {
     followUpDaysSent.add(followUpDays);
     return const SendReceipt('s1', Duration.zero);
@@ -211,7 +212,7 @@ void main() {
       (tester) async {
     final (container, _) = await _app(tester);
     final detail = container.listen(
-        messageProvider((messageId: '9', accountId: 'account-1', remoteImages: false)),
+        messageProvider((messageId: '9', accountId: 'account-1', remoteImages: false, mailbox: null)),
         (_, __) {});
     await tester.pumpAndSettle();
     final before = detailLoads;

@@ -4,8 +4,10 @@ import 'package:go_router/go_router.dart';
 
 import '../core/i18n/language_controller.dart';
 import '../features/accounts/account_providers.dart';
+import '../features/accounts/folder_page.dart';
 import '../features/message/failed_sends.dart';
 import '../features/message/pending_sends.dart';
+import '../services/mail_api_client.dart';
 import '../services/mail_cache.dart';
 
 class AppShell extends ConsumerWidget {
@@ -24,6 +26,9 @@ class AppShell extends ConsumerWidget {
   static String accountDestinationId(String accountId) =>
       'mail-account:$accountId';
 
+  static String folderDestinationId(String accountId, String mailbox) =>
+      'mail-folder:$accountId:$mailbox';
+
   final String selectedDestinationId;
   final Widget child;
   final Widget? floatingActionButton;
@@ -36,6 +41,19 @@ class AppShell extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final strings = ref.watch(appStringsProvider);
     final accounts = ref.watch(accountsProvider).asData?.value ?? const [];
+    // Folders are listed only under the open account: one LIST per account in view.
+    bool isOpen(MailAccountSummary account) =>
+        selectedDestinationId == accountDestinationId(account.id) ||
+        selectedDestinationId.startsWith('mail-folder:${account.id}:');
+    List<MailboxSummary> foldersOf(MailAccountSummary account) =>
+        account.incomingProtocol == 'imap' && isOpen(account)
+            ? [
+                for (final folder
+                    in ref.watch(mailboxesProvider(account.id)).valueOrNull ??
+                        const <MailboxSummary>[])
+                  if (folder.role != 'inbox') folder,
+              ]
+            : const [];
     final destinations = [
       _Destination(
         id: managementDestinationId,
@@ -43,7 +61,7 @@ class AppShell extends ConsumerWidget {
         icon: Icons.alternate_email,
         path: '/accounts',
       ),
-      for (final account in accounts)
+      for (final account in accounts) ...[
         _Destination(
           id: accountDestinationId(account.id),
           label: account.emailAddress,
@@ -52,6 +70,15 @@ class AppShell extends ConsumerWidget {
           icon: Icons.mail_outline,
           path: '/accounts/${account.id}/mail',
         ),
+        for (final folder in foldersOf(account))
+          _Destination(
+            id: folderDestinationId(account.id, folder.path),
+            label: strings.mailboxLabel(folder),
+            icon: mailboxIcon(folder.role),
+            path: folderLocation(account.id, folder.path),
+            indent: true,
+          ),
+      ],
       _Destination(
         id: replyLaterDestinationId,
         label: strings.replyLater,
@@ -182,7 +209,11 @@ class _Destination {
     required this.icon,
     required this.path,
     this.subtitle,
+    this.indent = false,
   });
+
+  /// A folder row under its account.
+  final bool indent;
 
   final String id;
   final String label;
@@ -278,7 +309,7 @@ class _SideNavigationItem extends StatelessWidget {
         selected ? scheme.onSecondaryContainer : scheme.onSurface;
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+      margin: EdgeInsets.fromLTRB(destination.indent ? 30 : 10, 2, 10, 2),
       decoration: BoxDecoration(
         color: selected ? scheme.secondaryContainer : Colors.transparent,
         borderRadius: BorderRadius.circular(7),
@@ -287,7 +318,11 @@ class _SideNavigationItem extends StatelessWidget {
         type: MaterialType.transparency,
         borderRadius: BorderRadius.circular(7),
         child: ListTile(
-          minTileHeight: destination.subtitle == null ? 52 : 60,
+          minTileHeight: destination.indent
+              ? 40
+              : destination.subtitle == null
+                  ? 52
+                  : 60,
           minLeadingWidth: 24,
           horizontalTitleGap: 10,
           contentPadding: const EdgeInsets.symmetric(horizontal: 12),
@@ -319,3 +354,12 @@ class _SideNavigationItem extends StatelessWidget {
     );
   }
 }
+
+IconData mailboxIcon(String? role) => switch (role) {
+      'sent' => Icons.send_outlined,
+      'drafts' => Icons.edit_note,
+      'trash' => Icons.delete_outline,
+      'junk' => Icons.report_outlined,
+      'archive' || 'all' => Icons.archive_outlined,
+      _ => Icons.folder_outlined,
+    };

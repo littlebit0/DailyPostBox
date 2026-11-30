@@ -41,6 +41,7 @@ async function setup(failServer = false) {
     fetchMessageContent: async () => {
       throw new Error("unused");
     },
+    fetchMessageSummary: async () => null,
     setMessageFlags: async (_account, message, change) => {
       if (failServer) throw new Error("server down");
       calls.push([message.providerMessageId, change]);

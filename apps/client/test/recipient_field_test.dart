@@ -264,6 +264,7 @@ class _SendRecordingApi extends MailApiClient {
     List<String> references = const [],
     ForwardOf? forwardOf,
     int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) async {
     sent.add(to);
     return const SendReceipt('send-1', Duration.zero);

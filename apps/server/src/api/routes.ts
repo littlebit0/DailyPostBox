@@ -30,6 +30,17 @@ import { answeredInInbox, maxFollowUpDays, type FollowUpStore } from "../workers
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
 import {
+  applyRoleOverrides,
+  targetMailbox,
+  type MailboxInfo
+} from "../mail/mailboxes.js";
+
+const inboxMailbox = "INBOX";
+// Which mailbox a message route refers to; missing means the stored INBOX.
+const mailboxQuery = z.object({ mailbox: z.string().min(1).max(1000).optional() });
+const mailboxRoleNames = ["sent", "drafts", "trash", "junk", "archive"] as const;
+import {
+  maxForwardedBytes,
   resolveForwardedAttachments,
   selectForwardedAttachments
 } from "../mail/forwarding.js";
@@ -41,7 +52,8 @@ import {
 import {
   SearchQueryError,
   parseSearchQuery,
-  toImapSearch
+  toImapSearch,
+  isBadCharsetError
 } from "../mail/searchQuery.js";
 
 const sendSchema = z.object({
@@ -65,10 +77,17 @@ const sendSchema = z.object({
   forwardOf: z.object({
     messageId: z.string().min(1),
     parts: z.array(z.string().regex(/^\d+(\.\d+)*$/)).max(50),
-    includeOriginal: z.boolean().optional()
+    includeOriginal: z.boolean().optional(),
+    mailbox: z.string().min(1).max(1000).optional()
   }).refine((value) => value.parts.length > 0 || value.includeOriginal === true, {
     message: "Nothing to forward"
-  }).optional()
+  }).optional(),
+  // Files picked in the composer, base64 encoded in the request body.
+  attachments: z.array(z.object({
+    filename: z.string().min(1).max(255),
+    contentType: z.string().min(1).max(255).default("application/octet-stream"),
+    data: z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/, "attachment data must be base64")
+  })).max(20).optional()
 });
 
 const pushTokenSchema = z.object({
@@ -184,8 +203,21 @@ export async function registerRoutes(
     ) => Promise<IncomingMessageSummary[]>;
     fetchMessageSummary: (
       account: MailAccount,
-      providerMessageId: string
+      providerMessageId: string,
+      mailbox?: string
     ) => Promise<IncomingMessageSummary | null>;
+    listMailboxes: (account: MailAccount) => Promise<MailboxInfo[]>;
+    listMailboxMessages: (
+      account: MailAccount,
+      mailbox: string
+    ) => Promise<IncomingMessageSummary[]>;
+    /** Resolves to the message's UID in the destination, if the server says. */
+    moveMessage: (
+      account: MailAccount,
+      message: IncomingMessageSummary,
+      destination: string
+    ) => Promise<string | undefined>;
+    deleteMessage: (account: MailAccount, message: IncomingMessageSummary) => Promise<void>;
     startAccountSync: (account: MailAccount) => Promise<void>;
     resumeAccountSync: (account: MailAccount) => Promise<void>;
     stopAccountSync: (accountId: string) => Promise<void>;
@@ -202,7 +234,12 @@ export async function registerRoutes(
       return message;
     }
     const updated = { ...message, unsubscribe: content.unsubscribe };
-    await deps.accounts.saveIncomingMessage(updated);
+    // A move or reconcile may have dropped it while the body loaded; saving would restore it.
+    const stillStored = (await deps.accounts.listInbox(demoUserId)).some(
+      (item) => item.accountId === message.accountId &&
+        item.providerMessageId === message.providerMessageId
+    );
+    if (stillStored) await deps.accounts.saveIncomingMessage(updated);
     return updated;
   }
   // Hides pending snoozes and floats woken messages to the top.
@@ -212,6 +249,26 @@ export async function registerRoutes(
       deps.snoozes.sortTime(b.accountId, b.providerMessageId, b.receivedAt) -
       deps.snoozes.sortTime(a.accountId, a.providerMessageId, a.receivedAt)
     );
+  // Stored INBOX mail first; other mailboxes and search results are read live
+  // from IMAP behind the search gate and never imported.
+  async function findMessage(
+    request: FastifyRequest,
+    account: MailAccount,
+    messageId: string,
+    mailbox?: string
+  ): Promise<{ message: IncomingMessageSummary; stored: boolean } | null> {
+    if (mailbox === undefined || mailbox === inboxMailbox) {
+      const stored = (await deps.accounts.listInbox(demoUserId)).find(
+        (item) => item.accountId === account.id && item.providerMessageId === messageId
+      );
+      if (stored) return { message: stored, stored: true };
+    }
+    if (account.incomingProtocol !== "imap" || !canReadUnstoredMail(request)) return null;
+    const fetched = await deps.fetchMessageSummary(account, messageId, mailbox ?? inboxMailbox);
+    return fetched ? { message: fetched, stored: false } : null;
+  }
+  const accountMailboxes = async (account: MailAccount) =>
+    applyRoleOverrides(await deps.listMailboxes(account), account.mailboxRoles);
   const sendQueue =
     deps.sendQueue ??
     new SendQueue(deps.sender, (error) => app.log.error({ err: error }, "mail send failed"));
@@ -472,6 +529,79 @@ export async function registerRoutes(
       }));
   });
 
+  app.get("/accounts/:id/mailboxes", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const account = await deps.accounts.getAccount(params.id);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    if (account.incomingProtocol !== "imap") {
+      return reply.code(400).send({ error: "Mailboxes need an IMAP account." });
+    }
+    return accountMailboxes(account);
+  });
+
+  // Mail outside INBOX is not stored, so this reads the server like search does.
+  app.get("/accounts/:id/mailboxes/messages", async (request, reply) => {
+    if (!canReadUnstoredMail(request)) {
+      return reply.code(403).send({ error: "Other mailboxes are only available locally." });
+    }
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const { mailbox } = z.object({ mailbox: z.string().min(1).max(1000) }).parse(request.query);
+    const account = await deps.accounts.getAccount(params.id);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    if (account.incomingProtocol !== "imap") {
+      return reply.code(400).send({ error: "Mailboxes need an IMAP account." });
+    }
+    if (!(await deps.listMailboxes(account)).some((item) => item.path === mailbox)) {
+      return reply.code(404).send({ error: "Mailbox not found" });
+    }
+    const messages = await deps.listMailboxMessages(account, mailbox);
+    return messages.map((message) => ({
+      ...message,
+      id: message.providerMessageId,
+      receivedAt: message.receivedAt.toISOString(),
+      ...flagState(message)
+    }));
+  });
+
+  // Fixes a wrong folder guess, e.g. a server without SPECIAL-USE.
+  app.put("/accounts/:id/mailbox-roles", async (request, reply) => {
+    const params = z.object({ id: z.string() }).parse(request.params);
+    const body = z.object({
+      role: z.enum(mailboxRoleNames),
+      mailbox: z.string().min(1).max(1000).nullable()
+    }).parse(request.body);
+    const account = await deps.accounts.getAccount(params.id);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    if (account.incomingProtocol !== "imap") {
+      return reply.code(400).send({ error: "Mailboxes need an IMAP account." });
+    }
+    const roles = { ...account.mailboxRoles };
+    // A folder has one role; drop any other role already pointing at it.
+    for (const role of mailboxRoleNames) {
+      if (body.mailbox !== null && roles[role] === body.mailbox) delete roles[role];
+    }
+    if (body.mailbox === null) {
+      delete roles[body.role];
+    } else {
+      const mailboxes = await deps.listMailboxes(account);
+      if (body.mailbox.toUpperCase() === inboxMailbox ||
+        !mailboxes.some((item) => item.path === body.mailbox)) {
+        return reply.code(400).send({ error: "Mailbox not found" });
+      }
+      roles[body.role] = body.mailbox;
+    }
+    account.mailboxRoles = Object.keys(roles).length > 0 ? roles : undefined;
+    account.updatedAt = new Date();
+    await deps.accounts.updateAccount(account);
+    return accountMailboxes(account);
+  });
+
   app.get("/accounts/:id/search", async (request, reply) => {
     if (!canReadUnstoredMail(request)) {
       return reply.code(403).send({ error: "Search is only available locally." });
@@ -489,7 +619,7 @@ export async function registerRoutes(
 
     let query: SearchObject;
     try {
-      query = toImapSearch(parseSearchQuery(q));
+      query = toImapSearch(parseSearchQuery(q), { gmail: account.providerId === "gmail" });
     } catch (error) {
       if (error instanceof SearchQueryError) {
         return reply.code(400).send({ error: error.message });
@@ -497,7 +627,18 @@ export async function registerRoutes(
       throw error;
     }
 
-    const messages = await deps.searchMessages(account, query);
+    let messages: IncomingMessageSummary[];
+    try {
+      messages = await deps.searchMessages(account, query);
+    } catch (error) {
+      if (isBadCharsetError(error)) {
+        return reply.code(400).send({
+          error: "This mail server cannot search non-English text.",
+          code: "bad_charset"
+        });
+      }
+      throw error;
+    }
     return messages
       .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
       .map((message) => ({
@@ -518,22 +659,18 @@ export async function registerRoutes(
       return reply.code(404).send({ error: "Account not found" });
     }
 
-    const messages = await deps.accounts.listInbox(demoUserId);
-    const stored = messages.find(
-      (item) => item.accountId === params.accountId &&
-        item.providerMessageId === params.messageId
-    );
-    // Search results can point at mail that was never imported.
-    const fetched = stored ?? (account.incomingProtocol === "imap" && canReadUnstoredMail(request)
-      ? await deps.fetchMessageSummary(account, params.messageId)
-      : null);
-    if (!fetched) {
+    const { mailbox } = mailboxQuery.parse(request.query);
+    // Search results and other mailboxes can point at mail that was never imported.
+    const found = await findMessage(request, account, params.messageId, mailbox);
+    if (!found) {
       return reply.code(404).send({ error: "Message not found" });
     }
 
-    const content = await deps.fetchMessageContent(account, fetched);
+    const content = await deps.fetchMessageContent(account, found.message);
     // Only stored mail is backfilled; saving a search-only result would import it.
-    const message = stored ? await backfillUnsubscribe(stored, content) : fetched;
+    const message = found.stored
+      ? await backfillUnsubscribe(found.message, content)
+      : found.message;
 
     return {
       ...message,
@@ -576,23 +713,96 @@ export async function registerRoutes(
     if (!account || account.userId !== demoUserId) {
       return reply.code(404).send({ error: "Account not found" });
     }
-    const messages = await deps.accounts.listInbox(demoUserId);
-    const message = messages.find(
-      (item) => item.accountId === params.accountId &&
-        item.providerMessageId === params.messageId
-    );
-    if (!message) {
+    const { mailbox } = mailboxQuery.parse(request.query);
+    const found = await findMessage(request, account, params.messageId, mailbox);
+    if (!found) {
       return reply.code(404).send({ error: "Message not found" });
     }
+    const { message } = found;
 
     // Server first: the local copy only changes once the mail server accepted it.
     await deps.setMessageFlags(account, message, change);
-    await deps.accounts.updateMessageFlags(
-      params.accountId,
-      params.messageId,
-      change
-    );
+    if (found.stored) {
+      await deps.accounts.updateMessageFlags(
+        params.accountId,
+        params.messageId,
+        change
+      );
+    }
     return flagState({ ...message, ...change });
+  });
+
+  // Archive, trash and move go to the mail server first; the stored copy is
+  // dropped only after the server accepted it. Permanent delete is only
+  // offered inside the trash, so a wrong folder guess never destroys mail.
+  app.post("/accounts/:accountId/messages/:messageId/move", async (request, reply) => {
+    const params = z.object({
+      accountId: z.string(),
+      messageId: z.string()
+    }).parse(request.params);
+    const body = z.discriminatedUnion("action", [
+      z.object({ action: z.literal("archive") }),
+      z.object({ action: z.literal("trash") }),
+      z.object({ action: z.literal("delete") }),
+      z.object({ action: z.literal("move"), destination: z.string().min(1).max(1000) })
+    ]).parse(request.body);
+    const account = await deps.accounts.getAccount(params.accountId);
+    if (!account || account.userId !== demoUserId) {
+      return reply.code(404).send({ error: "Account not found" });
+    }
+    if (account.incomingProtocol !== "imap") {
+      return reply.code(501).send({ error: "Moving mail needs an IMAP account." });
+    }
+    const { mailbox } = mailboxQuery.parse(request.query);
+    const found = await findMessage(request, account, params.messageId, mailbox);
+    if (!found) {
+      return reply.code(404).send({ error: "Message not found" });
+    }
+    const { message } = found;
+    const mailboxes = await accountMailboxes(account);
+    const source = mailboxes.find((item) => item.path === message.mailbox);
+
+    let destination: MailboxInfo | undefined;
+    if (body.action === "delete") {
+      if (source?.role !== "trash") {
+        return reply.code(400).send({
+          error: "Permanent delete is only allowed in the trash.",
+          code: "not_in_trash"
+        });
+      }
+      await deps.deleteMessage(account, message);
+    } else {
+      destination = body.action === "move"
+        ? mailboxes.find((item) => item.path === body.destination)
+        : targetMailbox(mailboxes, body.action);
+      if (!destination) {
+        return reply.code(409).send({
+          error: body.action === "move" ? "Mailbox not found" : `No ${body.action} mailbox`,
+          code: "no_mailbox"
+        });
+      }
+      if (destination.path === message.mailbox) {
+        return reply.code(400).send({ error: "The message is already there.", code: "same_mailbox" });
+      }
+      const newUid = await deps.moveMessage(account, message, destination.path);
+      // Mail the user moved back to INBOX is stored now: the sync's
+      // "skip older mail" rule would otherwise drop it for good.
+      if (destination.path.toUpperCase() === inboxMailbox && newUid) {
+        try {
+          const summary = await deps.fetchMessageSummary(account, newUid, destination.path);
+          if (summary) await deps.accounts.saveIncomingMessage(summary);
+        } catch (error) {
+          // The move itself succeeded; the next sync may still pick it up.
+          request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "moved mail not stored");
+        }
+      }
+    }
+
+    if (found.stored) {
+      await deps.accounts.deleteMessage(account.id, message.providerMessageId);
+      await deps.snoozes.cancel(account.id, message.providerMessageId);
+    }
+    return { mailbox: destination?.path ?? null };
   });
 
   app.post("/accounts/:accountId/messages/:messageId/summary", async (request, reply) => {
@@ -612,14 +822,9 @@ export async function registerRoutes(
     if (!account || account.userId !== demoUserId) {
       return reply.code(404).send({ error: "Account not found" });
     }
-    const messages = await deps.accounts.listInbox(demoUserId);
+    const { mailbox } = mailboxQuery.parse(request.query);
     // Search-only results are read from IMAP like the detail route, never imported.
-    const message = messages.find(
-      (item) => item.accountId === params.accountId &&
-        item.providerMessageId === params.messageId
-    ) ?? (account.incomingProtocol === "imap" && canReadUnstoredMail(request)
-      ? await deps.fetchMessageSummary(account, params.messageId)
-      : null);
+    const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
     if (!message) {
       return reply.code(404).send({ error: "Message not found" });
     }
@@ -653,15 +858,10 @@ export async function registerRoutes(
         return reply.code(404).send({ error: "Account not found" });
       }
 
-      const messages = await deps.accounts.listInbox(demoUserId);
+      const { mailbox } = mailboxQuery.parse(request.query);
       // Search results can point at mail that was never imported; this route
       // is already local-only, and canReadUnstoredMail keeps the search gate.
-      const message = messages.find(
-        (item) => item.accountId === params.accountId &&
-          item.providerMessageId === params.messageId
-      ) ?? (account.incomingProtocol === "imap" && canReadUnstoredMail(request)
-        ? await deps.fetchMessageSummary(account, params.messageId)
-        : null);
+      const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
       if (!message) {
         return reply.code(404).send({ error: "Message not found" });
       }
@@ -820,9 +1020,10 @@ export async function registerRoutes(
     return reply.code(204).send();
   });
 
-  // 10 MiB: explicit cap on the send body (Fastify default is 1 MiB).
-  app.post("/mail/send", { bodyLimit: 10 * 1024 * 1024 }, async (request, reply) => {
-    const { delaySeconds, ...parsed } = sendSchema.parse(request.body);
+  // 36 MiB: room for 25 MB of base64 attachments plus the text
+  // (Fastify's default is 1 MiB).
+  app.post("/mail/send", { bodyLimit: 36 * 1024 * 1024 }, async (request, reply) => {
+    const { delaySeconds, attachments: uploads, ...parsed } = sendSchema.parse(request.body);
     // Kept in the draft so a failed send's recovery keeps the reminder.
     const followUpDays = parsed.followUpDays;
     const draft = parsed as OutgoingMessageDraft;
@@ -830,6 +1031,26 @@ export async function registerRoutes(
 
     if (!account) {
       return reply.code(404).send({ error: "Account not found" });
+    }
+
+    if (uploads?.length) {
+      if (account.userId !== demoUserId) {
+        return reply.code(404).send({ error: "Account not found" });
+      }
+      draft.attachments = uploads.map((item) => {
+        const content = Buffer.from(item.data, "base64");
+        return {
+          filename: item.filename,
+          contentType: item.contentType,
+          size: content.length,
+          content
+        };
+      });
+    }
+    const uploadedBytes = (draft.attachments ?? []).reduce((sum, item) => sum + item.size, 0);
+    // One cap for everything the message carries (Gmail's 25 MB limit).
+    if (uploadedBytes > maxForwardedBytes) {
+      return reply.code(413).send({ error: "Attachments are too large", code: "too_large" });
     }
 
     let prepare: ((queued: OutgoingMessageDraft) => Promise<OutgoingMessageDraft>) | undefined;
@@ -841,32 +1062,41 @@ export async function registerRoutes(
       if (account.userId !== demoUserId) {
         return reply.code(404).send({ error: "Account not found" });
       }
-      const { messageId, includeOriginal } = draft.forwardOf;
+      const { messageId, includeOriginal, mailbox } = draft.forwardOf;
       // original.eml already carries every attachment; separate parts would duplicate them.
       const parts = includeOriginal ? [] : draft.forwardOf.parts;
-      const original = (await deps.accounts.listInbox(demoUserId)).find(
-        (item) => item.accountId === account.id && item.providerMessageId === messageId
-      ) ?? (account.incomingProtocol === "imap" && canReadUnstoredMail(request)
-        ? await deps.fetchMessageSummary(account, messageId)
-        : null);
+      const original = (await findMessage(request, account, messageId, mailbox))?.message;
       if (!original) {
         return reply.code(404).send({ error: "Message not found" });
       }
       const content = await deps.fetchMessageContent(account, original);
-      const selected = selectForwardedAttachments(content.attachments, parts);
+      const selected = selectForwardedAttachments(
+        content.attachments,
+        parts,
+        maxForwardedBytes - uploadedBytes
+      );
       if ("error" in selected) {
         return reply.code(selected.status).send({ error: selected.error });
       }
-      draft.forwardOf = { messageId, parts, includeOriginal, attachments: selected.attachments };
+      draft.forwardOf = {
+        messageId,
+        parts,
+        includeOriginal,
+        mailbox,
+        attachments: selected.attachments
+      };
       prepare = (queued) => resolveForwardedAttachments(
         queued,
         (part) => deps.downloadAttachment(account, original, part),
-        undefined,
+        maxForwardedBytes - uploadedBytes,
         () => deps.downloadMessageSource(account, original)
       );
     }
 
     let queued: { id: string; sendAt: Date };
+    // Only the logger outlives this handler: capturing `request` would keep its
+    // body (base64 attachments) alive as long as the queue keeps the entry.
+    const log = request.log;
     try {
       queued = sendQueue.enqueue(account, draft, delaySeconds, async (result) => {
         try {
@@ -896,7 +1126,7 @@ export async function registerRoutes(
         } catch (error) {
           // The mail already went out; a failed contact save must not invite a resend.
           // Log only the error code, never addresses or message content.
-          request.log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
+          log.warn({ code: (error as NodeJS.ErrnoException).code }, "Failed to save sent recipients");
         }
       }, prepare);
     } catch (error) {
@@ -944,10 +1174,9 @@ export async function registerRoutes(
         return reply.code(404).send({ error: "Account not found" });
       }
 
-      const message = (await deps.accounts.listInbox(demoUserId)).find(
-        (item) => item.accountId === params.accountId &&
-          item.providerMessageId === params.messageId
-      );
+      const { mailbox } = mailboxQuery.parse(request.query);
+      // Mailbox-aware: the same UID in INBOX is another message with another list.
+      const message = (await findMessage(request, account, params.messageId, mailbox))?.message;
       if (!message) {
         return reply.code(404).send({ error: "Message not found" });
       }
