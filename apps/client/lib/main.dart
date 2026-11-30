@@ -7,6 +7,7 @@ import 'core/app_menu_bar.dart';
 import 'core/app_router.dart';
 import 'core/app_theme.dart';
 import 'core/i18n/language_controller.dart';
+import 'features/accounts/account_providers.dart';
 import 'services/badge_service.dart';
 import 'services/push_service.dart';
 
@@ -17,12 +18,14 @@ Future<void> main() async {
   final pushService = PushService();
   await pushService.initialize();
   final language = await loadSavedLanguage();
+  final markReadOnOpen = await loadMarkReadOnOpen();
 
   runApp(
     ProviderScope(
       overrides: [
         pushServiceProvider.overrideWithValue(pushService),
         initialLanguageProvider.overrideWithValue(language),
+        initialMarkReadOnOpenProvider.overrideWithValue(markReadOnOpen),
       ],
       child: const DailyPostBoxApp(),
     ),
