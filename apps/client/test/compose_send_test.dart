@@ -40,9 +40,13 @@ class _SendingApi extends MailApiClient {
     required String body,
     int delaySeconds = 5,
     List<String> cc = const [],
+    List<String> bcc = const [],
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
+    int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) {
     sent.add(to);
     forwarded.add(forwardOf);

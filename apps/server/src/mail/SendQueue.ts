@@ -42,12 +42,16 @@ interface Entry {
   error?: string;
   timer?: NodeJS.Timeout;
   sending?: Promise<void>;
+  /** Talking to SMTP now (a slot was acquired); before that it can still be cancelled. */
+  inFlight?: boolean;
+  key?: string;
   run: () => Promise<void>;
 }
 
 // shortcut: queue lives in memory; pending mail is flushed on shutdown, but a crash loses it. Persist with scheduled send (issue #34 stage 2).
 export class SendQueue {
   private readonly entries = new Map<string, Entry>();
+  private readonly keys = new Map<string, string>();
   private readonly limits: SendQueueLimits;
   private activeSends = 0;
   private readonly waiters: Array<() => void> = [];
@@ -83,7 +87,9 @@ export class SendQueue {
     /** Runs after a successful send; must not throw (the mail is already out). */
     onSent?: (result: SendResult) => Promise<void>,
     /** Builds the mail actually sent (e.g. fetches forwarded attachments); a throw fails the send. */
-    prepare?: (draft: OutgoingMessageDraft) => Promise<OutgoingMessageDraft>
+    prepare?: (draft: OutgoingMessageDraft) => Promise<OutgoingMessageDraft>,
+    /** A client retry with the same key gets this entry back (see [byKey]). */
+    idempotencyKey?: string
   ): { id: string; sendAt: Date } {
     if (this.entries.size >= this.limits.maxEntries) throw new SendQueueFullError();
     let pendingForAccount = 0;
@@ -107,6 +113,12 @@ export class SendQueue {
         entry.status = "sending";
         entry.sending = (async () => {
           await this.acquire();
+          // Its account was deleted while it waited for a slot.
+          if (entry.status === "cancelled") {
+            this.release();
+            return;
+          }
+          entry.inFlight = true;
           let result: SendResult | undefined;
           try {
             result = await this.sender.send(account, prepare ? await prepare(draft) : draft);
@@ -119,6 +131,10 @@ export class SendQueue {
             this.release();
           }
           entry.settled = true;
+          // The bytes are not needed after the attempt; a failed draft keeps
+          // names only. Cleared in place: this closure and the prepared copy
+          // share these objects, so a copy would leave the buffers reachable.
+          for (const item of draft.attachments ?? []) delete item.content;
           this.expire(id);
           if (result) await onSent?.(result);
         })();
@@ -127,6 +143,10 @@ export class SendQueue {
     };
     entry.timer = setTimeout(() => void entry.run(), delaySeconds * 1000);
     this.entries.set(id, entry);
+    if (idempotencyKey) {
+      entry.key = `${account.id}\u0000${idempotencyKey}`;
+      this.keys.set(entry.key, id);
+    }
     return { id, sendAt: entry.sendAt };
   }
 
@@ -143,7 +163,18 @@ export class SendQueue {
   }
 
   private expire(id: string): void {
-    setTimeout(() => this.entries.delete(id), this.retainMs).unref();
+    setTimeout(() => {
+      const key = this.entries.get(id)?.key;
+      if (key && this.keys.get(key) === id) this.keys.delete(key);
+      this.entries.delete(id);
+    }, this.retainMs).unref();
+  }
+
+  /** The send queued earlier for this account with [idempotencyKey], while it is kept. */
+  byKey(accountId: string, idempotencyKey: string): { id: string; sendAt: Date } | undefined {
+    const id = this.keys.get(`${accountId}\u0000${idempotencyKey}`);
+    const entry = id ? this.entries.get(id) : undefined;
+    return id && entry ? { id, sendAt: entry.sendAt } : undefined;
   }
 
   /** Returns undefined for unknown id, otherwise the status after the attempt. */
@@ -154,9 +185,35 @@ export class SendQueue {
       clearTimeout(entry.timer);
       entry.status = "cancelled";
       entry.settled = true;
+      // Same objects as the run closure's draft, so this frees the buffers.
+      for (const item of entry.draft.attachments ?? []) delete item.content;
       this.expire(id);
     }
     return entry.status;
+  }
+
+  /** Sends of this account still held in memory (waiting, or kept after an attempt). */
+  countAccount(accountId: string): number {
+    return [...this.entries.values()].filter((entry) => entry.accountId === accountId).length;
+  }
+
+  /**
+   * Drops an account's queued mail when the account is deleted: waiting sends
+   * are cancelled (also ones queued for a send slot), and settled ones lose
+   * their kept draft. A send already talking to SMTP cannot be stopped; its
+   * entry expires as usual.
+   */
+  removeAccount(accountId: string): void {
+    for (const [id, entry] of this.entries) {
+      if (entry.accountId !== accountId) continue;
+      if (entry.inFlight && !entry.settled) continue;
+      clearTimeout(entry.timer);
+      entry.status = "cancelled";
+      entry.settled = true;
+      this.entries.delete(id);
+      // A retry with the old key must not find the dropped send.
+      if (entry.key && this.keys.get(entry.key) === id) this.keys.delete(entry.key);
+    }
   }
 
   /** Send everything still waiting (server shutdown). */

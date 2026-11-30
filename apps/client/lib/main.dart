@@ -8,7 +8,12 @@ import 'core/app_menu_bar.dart';
 import 'core/app_router.dart';
 import 'core/app_theme.dart';
 import 'core/i18n/language_controller.dart';
+import 'features/accounts/mail_actions.dart';
+import 'features/message/privacy_settings.dart';
+import 'features/accounts/account_providers.dart';
+import 'features/message/templates.dart';
 import 'services/badge_service.dart';
+import 'services/offline_queue.dart';
 import 'services/push_service.dart';
 
 Future<void> main() async {
@@ -19,6 +24,12 @@ Future<void> main() async {
   await pushService.initialize();
   final language = await loadSavedLanguage();
   final aiConsent = await loadAiConsent();
+  final templates = await loadTemplates();
+  final privacy = await loadPrivacyPreferences();
+  final recentSearches = await loadRecentSearches();
+  final markReadOnOpen = await loadMarkReadOnOpen();
+  final swipeActions = await loadSwipeActions();
+  final threadView = await loadThreadView();
 
   runApp(
     ProviderScope(
@@ -26,6 +37,12 @@ Future<void> main() async {
         pushServiceProvider.overrideWithValue(pushService),
         initialLanguageProvider.overrideWithValue(language),
         initialAiConsentProvider.overrideWithValue(aiConsent),
+        initialTemplatesProvider.overrideWithValue(templates),
+        initialPrivacyPreferencesProvider.overrideWithValue(privacy),
+        initialRecentSearchesProvider.overrideWithValue(recentSearches),
+        initialMarkReadOnOpenProvider.overrideWithValue(markReadOnOpen),
+        initialSwipeActionsProvider.overrideWithValue(swipeActions),
+        initialThreadViewProvider.overrideWithValue(threadView),
       ],
       child: const DailyPostBoxApp(),
     ),
@@ -41,6 +58,8 @@ class DailyPostBoxApp extends ConsumerWidget {
     final language = ref.watch(languageControllerProvider);
     final strings = ref.watch(appStringsProvider);
     ref.watch(badgeSyncProvider);
+    ref.watch(offlineFlushProvider);
+    ref.watch(pushWiringProvider);
 
     return MaterialApp.router(
       title: strings.appTitle,

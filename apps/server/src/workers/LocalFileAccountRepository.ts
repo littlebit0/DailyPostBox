@@ -2,7 +2,13 @@ import { dirname } from "node:path";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import type { IncomingMessageSummary, MailAccount, MessageFlagChange } from "../domain/types.js";
 import type { PushTarget } from "../notifications/PushNotifier.js";
-import { addSentRecipients, type AccountRepository, type SentRecipient } from "./AccountRepository.js";
+import {
+  addSentRecipients,
+  applyChangesTo,
+  type AccountRepository,
+  type MessageChanges,
+  type SentRecipient
+} from "./AccountRepository.js";
 
 type StoredAccount = Omit<MailAccount, "createdAt" | "updatedAt" | "lastSyncedAt"> & {
   createdAt: string;
@@ -10,8 +16,9 @@ type StoredAccount = Omit<MailAccount, "createdAt" | "updatedAt" | "lastSyncedAt
   lastSyncedAt?: string;
 };
 
-type StoredMessage = Omit<IncomingMessageSummary, "receivedAt"> & {
+type StoredMessage = Omit<IncomingMessageSummary, "receivedAt" | "arrivedAt"> & {
   receivedAt: string;
+  arrivedAt?: string;
 };
 
 type StoredSentRecipient = Omit<SentRecipient, "lastSentAt"> & { lastSentAt: string };
@@ -165,6 +172,17 @@ export class LocalFileAccountRepository implements AccountRepository {
     await this.persist();
   }
 
+  async deleteMessage(accountId: string, providerMessageId: string): Promise<void> {
+    await this.ensureLoaded();
+    if (!this.messages.delete(`${accountId}:${providerMessageId}`)) return;
+    await this.persist();
+  }
+
+  async applyMessageChanges(accountId: string, changes: MessageChanges): Promise<void> {
+    await this.ensureLoaded();
+    if (applyChangesTo(this.messages, accountId, changes)) await this.persist();
+  }
+
   private async ensureLoaded(): Promise<void> {
     this.loadPromise ??= this.load();
     await this.loadPromise;
@@ -191,7 +209,11 @@ export class LocalFileAccountRepository implements AccountRepository {
         if (message.providerMessageId === `welcome-${message.accountId}`) {
           continue;
         }
-        const hydrated = { ...message, receivedAt: new Date(message.receivedAt) };
+        const hydrated: IncomingMessageSummary = {
+          ...message,
+          receivedAt: new Date(message.receivedAt),
+          arrivedAt: message.arrivedAt ? new Date(message.arrivedAt) : undefined
+        };
         this.messages.set(messageKey(hydrated), hydrated);
       }
     } catch (error) {
@@ -228,7 +250,8 @@ export class LocalFileAccountRepository implements AccountRepository {
         })),
         messages: [...this.messages.values()].map((message) => ({
           ...message,
-          receivedAt: message.receivedAt.toISOString()
+          receivedAt: message.receivedAt.toISOString(),
+          arrivedAt: message.arrivedAt?.toISOString()
         })),
         pushTargets: this.pushTargets,
         sentRecipients: [...this.sentRecipients.values()].map((item) => ({

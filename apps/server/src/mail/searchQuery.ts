@@ -2,7 +2,12 @@ import type { SearchObject } from "imapflow";
 
 export interface ParsedSearchQuery {
   from?: string;
+  to?: string;
   subject?: string;
+  body?: string;
+  hasAttachment?: boolean;
+  unread?: boolean;
+  starred?: boolean;
   after?: Date;
   before?: Date;
   text?: string;
@@ -34,10 +39,42 @@ export function parseSearchQuery(query: string): ParsedSearchQuery {
     const value = match[2] ?? match[3] ?? "";
     switch (key) {
       case "from":
-        parsed.from = value;
+        // An empty value (e.g. from:"") is no condition at all.
+        if (value) parsed.from = value;
+        break;
+      case "to":
+        // An empty value (e.g. to:"") is no condition at all.
+        if (value) parsed.to = value;
         break;
       case "subject":
-        parsed.subject = value;
+        // An empty value (e.g. subject:"") is no condition at all.
+        if (value) parsed.subject = value;
+        break;
+      case "body":
+        // An empty value (e.g. body:"") is no condition at all.
+        if (value) parsed.body = value;
+        break;
+      case "has":
+        if (value.toLowerCase() !== "attachment") {
+          throw new SearchQueryError(`Unknown has: value: ${value} (use has:attachment)`);
+        }
+        parsed.hasAttachment = true;
+        break;
+      case "is":
+        switch (value.toLowerCase()) {
+          case "unread":
+            parsed.unread = true;
+            break;
+          case "read":
+            parsed.unread = false;
+            break;
+          case "starred":
+          case "flagged":
+            parsed.starred = true;
+            break;
+          default:
+            throw new SearchQueryError(`Unknown is: value: ${value} (use unread, read or starred)`);
+        }
         break;
       case "after":
         parsed.after = parseDate(value);
@@ -53,22 +90,47 @@ export function parseSearchQuery(query: string): ParsedSearchQuery {
 
   const text = words.join(" ").trim();
   if (text) parsed.text = text;
-  if (!parsed.from && !parsed.subject && !parsed.after && !parsed.before &&
-      !parsed.text) {
+  const { text: _text, ...conditions } = parsed;
+  if (Object.keys(conditions).length === 0 && !parsed.text) {
     throw new SearchQueryError("Search query is empty");
   }
   return parsed;
 }
 
-// Plain text matches the subject OR the sender; every other condition is ANDed.
-export function toImapSearch(parsed: ParsedSearchQuery): SearchObject {
+// Plain text matches the subject, the sender OR the body; every other
+// condition is ANDed. Non-ASCII text makes imapflow send CHARSET UTF-8.
+export function toImapSearch(
+  parsed: ParsedSearchQuery,
+  options: { gmail?: boolean } = {}
+): SearchObject {
   const search: SearchObject = {};
   if (parsed.from) search.from = parsed.from;
+  if (parsed.to) search.to = parsed.to;
   if (parsed.subject) search.subject = parsed.subject;
+  if (parsed.body) search.body = parsed.body;
   if (parsed.after) search.since = parsed.after;
   if (parsed.before) search.before = parsed.before;
+  if (parsed.unread !== undefined) search.seen = !parsed.unread;
+  if (parsed.starred) search.flagged = true;
+  if (parsed.hasAttachment) {
+    // IMAP has no attachment search. Gmail's own search knows; elsewhere a
+    // multipart/mixed message is the usual sign (shortcut: misses rare
+    // attachments sent as multipart/related, upgrade with BODYSTRUCTURE checks).
+    if (options.gmail) {
+      search.gmraw = "has:attachment";
+    } else {
+      search.header = { "content-type": "multipart/mixed" };
+    }
+  }
   if (parsed.text) {
-    search.or = [{ subject: parsed.text }, { from: parsed.text }];
+    search.or = [{ subject: parsed.text }, { from: parsed.text }, { body: parsed.text }];
   }
   return search;
+}
+
+/** Servers that cannot search non-ASCII text answer NO [BADCHARSET]. */
+export function isBadCharsetError(error: unknown): boolean {
+  const record = error as { responseText?: string; message?: string; serverResponseCode?: string };
+  return [record?.serverResponseCode, record?.responseText, record?.message]
+    .some((value) => typeof value === "string" && /BADCHARSET/i.test(value));
 }

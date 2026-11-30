@@ -92,11 +92,18 @@ export function withThreadInfo<T extends IncomingMessageSummary>(
     return { ...message, threadId };
   });
   const counts = new Map<string, number>();
-  for (const { threadId } of withIds) {
-    if (threadId) counts.set(threadId, (counts.get(threadId) ?? 0) + 1);
+  // Screening mail stays out of normal conversations, so their count skips it;
+  // a screening row (shown in the screening tab) counts the whole thread.
+  const settledCounts = new Map<string, number>();
+  for (const { threadId, screening } of withIds) {
+    if (!threadId) continue;
+    counts.set(threadId, (counts.get(threadId) ?? 0) + 1);
+    if (!screening) settledCounts.set(threadId, (settledCounts.get(threadId) ?? 0) + 1);
   }
   return withIds.map((message) => ({
     ...message,
-    threadCount: message.threadId ? counts.get(message.threadId)! : 1
+    threadCount: !message.threadId ? 1
+      : message.screening ? counts.get(message.threadId)!
+      : settledCounts.get(message.threadId)!
   }));
 }

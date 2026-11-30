@@ -21,6 +21,8 @@ const envSchema = z.object({
   APNS_TEAM_ID: z.string().optional(),
   APNS_TOPIC: z.string().default("com.dailypostbox.app"),
   APNS_PRODUCTION: z.enum(["true", "false"]).default("false"),
+  // Firebase service account JSON key; enables Android push (FCM HTTP v1).
+  FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
   OAUTH_REDIRECT_BASE_URL: z.string().url().default("https://api.dailypostbox.com"),
   GOOGLE_OAUTH_CLIENT_ID: z.string().optional(),
   GOOGLE_OAUTH_CLIENT_SECRET: z.string().optional(),

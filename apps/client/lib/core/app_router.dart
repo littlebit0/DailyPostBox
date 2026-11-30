@@ -4,10 +4,13 @@ import 'package:go_router/go_router.dart';
 
 import '../features/accounts/account_mailbox_page.dart';
 import '../features/accounts/accounts_page.dart';
+import '../features/accounts/folder_page.dart';
 import '../features/accounts/thread_page.dart';
 import '../features/message/compose_page.dart';
 import '../features/message/message_page.dart';
 import '../features/message/reply_draft.dart';
+import '../features/message/reply_later_page.dart';
+import '../features/message/scheduled_page.dart';
 import '../features/settings/settings_page.dart';
 import '../services/mail_api_client.dart';
 
@@ -36,6 +39,21 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         ),
       ),
       GoRoute(
+        path: '/accounts/:accountId/folder',
+        redirect: (context, state) =>
+            state.uri.queryParameters['mailbox'] == null
+                ? '/accounts/${state.pathParameters['accountId']}/mail'
+                : null,
+        pageBuilder: (context, state) => _verticalPage(
+          state: state,
+          disableTransition: true,
+          child: FolderPage(
+            accountId: state.pathParameters['accountId']!,
+            mailbox: state.uri.queryParameters['mailbox']!,
+          ),
+        ),
+      ),
+      GoRoute(
         path: '/accounts/:accountId/threads/:threadId',
         pageBuilder: (context, state) => _verticalPage(
           state: state,
@@ -43,6 +61,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           child: ThreadPage(
             accountId: state.pathParameters['accountId']!,
             threadId: state.pathParameters['threadId']!,
+            screening: state.uri.queryParameters['screening'] == 'true',
           ),
         ),
       ),
@@ -54,6 +73,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           child: MessagePage(
             accountId: state.pathParameters['accountId']!,
             messageId: state.pathParameters['messageId']!,
+            mailbox: state.uri.queryParameters['mailbox'],
           ),
         ),
       ),
@@ -84,6 +104,22 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => _verticalPage(
           state: state,
           child: const ComposePage(),
+        ),
+      ),
+      GoRoute(
+        path: '/reply-later',
+        pageBuilder: (context, state) => _verticalPage(
+          state: state,
+          disableTransition: true,
+          child: const ReplyLaterPage(),
+        ),
+      ),
+      GoRoute(
+        path: '/scheduled',
+        pageBuilder: (context, state) => _verticalPage(
+          state: state,
+          disableTransition: true,
+          child: const ScheduledPage(),
         ),
       ),
       GoRoute(

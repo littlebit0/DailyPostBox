@@ -12,6 +12,11 @@ class MailboxMenuCommands {
     required this.next,
     required this.previous,
     required this.showHelp,
+    this.archive,
+    this.trash,
+    this.reply,
+    this.replyAll,
+    this.forward,
   });
 
   final VoidCallback compose;
@@ -19,6 +24,11 @@ class MailboxMenuCommands {
   final VoidCallback next;
   final VoidCallback previous;
   final VoidCallback showHelp;
+  final VoidCallback? archive;
+  final VoidCallback? trash;
+  final VoidCallback? reply;
+  final VoidCallback? replyAll;
+  final VoidCallback? forward;
 }
 
 /// The mounted mailbox registers its commands here; null hides the Mail menu.
@@ -84,6 +94,15 @@ class AppMenuBar extends ConsumerWidget {
                   label: strings.shortcutPreviousMessage,
                   onSelected: commands.previous,
                 ),
+                for (final (label, action) in [
+                  (strings.shortcutReply, commands.reply),
+                  (strings.shortcutReplyAll, commands.replyAll),
+                  (strings.shortcutForward, commands.forward),
+                  (strings.shortcutArchive, commands.archive),
+                  (strings.shortcutTrash, commands.trash),
+                ])
+                  if (action != null)
+                    PlatformMenuItem(label: label, onSelected: action),
                 PlatformMenuItem(
                   label: strings.shortcutHelp,
                   onSelected: commands.showHelp,

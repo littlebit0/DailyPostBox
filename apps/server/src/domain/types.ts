@@ -48,6 +48,8 @@ export interface MailAccount {
   emailAddress: string;
   displayName?: string;
   signature?: string;
+  /** Where the signature goes; missing means both, as before the option. */
+  signatureUse?: { newMail: boolean; replies: boolean };
   authMode: AuthMode;
   incomingProtocol: MailProtocol;
   encryptedSecretRef: string;
@@ -62,16 +64,22 @@ export interface MailAccount {
   };
   lastSyncedAt?: Date;
   incomingCapabilities?: IncomingCapabilities;
+  /** Minutes between checks for servers without IDLE; missing: the server default. */
+  pollIntervalMinutes?: 1 | 5 | 15;
   // Missing means on, so accounts stored before this field keep notifying.
   notificationsEnabled?: boolean;
   /** The user turned AI summary and reply drafts off for this account. */
   aiDisabled?: boolean;
+  /** "vip": only senders on the VIP list. Missing: derived from notificationsEnabled. */
+  notificationLevel?: "all" | "vip" | "off";
   // Every message up to this UID was checked by a completed sync, in the
   // mailbox numbering named by syncedUidValidity (IMAP sends a bigint).
   syncedUid?: number;
   syncedUidValidity?: string;
   // UIDVALIDITY of the synced mailbox, as a string (IMAP sends a bigint).
   uidValidity?: string;
+  // Folders the user picked for a role when the server's guess was wrong.
+  mailboxRoles?: Partial<Record<"sent" | "drafts" | "trash" | "junk" | "archive", string>>;
   connectionOverride?: {
     incoming?: {
       host: string;
@@ -104,6 +112,8 @@ export interface IncomingMessageSummary {
   // undefined: not checked yet (synced before this field existed); null: no header.
   unsubscribe?: ListUnsubscribe | null;
   category?: "person" | "notification" | "newsletter";
+  /** From a new sender while screening was on; waits for allow/block/classify. */
+  screening?: boolean;
   messageId?: string;
   inReplyTo?: string;
   references?: string[];
@@ -115,7 +125,7 @@ export interface IncomingMessageSummary {
 export interface ListUnsubscribe {
   url?: string;
   mailto?: { address: string; subject?: string; body?: string };
-  // RFC 8058 one-click is only recorded here; handling it is a later stage.
+  // RFC 8058 one-click: the server POSTs to `url` (see oneClickUnsubscribe.ts).
   oneClick: boolean;
 }
 
@@ -132,6 +142,8 @@ export interface IncomingMessageContent {
   links: IncomingMessageLink[];
   security: MessageSecurity;
   invite?: CalendarInvite;
+  /** The invite's iCalendar text, for replying to it; never sent to the client as is. */
+  inviteSource?: string;
   authenticationFailures?: AuthenticationFailure[];
   unsubscribe?: ListUnsubscribe | null;
   /** Raw HTML alternative. Must go through sanitizeHtml before leaving the server. */
@@ -164,6 +176,8 @@ export interface AttachmentDownload {
 }
 
 export interface MessageThreadHeaders {
+  /** Display name of the first sender, for spoofing warnings. */
+  fromName?: string;
   messageId?: string;
   references: string[];
   replyTo: string[];
@@ -198,12 +212,20 @@ export interface OutgoingMessageDraft {
   text?: string;
   inReplyTo?: string;
   references?: string[];
+  /** iTIP REPLY (RFC 5546) sent as the text/calendar part. */
+  calendarReply?: string;
+  /** Remind after this many days if nobody answers (kept for recovery). */
+  followUpDays?: number;
   // Original attachments to forward; the server fetches them from IMAP at send time.
   forwardOf?: {
     messageId: string;
     parts: string[];
     /** Attach the whole original as message/rfc822 (e.g. image-only HTML mail with no text body). */
     includeOriginal?: boolean;
+    /** UIDVALIDITY when a later send was scheduled; a changed one means the UID may name other mail. */
+    uidValidity?: string;
+    /** Folder of the original; missing means INBOX. */
+    mailbox?: string;
     /** Filled by the server from the original message, for the failed-send draft. */
     attachments?: IncomingMessageAttachment[];
   };
@@ -213,9 +235,14 @@ export interface OutgoingMessageDraft {
     contentType: string;
     content: Buffer;
   }>;
+  /**
+   * Files the user attached in the composer. `content` is dropped once the
+   * send settles, so a failed draft keeps only the names and sizes.
+   */
   attachments?: Array<{
     filename: string;
     contentType: string;
-    storageKey: string;
+    size: number;
+    content?: Buffer;
   }>;
 }
