@@ -70,6 +70,8 @@ export interface MailAccount {
   syncedUidValidity?: string;
   // UIDVALIDITY of the synced mailbox, as a string (IMAP sends a bigint).
   uidValidity?: string;
+  // Folders the user picked for a role when the server's guess was wrong.
+  mailboxRoles?: Partial<Record<"sent" | "drafts" | "trash" | "junk" | "archive", string>>;
   connectionOverride?: {
     incoming?: {
       host: string;
@@ -204,6 +206,8 @@ export interface OutgoingMessageDraft {
     includeOriginal?: boolean;
     /** UIDVALIDITY when a later send was scheduled; a changed one means the UID may name other mail. */
     uidValidity?: string;
+    /** Folder of the original; missing means INBOX. */
+    mailbox?: string;
     /** Filled by the server from the original message, for the failed-send draft. */
     attachments?: IncomingMessageAttachment[];
   };

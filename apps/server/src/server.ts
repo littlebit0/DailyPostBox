@@ -133,8 +133,14 @@ await registerRoutes(app, {
     return imap.downloadMessageSource(account, message.mailbox, message.providerMessageId);
   },
   searchMessages: async (account, query) => imap.search(account, query),
-  fetchMessageSummary: async (account, providerMessageId) =>
-    imap.fetchSummary(account, "INBOX", providerMessageId),
+  fetchMessageSummary: async (account, providerMessageId, mailbox = "INBOX") =>
+    imap.fetchSummary(account, mailbox, providerMessageId),
+  listMailboxes: async (account) => imap.listMailboxes(account),
+  listMailboxMessages: async (account, mailbox) => imap.listMessages(account, mailbox),
+  moveMessage: async (account, message, destination) =>
+    imap.moveMessage(account, message.mailbox, message.providerMessageId, destination),
+  deleteMessage: async (account, message) =>
+    imap.deleteMessage(account, message.mailbox, message.providerMessageId),
   startAccountSync: async (account) => worker.startAccount(account),
   resumeAccountSync: async (account) => worker.resumeAccount(account),
   stopAccountSync: async (accountId) => worker.stopAccount(accountId)
