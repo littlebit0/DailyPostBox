@@ -266,12 +266,30 @@ function createFcmNotifier(): PushNotifier {
   if (!env.FCM_SERVICE_ACCOUNT_PATH) return new NoopPushNotifier();
   try {
     const serviceAccount = JSON.parse(readFileSync(env.FCM_SERVICE_ACCOUNT_PATH, "utf8")) as FcmServiceAccount;
-    return new FcmPushNotifier(serviceAccount, (target) => accounts.deletePushTarget(target));
+    return new FcmPushNotifier(
+      serviceAccount,
+      (target) => accounts.deletePushTarget(target),
+      undefined,
+      undefined,
+      undefined,
+      unreadForBadge
+    );
   } catch (error) {
     // Never log the key file's contents.
     app.log.warn({ code: (error as NodeJS.ErrnoException).code }, "FCM_SERVICE_ACCOUNT_PATH is unreadable; Android push is disabled.");
     return new NoopPushNotifier();
   }
+}
+
+// Called only after startup, when snoozes exists. Counts what the list
+// shows: snoozed mail and blocked senders' mail are hidden there. The rules
+// are read once: get() clones them.
+async function unreadForBadge(userId: string): Promise<number> {
+  const messages = await accounts.listInbox(userId);
+  const settings = rules.get();
+  return unreadBadgeCount(messages, (message) =>
+    snoozes.isHidden(message.accountId, message.providerMessageId) ||
+    effectiveMessage(settings, message) === null);
 }
 
 function createPushNotifier(): PushNotifier {
@@ -291,10 +309,6 @@ function createPushNotifier(): PushNotifier {
     (target) => accounts.deletePushTarget(target),
     undefined,
     undefined,
-    // Called only after startup, when snoozes exists. Counts what the list
-    // shows: snoozed mail and blocked senders' mail are hidden there.
-    async (userId) => unreadBadgeCount(await accounts.listInbox(userId), (message) =>
-      snoozes.isHidden(message.accountId, message.providerMessageId) ||
-      effectiveMessage(rules.get(), message) === null)
+    unreadForBadge
   );
 }

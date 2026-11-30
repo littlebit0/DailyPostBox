@@ -12,6 +12,7 @@ import {
   FcmPushNotifier,
   androidChannelId,
   fcmMessage,
+  fcmSummaryMessage,
   signServiceAccountJwt
 } from "../src/notifications/FcmPushNotifier.js";
 import type { PushNotifier, PushTarget } from "../src/notifications/PushNotifier.js";
@@ -201,4 +202,23 @@ test("Android and Windows alerts follow the preview setting and send summaries",
     ["새 메일", "새 메일이 도착했습니다", "42"],
     ["새 메일", "me@example.com에 새 메일 2통", ""]
   ]);
+});
+
+test("the unread count rides along for the Android widget, counted once per user", async () => {
+  const { impl, calls } = fakeFetch([{ status: 200 }, { status: 200 }]);
+  const counted: string[] = [];
+  const notifier = new FcmPushNotifier(
+    serviceAccount, async () => undefined, impl as never, async () => undefined, undefined,
+    async (userId) => {
+      counted.push(userId);
+      return 4;
+    }
+  );
+  await notifier.notifyNewMessage([android, { ...android, deviceToken: "token-android-2" }], message);
+  assert.deepEqual(counted, [android.userId]);
+  const sends = calls.filter((call) => call.url.includes("messages:send")).map((call) => JSON.parse(call.body).message.data);
+  assert.deepEqual(sends.map((data) => [data.unread, data.preview]), [["4", "1"], ["4", "1"]]);
+  // Preview off: the widget gets the count but no sender or subject line.
+  assert.deepEqual(fcmMessage("t", message, { preview: false }, 2).message.data.preview, undefined);
+  assert.equal(fcmSummaryMessage("t", { accountId: "a1", emailAddress: "me@example.com", count: 2, afterQuiet: false }, 5).message.data.unread, "5");
 });

@@ -42,6 +42,30 @@ class MailWidgetProvider : AppWidgetProvider() {
         private const val KEY_UNREAD = "unread"
         private const val KEY_RECENT = "recent"
 
+        private const val MAX_RECENT = 3
+
+        /** The app's "show recent mail in the widget" choice (Dart shared_preferences). */
+        fun showsMail(context: Context): Boolean =
+            context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .getBoolean("flutter.widget_shows_mail", false)
+
+        /**
+         * A push arrived while the app may not be running: the server's
+         * unread count, and the new mail on top of the recent lines (only
+         * when the user allowed mail on the widget).
+         */
+        fun saveFromPush(context: Context, unread: Int, newLine: String?) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val kept = (prefs.getString(KEY_RECENT, "") ?: "")
+                .split("\n").filter { it.isNotEmpty() }
+            val recent = when {
+                unread == 0 || !showsMail(context) -> emptyList()
+                newLine != null -> (listOf(newLine) + kept).take(MAX_RECENT)
+                else -> kept
+            }
+            save(context, unread, recent)
+        }
+
         /** Stores what the widget shows and redraws every placed widget. */
         fun save(context: Context, unread: Int, recent: List<String>) {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()

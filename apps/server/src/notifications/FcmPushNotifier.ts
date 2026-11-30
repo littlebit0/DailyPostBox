@@ -31,7 +31,9 @@ export class FcmPushNotifier implements PushNotifier {
     private readonly removeTarget: (target: PushTarget) => Promise<void>,
     private readonly fetchImpl: Fetch = fetch as unknown as Fetch,
     private readonly wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    /** Unread mail for the home screen widget; omitted, the widget is left as it is. */
+    private readonly unreadCount?: (userId: string) => Promise<number>
   ) {
     this.key = createPrivateKey(account.private_key);
   }
@@ -41,16 +43,30 @@ export class FcmPushNotifier implements PushNotifier {
     message: IncomingMessageSummary,
     options: PushOptions = {}
   ): Promise<void> {
-    await this.deliverAll(targets, (token) => fcmMessage(token, message, options));
+    await this.deliverAll(targets, (token, unread) => fcmMessage(token, message, options, unread));
   }
 
   async notifySummary(targets: PushTarget[], summary: PushSummary): Promise<void> {
-    await this.deliverAll(targets, (token) => fcmSummaryMessage(token, summary));
+    await this.deliverAll(targets, (token, unread) => fcmSummaryMessage(token, summary, unread));
   }
 
-  private async deliverAll(targets: PushTarget[], payload: (token: string) => object): Promise<void> {
+  /** [payload] gets each user's unread count, counted once per user. */
+  private async deliverAll(
+    targets: PushTarget[],
+    payload: (token: string, unread?: number) => object
+  ): Promise<void> {
     const androidTargets = targets.filter((target) => target.platform === "android");
-    await Promise.all(androidTargets.map((target) => this.deliver(target, payload(target.deviceToken))));
+    const counts = new Map<string, Promise<number | undefined>>();
+    const countFor = (userId: string) => {
+      let count = counts.get(userId);
+      if (!count) {
+        count = this.unreadCount ? this.unreadCount(userId).catch(() => undefined) : Promise.resolve(undefined);
+        counts.set(userId, count);
+      }
+      return count;
+    };
+    await Promise.all(androidTargets.map(async (target) =>
+      this.deliver(target, payload(target.deviceToken, await countFor(target.userId)))));
   }
 
   // Never rejects: errors are logged and retried a bounded number of times.
@@ -130,7 +146,18 @@ export function androidChannelId(accountId: string): string {
   return `mail_${accountId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 60)}`;
 }
 
-export function fcmMessage(token: string, message: IncomingMessageSummary, options: PushOptions = {}) {
+/** Data keys the Android widget reads while the app is not running (strings only). */
+function widgetData(unread: number | undefined, preview: boolean): Record<string, string> {
+  if (unread === undefined) return {};
+  return { unread: String(unread), ...(preview ? { preview: "1" } : {}) };
+}
+
+export function fcmMessage(
+  token: string,
+  message: IncomingMessageSummary,
+  options: PushOptions = {},
+  unread?: number
+) {
   // Without preview the lock screen shows neither sender nor subject.
   const preview = options.preview !== false;
   return {
@@ -141,7 +168,11 @@ export function fcmMessage(token: string, message: IncomingMessageSummary, optio
         body: preview ? (message.subject || "(제목 없음)").slice(0, 500) : "새 메일이 도착했습니다"
       },
       // Opened by the app on tap; strings only, as FCM requires.
-      data: { accountId: message.accountId, providerMessageId: message.providerMessageId },
+      data: {
+        accountId: message.accountId,
+        providerMessageId: message.providerMessageId,
+        ...widgetData(unread, preview)
+      },
       android: {
         priority: "high",
         notification: { channel_id: androidChannelId(message.accountId), tag: message.accountId }
@@ -151,13 +182,13 @@ export function fcmMessage(token: string, message: IncomingMessageSummary, optio
 }
 
 /** Several messages as one alert, with the same wording as on Apple devices. */
-export function fcmSummaryMessage(token: string, summary: PushSummary) {
+export function fcmSummaryMessage(token: string, summary: PushSummary, unread?: number) {
   const { alert } = apnsSummaryPayload(summary).aps;
   return {
     message: {
       token,
       notification: { title: alert.title, body: alert.body },
-      data: { accountId: summary.accountId },
+      data: { accountId: summary.accountId, ...widgetData(unread, false) },
       android: {
         priority: "high",
         notification: { channel_id: androidChannelId(summary.accountId), tag: summary.accountId }
