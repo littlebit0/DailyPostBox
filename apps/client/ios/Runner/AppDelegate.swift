@@ -5,6 +5,9 @@ import UserNotifications
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var pendingTokenResult: FlutterResult?
+  private var pushChannel: FlutterMethodChannel?
+  // A tap that launched the app before Dart listened; Dart takes it once.
+  private var launchMessage: [String: String]?
 
   override func application(
     _ application: UIApplication,
@@ -21,11 +24,28 @@ import UserNotifications
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
     channel.setMethodCallHandler { [weak self] call, result in
-      guard call.method == "getDeviceToken" else {
+      switch call.method {
+      case "getDeviceToken":
+        self?.requestDeviceToken(result: result)
+      case "takeLaunchMessage":
+        result(self?.launchMessage)
+        self?.launchMessage = nil
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    pushChannel = channel
+    // App icon badge: the unread count while the app runs (pushes carry it otherwise).
+    FlutterMethodChannel(
+      name: "dailypostbox/badge",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    ).setMethodCallHandler { call, result in
+      guard call.method == "setBadge", let count = call.arguments as? Int else {
         result(FlutterMethodNotImplemented)
         return
       }
-      self?.requestDeviceToken(result: result)
+      UIApplication.shared.applicationIconBadgeNumber = max(0, count)
+      result(nil)
     }
   }
 
@@ -75,5 +95,24 @@ import UserNotifications
     withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
   ) {
     completionHandler([.banner, .sound])
+  }
+
+  // Tapping a new-mail alert opens that message.
+  override func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let info = response.notification.request.content.userInfo
+    if let accountId = info["accountId"] as? String,
+      let messageId = info["providerMessageId"] as? String
+    {
+      let message = ["accountId": accountId, "providerMessageId": messageId]
+      // Kept for a cold start, where Dart asks once before it listens; a
+      // running app gets the call. Opening the same message twice is harmless.
+      launchMessage = message
+      pushChannel?.invokeMethod("openMessage", arguments: message)
+    }
+    completionHandler()
   }
 }

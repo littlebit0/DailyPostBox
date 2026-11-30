@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/mail_api_client.dart';
+import 'link_guard.dart';
 
 typedef MessageLinkLauncher = Future<bool> Function(Uri uri);
 
@@ -20,11 +21,15 @@ class LinkedMessageBody extends StatefulWidget {
     required this.body,
     required this.links,
     this.linkLauncher,
+    this.cautious = false,
   });
 
   final String body;
   final List<MessageLink> links;
   final MessageLinkLauncher? linkLauncher;
+
+  /// The message is under a phishing warning: every link shows its address first.
+  final bool cautious;
 
   @override
   State<LinkedMessageBody> createState() => _LinkedMessageBodyState();
@@ -61,7 +66,7 @@ class _LinkedMessageBodyState extends State<LinkedMessageBody> {
     _segments = parseMessageBody(body: widget.body, links: widget.links);
     for (final segment in _segments.where((item) => item.uri != null)) {
       _recognizers.add(
-        TapGestureRecognizer()..onTap = () => _openLink(segment.uri!),
+        TapGestureRecognizer()..onTap = () => _openLink(segment.uri!, segment.text),
       );
     }
   }
@@ -73,9 +78,16 @@ class _LinkedMessageBodyState extends State<LinkedMessageBody> {
     _recognizers.clear();
   }
 
-  Future<void> _openLink(Uri uri) async {
+  Future<void> _openLink(Uri uri, String label) async {
     final launcher = widget.linkLauncher ?? launchMessageLink;
-    await launcher(uri);
+    await openGuardedLink(
+      context,
+      stringsFor(context),
+      uri,
+      label,
+      launcher,
+      cautious: widget.cautious,
+    );
   }
 
   @override
