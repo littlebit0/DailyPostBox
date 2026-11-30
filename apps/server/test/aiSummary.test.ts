@@ -121,3 +121,41 @@ test("summarizes a search-only message via IMAP without importing it", async () 
   await app.inject({ method: "POST", url: "/accounts/a1/messages/m9/summary" });
   assert.deepEqual(lookups, ["m9", "m9"]);
 });
+
+test("reply draft sends the intent apart from the untrusted email", async () => {
+  const { fn, calls } = mockFetch(200, { content: [{ type: "text", text: "네, 참석하겠습니다." }] });
+  const app = await build(createAiSummarizer({ enabled: true, apiKey: "k", model: "m" }, fn));
+  const empty = await app.inject({
+    method: "POST", url: "/accounts/a1/messages/m1/reply-draft", payload: { intent: "  " }
+  });
+  assert.equal(empty.statusCode, 400);
+  assert.equal(calls.length, 0);
+
+  const res = await app.inject({
+    method: "POST", url: "/accounts/a1/messages/m1/reply-draft", payload: { intent: "참석한다고" }
+  });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json(), { draft: "네, 참석하겠습니다." });
+  const sent = JSON.parse(String(calls[0].init.body)) as { system: string; messages: { content: string }[] };
+  assert.match(sent.system, /untrusted/);
+  assert.match(sent.messages[0].content, /<email>\nSubject: 제목[\s\S]*본문 내용\n<\/email>\n<intent>\n참석한다고\n<\/intent>/);
+});
+
+test("an account with AI turned off never reaches the AI service", async () => {
+  const { fn, calls } = mockFetch();
+  const app = await build(createAiSummarizer({ enabled: true, apiKey: "k", model: "m" }, fn));
+  const off = await app.inject({ method: "PATCH", url: "/accounts/a1/ai", payload: { enabled: false } });
+  assert.equal(off.statusCode, 200);
+  const account = (await app.inject("/accounts")).json()[0];
+  assert.equal(account.aiDisabled, true);
+  for (const url of ["/accounts/a1/messages/m1/summary", "/accounts/a1/messages/m1/reply-draft"]) {
+    const res = await app.inject({ method: "POST", url, payload: { intent: "ok" } });
+    assert.equal(res.statusCode, 403, url);
+  }
+  assert.equal(calls.length, 0);
+
+  await app.inject({ method: "PATCH", url: "/accounts/a1/ai", payload: { enabled: true } });
+  assert.equal((await app.inject("/accounts")).json()[0].aiDisabled, undefined);
+  const res = await app.inject({ method: "POST", url: "/accounts/a1/messages/m1/summary" });
+  assert.equal(res.statusCode, 200);
+});

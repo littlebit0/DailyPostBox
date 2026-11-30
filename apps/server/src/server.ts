@@ -9,13 +9,14 @@ import { Pop3Receiver } from "./mail/Pop3Receiver.js";
 import { SmtpSender } from "./mail/SmtpSender.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ApnsPushNotifier } from "./notifications/ApnsPushNotifier.js";
+import { ApnsPushNotifier, unreadBadgeCount } from "./notifications/ApnsPushNotifier.js";
 import { NoopPushNotifier } from "./notifications/PushNotifier.js";
 import type { PushNotifier } from "./notifications/PushNotifier.js";
 import { InMemoryAccountRepository } from "./workers/AccountRepository.js";
 import type { AccountRepository } from "./workers/AccountRepository.js";
 import { LocalFileAccountRepository } from "./workers/LocalFileAccountRepository.js";
 import { SnoozeStore } from "./workers/SnoozeStore.js";
+import { notifyWokenMessage } from "./workers/snoozeWake.js";
 import { MailSyncWorker } from "./workers/MailSyncWorker.js";
 import { createAiSummarizer } from "./ai/AiSummarizer.js";
 import { SendQueue } from "./mail/SendQueue.js";
@@ -23,6 +24,13 @@ import { registerRoutes } from "./api/routes.js";
 import { OAuthAccountFlow } from "./auth/OAuthAccountFlow.js";
 import { OAuthTokenRevoker } from "./auth/OAuthTokenRevoker.js";
 import { OAuthTokenManager } from "./auth/OAuthTokenManager.js";
+import { MailRulesStore, effectiveMessage, stillAlerts } from "./mail/MailRules.js";
+import { applyRoleOverrides, targetMailbox } from "./mail/mailboxes.js";
+import { answeredInInbox, FollowUpStore } from "./workers/FollowUpStore.js";
+import { ScheduledSendStore } from "./mail/ScheduledSendStore.js";
+import { CompositePushNotifier, EventStreamNotifier } from "./notifications/EventStreamNotifier.js";
+import { FcmPushNotifier, type FcmServiceAccount } from "./notifications/FcmPushNotifier.js";
+import { NotificationCenter, accountLevel } from "./notifications/NotificationCenter.js";
 
 const app = Fastify({
   logger: true
@@ -46,32 +54,84 @@ const imap = new ImapReceiver(secrets, oauthTokens);
 const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
 const metrics = new ServerMetrics();
-const push = createPushNotifier();
+const events = new EventStreamNotifier();
+const push = new CompositePushNotifier([createPushNotifier(), createFcmNotifier(), events]);
+const rules = new MailRulesStore(
+  localDataPath ? join(dirname(localDataPath), "mail-rules.json") : undefined
+);
+await rules.load();
+
+const notifications = new NotificationCenter(
+  push,
+  (userId) => accounts.listPushTargets(userId),
+  (accountId) => accounts.getAccount(accountId),
+  {
+    filePath: localDataPath
+      ? join(dirname(localDataPath), "notification-settings.json")
+      : undefined,
+    // A sender blocked while its alert waited (grouping, quiet hours) stays silent.
+    stillAlerts: (message) => stillAlerts(rules.get(), message)
+  }
+);
+await notifications.load();
+app.addHook("onClose", async () => notifications.stop());
+
+// A sent mail nobody answered in time: one reminder, through the same push.
+const followUps = new FollowUpStore(
+  localDataPath ? join(dirname(localDataPath), "follow-ups.json") : undefined,
+  async (followUp) => {
+    const account = await accounts.getAccount(followUp.accountId);
+    // Like snooze reminders: asked for by the user, so only "off" holds it back.
+    if (!account || accountLevel(account) === "off") return;
+    if (answeredInInbox(await accounts.listInbox(account.userId), followUp)) return;
+    await notifications.notifyOne(account.userId, {
+      accountId: followUp.accountId,
+      providerMessageId: "",
+      mailbox: "Sent",
+      from: "답장 없음",
+      subject: followUp.subject || "(제목 없음)",
+      receivedAt: new Date(),
+      hasAttachments: false
+    });
+  }
+);
+await followUps.load();
 
 const worker = new MailSyncWorker(accounts, imap, pop3, push, {
+  rules,
+  // A rule's "move": archive/trash resolve through the folder roles, like the
+  // move route; the stored copy goes once the server moved it.
+  moveMessage: async (account, message, target) => {
+    const mailboxes = applyRoleOverrides(await imap.listMailboxes(account), account.mailboxRoles);
+    const destination = target === "archive" || target === "trash"
+      ? targetMailbox(mailboxes, target)
+      : mailboxes.find((item) => item.path === target);
+    // No such folder (e.g. no archive role): the caller alerts as for unmoved mail.
+    if (!destination || destination.path === message.mailbox) return false;
+    await imap.moveMessage(account, message.mailbox, message.providerMessageId, destination.path);
+    await accounts.deleteMessage(account.id, message.providerMessageId);
+    return true;
+  },
   metrics,
   mailbox: "INBOX",
   pop3PollIntervalMs: 60_000,
   imapReconnectBaseDelayMs: 1_000,
-  imapReconnectMaxDelayMs: 60_000
+  imapReconnectMaxDelayMs: 60_000,
+  onStored: (message) => followUps.incoming(message),
+  notifications
 });
 
 const snoozes = new SnoozeStore(
   localDataPath ? join(dirname(localDataPath), "snoozes.json") : undefined,
-  async (entry) => {
-    const message = (await accounts.listInbox("demo-user")).find(
-      (item) => item.accountId === entry.accountId &&
-        item.providerMessageId === entry.messageKey
-    );
-    // The message may have been removed since it was snoozed.
-    if (!message) return;
-    // Respects the per-account notification switch (#63).
-    const account = await accounts.getAccount(entry.accountId);
-    if (!account || account.notificationsEnabled === false) return;
-    await push.notifyNewMessage(await accounts.listPushTargets("demo-user"), message);
-  }
+  (entry) => notifyWokenMessage({ accounts, notifications, rules }, entry)
 );
 await snoozes.load();
+
+const scheduled = new ScheduledSendStore(
+  localDataPath ? join(dirname(localDataPath), "scheduled-sends.json") : undefined
+);
+// Graceful restarts wait for a scheduled mail being sent right now.
+app.addHook("onClose", async () => scheduled.stop());
 
 const sendQueue = new SendQueue(sender, (error) =>
   app.log.error({ err: error }, "mail send failed")
@@ -90,6 +150,11 @@ await registerRoutes(app, {
   sendQueue,
   accounts,
   snoozes,
+  rules,
+  followUps,
+  scheduled,
+  events,
+  notifications,
   revokeOAuthTokens: (account) => tokenRevoker.revoke(account),
   validateAccount: async (account) => {
     if (account.incomingProtocol === "imap") {
@@ -130,11 +195,20 @@ await registerRoutes(app, {
     return imap.downloadMessageSource(account, message.mailbox, message.providerMessageId);
   },
   searchMessages: async (account, query) => imap.search(account, query),
-  fetchMessageSummary: async (account, providerMessageId) =>
-    imap.fetchSummary(account, "INBOX", providerMessageId),
+  fetchMessageSummary: async (account, providerMessageId, mailbox = "INBOX") =>
+    imap.fetchSummary(account, mailbox, providerMessageId),
+  listMailboxes: async (account) => imap.listMailboxes(account),
+  listMailboxMessages: async (account, mailbox) => imap.listMessages(account, mailbox),
+  findReplies: async (account, mailbox, messageIds) =>
+    imap.findReplies(account, mailbox, messageIds),
+  moveMessage: async (account, message, destination) =>
+    imap.moveMessage(account, message.mailbox, message.providerMessageId, destination),
+  deleteMessage: async (account, message) =>
+    imap.deleteMessage(account, message.mailbox, message.providerMessageId),
   startAccountSync: async (account) => worker.startAccount(account),
   resumeAccountSync: async (account) => worker.resumeAccount(account),
-  stopAccountSync: async (accountId) => worker.stopAccount(accountId)
+  stopAccountSync: async (accountId) => worker.stopAccount(accountId),
+  updatePolling: async (account) => worker.updatePolling(account)
 });
 
 new OAuthAccountFlow({
@@ -178,7 +252,11 @@ app.addHook("onReady", () => {
 app.addHook("onClose", async () => {
   await worker.stop();
   snoozes.stop();
+  followUps.stop();
 });
+
+// After the routes set the send handler: overdue mail goes out right away.
+await scheduled.load();
 
 await app.listen({
   port: env.PORT,
@@ -187,6 +265,39 @@ await app.listen({
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => void app.close().finally(() => process.exit(0)));
+}
+
+function createFcmNotifier(): PushNotifier {
+  if (!env.FCM_SERVICE_ACCOUNT_PATH) return new NoopPushNotifier();
+  try {
+    const serviceAccount = JSON.parse(readFileSync(env.FCM_SERVICE_ACCOUNT_PATH, "utf8")) as FcmServiceAccount;
+    return new FcmPushNotifier(
+      serviceAccount,
+      (target) => accounts.deletePushTarget(target),
+      undefined,
+      undefined,
+      undefined,
+      unreadForBadge,
+      () => {
+        metrics.pushDeliveries += 1;
+      }
+    );
+  } catch (error) {
+    // Never log the key file's contents.
+    app.log.warn({ code: (error as NodeJS.ErrnoException).code }, "FCM_SERVICE_ACCOUNT_PATH is unreadable; Android push is disabled.");
+    return new NoopPushNotifier();
+  }
+}
+
+// Called only after startup, when snoozes exists. Counts what the list
+// shows: snoozed mail and blocked senders' mail are hidden there. The rules
+// are read once: get() clones them.
+async function unreadForBadge(userId: string): Promise<number> {
+  const messages = await accounts.listInbox(userId);
+  const settings = rules.get();
+  return unreadBadgeCount(messages, (message) =>
+    snoozes.isHidden(message.accountId, message.providerMessageId) ||
+    effectiveMessage(settings, message) === null);
 }
 
 function createPushNotifier(): PushNotifier {
@@ -206,6 +317,7 @@ function createPushNotifier(): PushNotifier {
     (target) => accounts.deletePushTarget(target),
     undefined,
     undefined,
+    unreadForBadge,
     () => {
       metrics.pushDeliveries += 1;
     }

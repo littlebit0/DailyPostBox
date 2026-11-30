@@ -22,6 +22,7 @@ test("parses url and mailto entries", () => {
 test("detects RFC 8058 one-click only with a url", () => {
   const post = "List-Unsubscribe=One-Click";
   assert.equal(parseListUnsubscribe("<https://example.test/u>", post)?.oneClick, true);
+  assert.equal(parseListUnsubscribe("<http://example.test/u>", post)?.oneClick, false);
   assert.equal(parseListUnsubscribe("<mailto:a@example.test>", post)?.oneClick, false);
 });
 
