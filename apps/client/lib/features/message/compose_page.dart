@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -62,6 +63,80 @@ class _ComposePageState extends ConsumerState<ComposePage> {
   bool _signatureInitialized = false;
   bool _sending = false;
   ForwardOf? _forwardOf;
+  final _files = <ComposeAttachment>[];
+  // Picked files still being read; sending now would leave them out.
+  bool _readingFiles = false;
+  List<String> _missingFiles = const [];
+
+  Future<void> _attachFiles() async {
+    final picked = await openFiles();
+    if (picked.isEmpty || !mounted) return;
+    setState(() => _readingFiles = true);
+    final added = <ComposeAttachment>[];
+    final tooLarge = <String>[];
+    final unreadable = <String>[];
+    try {
+      // Sizes first: a file that cannot be sent is never read into memory.
+      // A file that cannot even be measured (deleted, drive gone) is skipped.
+      final sizes = <int?>[];
+      for (final file in picked) {
+        try {
+          sizes.add(await file.length());
+        } catch (_) {
+          sizes.add(null);
+        }
+      }
+      final accepted = acceptWithinLimit(
+        [for (final size in sizes) size ?? 0],
+        _attachedBytes,
+        maxMailAttachmentBytes,
+        slotsLeft: maxMailAttachments - _files.length,
+      );
+      for (var i = 0; i < picked.length; i++) {
+        final file = picked[i];
+        if (sizes[i] == null) {
+          unreadable.add(file.name);
+          continue;
+        }
+        if (!accepted[i]) {
+          tooLarge.add(file.name);
+          continue;
+        }
+        try {
+          added.add(ComposeAttachment(
+            filename: file.name,
+            contentType: file.mimeType ?? contentTypeForFilename(file.name),
+            bytes: await file.readAsBytes(),
+          ));
+        } catch (_) {
+          unreadable.add(file.name);
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _readingFiles = false);
+    }
+    if (!mounted) return;
+    setState(() => _files.addAll(added));
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    if (tooLarge.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(strings.filesNotAttached(
+          tooLarge,
+          formatAttachmentSize(maxMailAttachmentBytes),
+          maxMailAttachments,
+        )),
+      ));
+    }
+    if (unreadable.isNotEmpty) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.filesUnreadable(unreadable))));
+    }
+  }
+
+  int get _attachedBytes =>
+      _files.fold(0, (sum, file) => sum + file.size) +
+      (_forwardOf?.attachments ?? const <MessageAttachment>[])
+          .fold(0, (sum, item) => sum + item.size);
 
   @override
   void initState() {
@@ -70,6 +145,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     final draft = widget.initialDraft;
     final reply = widget.reply;
     _forwardOf = draft?.forwardOf ?? reply?.forwardOf;
+    _files.addAll(draft?.attachments ?? const []);
+    _missingFiles = draft?.missingAttachments ?? const [];
     if (draft != null) {
       _toController.text = draft.to;
       commitRecipientText(_toAddresses, _toController);
@@ -114,13 +191,18 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           title: Text(strings.compose),
           actions: [
             IconButton(
+              tooltip: strings.attachFiles,
+              onPressed: _sending || _readingFiles ? null : _attachFiles,
+              icon: const Icon(Icons.attach_file),
+            ),
+            IconButton(
               tooltip: strings.sendLater,
               onPressed: _sending ? null : _scheduleSend,
               icon: const Icon(Icons.schedule_send_outlined),
             ),
             IconButton(
               tooltip: strings.send,
-              onPressed: _sending ? null : _send,
+              onPressed: _sending || _readingFiles ? null : _send,
               icon: _sending
                   ? const SizedBox.square(
                       dimension: 20,
@@ -244,6 +326,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
                         ),
                       ),
                   ],
+                  ..._attachmentSection(context, strings, items),
                   const SizedBox(height: 12),
                   TextField(
                     controller: _bodyController,
@@ -365,7 +448,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
 
   Future<void> _send() async {
     final accountId = _accountId;
-    if (accountId == null || _sending) return;
+    if (accountId == null || _sending || _readingFiles) return;
     final strings = ref.read(appStringsProvider);
     final messenger = ScaffoldMessenger.of(context);
     void report(String message) =>
@@ -378,6 +461,12 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       return;
     }
 
+    if (_attachedBytes > maxMailAttachmentBytes) {
+      report(strings.attachmentsTooLarge(formatAttachmentSize(maxMailAttachmentBytes)));
+      return;
+    }
+
+    final files = List<ComposeAttachment>.unmodifiable(_files);
     final client = ref.read(mailApiClientProvider);
     final delay = ref.read(undoSendDelayProvider);
     final router = GoRouter.of(context);
@@ -411,6 +500,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
             ),
           final f => f,
         },
+        attachments: files,
       );
     } catch (error) {
       // The draft stays on screen so the user can fix it and retry.
@@ -444,7 +534,8 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     }
 
     // Detached from this page on purpose: the composer closes right after sending.
-    unawaited(_reportFailure(client, receipt, strings, messenger, router, failedSends));
+    unawaited(_reportFailure(
+        client, receipt, strings, messenger, router, failedSends, files));
 
     // Pushed pages (recovery compose) pop so the composer underneath keeps its input.
     if (!mounted) return;
@@ -453,6 +544,57 @@ class _ComposePageState extends ConsumerState<ComposePage> {
     } else {
       context.go('/accounts/$accountId/mail');
     }
+  }
+
+  List<Widget> _attachmentSection(
+    BuildContext context,
+    AppStrings strings,
+    List<MailAccountSummary> accounts,
+  ) {
+    if (_files.isEmpty && _missingFiles.isEmpty) return const [];
+    final total = _attachedBytes;
+    final providerId = accounts
+        .where((account) => account.id == _accountId)
+        .firstOrNull
+        ?.providerId;
+    final limit = providerAttachmentLimits[providerId] ?? maxMailAttachmentBytes;
+    final error = Theme.of(context).colorScheme.error;
+    return [
+      const SizedBox(height: 12),
+      Text(
+        strings.attachedFilesSummary(_files.length, formatAttachmentSize(total)),
+        style: Theme.of(context).textTheme.labelLarge,
+      ),
+      const SizedBox(height: 4),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final file in _files)
+            InputChip(
+              avatar: const Icon(Icons.attach_file, size: 18),
+              label: Text('${file.filename} (${formatAttachmentSize(file.size)})'),
+              deleteButtonTooltipMessage: strings.removeAttachment(file.filename),
+              onDeleted: () => setState(() => _files.remove(file)),
+            ),
+        ],
+      ),
+      if (total > maxMailAttachmentBytes)
+        Text(
+          strings.attachmentsTooLarge(formatAttachmentSize(maxMailAttachmentBytes)),
+          style: TextStyle(color: error),
+        )
+      else if (total > limit)
+        Text(
+          strings.attachmentsOverProviderLimit(formatAttachmentSize(limit)),
+          style: TextStyle(color: error),
+        ),
+      if (_missingFiles.isNotEmpty)
+        Text(
+          strings.reattachFiles(_missingFiles),
+          style: TextStyle(color: error),
+        ),
+    ];
   }
 
   List<String> _addresses(String value) => value
@@ -470,10 +612,14 @@ Future<void> _reportFailure(
   ScaffoldMessengerState messenger,
   GoRouter router,
   FailedSendsNotifier failedSends,
+  List<ComposeAttachment> files,
 ) async {
   final outcome = await awaitSendOutcome(client, receipt);
-  final draft = outcome?.draft;
-  if (outcome == null || draft == null) return;
+  final serverDraft = outcome?.draft;
+  if (outcome == null || serverDraft == null) return;
+  // The server drops the bytes; the app still has them for the retry.
+  final draft =
+      files.isEmpty ? serverDraft : serverDraft.withAttachments(files);
   final item = FailedSend(id: receipt.id, draft: draft, error: outcome.error ?? '');
   // Also kept in the app-level list: a later send's clearSnackBars() must not lose it.
   failedSends.add(item);
@@ -512,4 +658,45 @@ Future<SendOutcome?> awaitSendOutcome(
     delay = delay * 2 > maxInterval ? maxInterval : delay * 2;
   }
   return null;
+}
+
+/// Content type from the file name when the picker gives none; the server
+/// and the recipient's app fall back to the name for anything else.
+String contentTypeForFilename(String filename) {
+  final dot = filename.lastIndexOf('.');
+  final ext = dot < 0 ? '' : filename.substring(dot + 1).toLowerCase();
+  return switch (ext) {
+    'pdf' => 'application/pdf',
+    'png' => 'image/png',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'gif' => 'image/gif',
+    'webp' => 'image/webp',
+    'txt' => 'text/plain',
+    'csv' => 'text/csv',
+    'zip' => 'application/zip',
+    _ => 'application/octet-stream',
+  };
+}
+
+/// Which of [sizes] fit, in order, while the running total stays within
+/// [limit] given [used] bytes already attached, and at most [slotsLeft] more
+/// files are taken.
+List<bool> acceptWithinLimit(
+  List<int> sizes,
+  int used,
+  int limit, {
+  int slotsLeft = maxMailAttachments,
+}) {
+  var total = used;
+  var slots = slotsLeft;
+  final accepted = <bool>[];
+  for (final size in sizes) {
+    final fits = slots > 0 && total + size <= limit;
+    if (fits) {
+      total += size;
+      slots -= 1;
+    }
+    accepted.add(fits);
+  }
+  return accepted;
 }

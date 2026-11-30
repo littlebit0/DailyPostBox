@@ -7,6 +7,7 @@ import 'core/app_menu_bar.dart';
 import 'core/app_router.dart';
 import 'core/app_theme.dart';
 import 'core/i18n/language_controller.dart';
+import 'features/message/privacy_settings.dart';
 import 'features/accounts/account_providers.dart';
 import 'services/badge_service.dart';
 import 'services/push_service.dart';
@@ -18,16 +19,20 @@ Future<void> main() async {
   final pushService = PushService();
   await pushService.initialize();
   final language = await loadSavedLanguage();
+  final privacy = await loadPrivacyPreferences();
   final recentSearches = await loadRecentSearches();
   final markReadOnOpen = await loadMarkReadOnOpen();
+  final threadView = await loadThreadView();
 
   runApp(
     ProviderScope(
       overrides: [
         pushServiceProvider.overrideWithValue(pushService),
         initialLanguageProvider.overrideWithValue(language),
+        initialPrivacyPreferencesProvider.overrideWithValue(privacy),
         initialRecentSearchesProvider.overrideWithValue(recentSearches),
         initialMarkReadOnOpenProvider.overrideWithValue(markReadOnOpen),
+        initialThreadViewProvider.overrideWithValue(threadView),
       ],
       child: const DailyPostBoxApp(),
     ),
@@ -43,6 +48,7 @@ class DailyPostBoxApp extends ConsumerWidget {
     final language = ref.watch(languageControllerProvider);
     final strings = ref.watch(appStringsProvider);
     ref.watch(badgeSyncProvider);
+    ref.watch(pushWiringProvider);
 
     return MaterialApp.router(
       title: strings.appTitle,

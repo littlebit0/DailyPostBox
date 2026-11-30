@@ -22,7 +22,7 @@ test("reports no IDLE when the server does not advertise it", () => {
   assert.equal(result.idle, false);
 });
 
-test("ImapReceiver records idle=false for providers that never run IDLE", async () => {
+test("ImapReceiver records what the server reports, whatever the registry guessed", async () => {
   const { ImapReceiver } = await import("../src/mail/ImapReceiver.js");
   const receiver = new ImapReceiver({} as never, {} as never) as unknown as {
     recordCapabilities(account: unknown, client: unknown): void;
@@ -35,6 +35,20 @@ test("ImapReceiver records idle=false for providers that never run IDLE", async 
   const gmail: typeof custom = { providerId: "gmail", incomingProtocol: "imap" };
   receiver.recordCapabilities(custom, client);
   receiver.recordCapabilities(gmail, client);
-  assert.equal(custom.incomingCapabilities?.idle, false);
+  // The custom entry assumes no IDLE, but this server has it: it is watched.
+  assert.equal(custom.incomingCapabilities?.idle, true);
   assert.equal(gmail.incomingCapabilities?.idle, true);
+});
+
+test("an explicit override wins, then the measured CAPABILITY, then the registry", async () => {
+  const { supportsImapIdle } = await import("../src/providers/resolveConnectionSettings.js");
+  const base = { providerId: "naver", incomingProtocol: "imap" } as never as import("../src/domain/types.js").MailAccount;
+  assert.equal(supportsImapIdle(base), true); // registry guess for Naver
+  const measured = { ...base, incomingCapabilities: { idle: false, move: true, specialUse: true, condstore: false, checkedAt: "" } };
+  assert.equal(supportsImapIdle(measured), false);
+  const overridden = {
+    ...measured,
+    connectionOverride: { incoming: { host: "h", port: 993, secure: true, supportsIdle: true } }
+  };
+  assert.equal(supportsImapIdle(overridden), true);
 });
