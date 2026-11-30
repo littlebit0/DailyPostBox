@@ -975,7 +975,10 @@ export async function registerRoutes(
     }
     return reply
       .code(202)
-      .send({ id: queued.id, delaySeconds, sendAt: queued.sendAt.toISOString(), now: new Date().toISOString() });
+      .send({ id: queued.id, delaySeconds, sendAt: queued.sendAt.toISOString(),
+        // Same clock reading the queue used for sendAt, so sendAt - now is exactly the delay.
+        now: new Date(queued.sendAt.getTime() - delaySeconds * 1000).toISOString()
+      });
   });
 
   app.get("/mail/send/:id", async (request, reply) => {
