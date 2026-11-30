@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { maxElements, sanitizeHtml } from "../src/mail/safeHtml.js";
+import { isTrackingPixel, maxElements, sanitizeHtml } from "../src/mail/safeHtml.js";
 
 const clean = (html: string, allow = false) =>
   sanitizeHtml(html, { allowRemoteImages: allow });
@@ -61,9 +61,34 @@ test("remote images are stripped and counted by default", () => {
       '<div style="background-image:url(https://t.example/bg.png)" background="https://t.example/bg2.png">x</div>' +
       '<img src="cid:logo" alt="Logo">'
   );
-  assert.equal(remoteImageCount, 3);
+  // The 1x1 image is a tracking pixel: removed without its alt, counted apart.
+  assert.equal(remoteImageCount, 2);
   assert.doesNotMatch(html, /t\.example|<img|srcset|background=/);
-  assert.equal(html, 'px<div>x</div>Logo');
+  assert.equal(html, '<div>x</div>Logo');
+});
+
+test("tracking pixels stay removed even when remote images are allowed", () => {
+  const result = clean(
+    '<img src="https://news.example/logo.png" width="120" height="40">' +
+      '<img src="https://t.example/o.gif" width="1" height="1">' +
+      '<img src="https://t.example/x.png" style="width:1px;height:1px">' +
+      '<img src="https://t.example/y.png" style="display:none">' +
+      '<img src="https://us1.list-manage.com/track/open.php?u=1">' +
+      '<img src="https://u1.ct.sendgrid.net/wf/open?upn=abc">' +
+      '<img src="https://line.example/rule.png" width="600" height="1">',
+    true
+  );
+  assert.equal(result.trackerCount, 5);
+  assert.equal(result.remoteImageCount, 2);
+  assert.match(result.html, /logo\.png/);
+  assert.match(result.html, /rule\.png/);
+  assert.doesNotMatch(result.html, /o\.gif|x\.png|y\.png|list-manage|sendgrid/);
+});
+
+test("isTrackingPixel leaves ordinary images alone", () => {
+  assert.equal(isTrackingPixel("https://cdn.example/photo.jpg", {}), false);
+  assert.equal(isTrackingPixel("https://cdn.example/photo.jpg", { width: "2", height: "2" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/photo.jpg", { width: "1" }), false);
 });
 
 test("remote http(s) images survive only when explicitly allowed", () => {
@@ -159,4 +184,22 @@ test("style attributes are capped in length and declaration count", () => {
   const style = /style="([^"]*)"/.exec(html)?.[1] ?? "";
   assert.ok(style.length <= 1024);
   assert.ok(style.split(";").length <= 32);
+});
+
+test("isTrackingPixel treats unitless 0 size in style as a pixel", () => {
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "width:0;height:0" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "width: 0 ; height: 1px !important" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "width:1;height:1" }), false);
+});
+
+test("isTrackingPixel treats opacity:0 !important as hidden", () => {
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "opacity:0!important" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif", { style: "opacity: 0 !important;" }), true);
+});
+
+test("isTrackingPixel uses inline CSS size before the HTML attributes", () => {
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif",
+    { width: "600", height: "400", style: "width:1px;height:1px" }), true);
+  assert.equal(isTrackingPixel("https://cdn.example/a.gif",
+    { width: "1", height: "1", style: "width:600px;height:400px" }), false);
 });

@@ -29,6 +29,12 @@ class FakeClock implements SnoozeClock {
   }
 }
 
+// A slow disk (CI) can take longer than advance()'s pause: wait for the result.
+async function waitFor(check: () => boolean, ms = 3000): Promise<void> {
+  const until = Date.now() + ms;
+  while (!check() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
 const hour = 3_600_000;
 
 test("hides until wakeAt, then wakes once and sorts to top", async () => {
@@ -78,9 +84,11 @@ test("survives restart and wakes overdue entries immediately", async () => {
   const second = new SnoozeStore(file, (entry) => void woken.push(entry), clock);
   await second.load();
   await clock.advance(0);
+  await waitFor(() => woken.length >= 1);
   assert.deepEqual(woken.map((entry) => entry.messageKey), ["m1"]);
   assert.equal(second.isHidden("a", "m2"), true);
   await clock.advance(3 * hour);
+  await waitFor(() => woken.length >= 2);
   assert.deepEqual(woken.map((entry) => entry.messageKey), ["m1", "m2"]);
 });
 
