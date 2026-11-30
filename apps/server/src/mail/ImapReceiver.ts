@@ -821,6 +821,8 @@ function toThreadHeaders(message: FetchMessageObject): MessageThreadHeaders {
     list?.map((item) => item.address).filter((a): a is string => Boolean(a)) ?? [];
   // Same bounded parsing as the stored summary fields (threading.ts).
   return {
+    // Bounded: a display name is shown and matched, never stored.
+    fromName: envelope?.from?.[0]?.name?.slice(0, 200) || undefined,
     messageId: boundMessageId(envelope?.messageId),
     // Only the References value: List-Unsubscribe is fetched too and carries <...> tokens.
     references: parseMessageIds(

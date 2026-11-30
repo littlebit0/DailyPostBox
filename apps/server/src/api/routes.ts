@@ -40,6 +40,7 @@ import type { EventStreamNotifier } from "../notifications/EventStreamNotifier.j
 import { isValidTimeZone, type NotificationCenter } from "../notifications/NotificationCenter.js";
 import { sanitizeHtml } from "../mail/safeHtml.js";
 import { replyFields } from "../mail/replyRecipients.js";
+import { hasEarlierMail, spoofWarnings } from "../mail/senderSpoofing.js";
 import {
   applyRoleOverrides,
   targetMailbox,
@@ -290,6 +291,11 @@ export async function registerRoutes(
       deps.snoozes.sortTime(b.accountId, b.providerMessageId, b.receivedAt) -
       deps.snoozes.sortTime(a.accountId, a.providerMessageId, a.receivedAt)
     );
+  // Mail from this address received before this one.
+  async function knownSender(message: IncomingMessageSummary): Promise<boolean> {
+    return hasEarlierMail(message, await deps.accounts.listInbox(demoUserId));
+  }
+
   // IMAP results lack what arrival decided (screening, rule category): the
   // stored copy has it, or for mail a rule moved away, the record by Message-ID.
   async function withArrivalState(account: MailAccount, messages: IncomingMessageSummary[]) {
@@ -914,6 +920,11 @@ export async function registerRoutes(
       invite: content.invite ?? null,
       security: content.security,
       authenticationFailures: content.authenticationFailures ?? [],
+      spoofWarnings: spoofWarnings(
+        content.thread?.fromName,
+        message.from.split(",")[0] ?? "",
+        await knownSender(message)
+      ),
       attachments: content.attachments,
       // Original recipients for the forward header summary.
       to: content.thread?.to ?? [],

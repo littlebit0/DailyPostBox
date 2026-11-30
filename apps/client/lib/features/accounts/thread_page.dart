@@ -208,6 +208,8 @@ class _ThreadMessageState extends ConsumerState<_ThreadMessage> {
                 linkLauncher: (uri) => launchMessageLink(
                   ref.read(cleanLinksProvider) ? stripTrackingParams(uri) : uri,
                 ),
+                // Same link check as the full message view for suspicious mail.
+                cautious: item.suspicious,
               );
             },
             loading: () => const LinearProgressIndicator(),

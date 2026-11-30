@@ -313,10 +313,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
       });
     }
     final sender = detail == null ? null : senderAddress(detail.sender);
-    final alwaysShow =
-        sender != null && ref.watch(imageSendersProvider).contains(sender);
+    // Not for suspicious mail: a look-alike of an allowed sender must not
+    // learn the address is read through image requests.
+    final alwaysShow = sender != null &&
+        !detail!.suspicious &&
+        ref.watch(imageSendersProvider).contains(sender);
     // A trusted sender's images load without asking: re-request with them allowed.
-    if (alwaysShow && !_showRemoteImages && detail!.remoteImageCount > 0) {
+    if (alwaysShow && !_showRemoteImages && detail.remoteImageCount > 0) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) setState(() => _showRemoteImages = true);
       });
@@ -353,7 +356,8 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (detail?.canUnsubscribe ?? false)
+                    // A suspicious sender must not learn the address is read.
+                    if ((detail?.canUnsubscribe ?? false) && !(detail?.suspicious ?? false))
                       TextButton(
                         onPressed: () => _unsubscribe(context, ref, strings, detail!),
                         child: Text(strings.unsubscribe),
@@ -525,6 +529,15 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                     Icons.lock_outline,
                     strings.encryptedMailStatus,
                   ),
+                for (final code in item.spoofWarnings) ...[
+                  const SizedBox(height: 12),
+                  MaterialBanner(
+                    backgroundColor: Theme.of(context).colorScheme.errorContainer,
+                    leading: const Icon(Icons.gpp_maybe_outlined),
+                    content: Text(strings.spoofWarning(code)),
+                    actions: const [SizedBox.shrink()],
+                  ),
+                ],
                 if (item.authenticationFailures.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   MaterialBanner(
@@ -546,7 +559,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                     mailbox: mailbox,
                     strings: strings,
                   ),
-                if (item.remoteImageCount > 0 && !_showRemoteImages)
+                if (item.remoteImageCount > 0 && !_showRemoteImages && !item.suspicious)
                   _RemoteImageBanner(
                     count: item.remoteImageCount,
                     onShow: () => setState(() => _showRemoteImages = true),
@@ -569,12 +582,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 if (item.trackerCount > 0)
                   _PrivacyNote(text: strings.trackersBlocked(item.trackerCount)),
                 if (item.html.isNotEmpty)
-                  HtmlMessageBody(html: item.html, linkLauncher: _launchLink)
+                  HtmlMessageBody(html: item.html, linkLauncher: _launchLink, cautious: item.suspicious)
                 else
                   LinkedMessageBody(
                     body: item.body,
                     links: item.links,
                     linkLauncher: _launchLink,
+                    cautious: item.suspicious,
                   ),
                 if (item.attachments.isNotEmpty)
                   AttachmentList(

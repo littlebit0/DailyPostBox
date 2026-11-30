@@ -16,8 +16,9 @@ type StoredAccount = Omit<MailAccount, "createdAt" | "updatedAt" | "lastSyncedAt
   lastSyncedAt?: string;
 };
 
-type StoredMessage = Omit<IncomingMessageSummary, "receivedAt"> & {
+type StoredMessage = Omit<IncomingMessageSummary, "receivedAt" | "arrivedAt"> & {
   receivedAt: string;
+  arrivedAt?: string;
 };
 
 type StoredSentRecipient = Omit<SentRecipient, "lastSentAt"> & { lastSentAt: string };
@@ -208,7 +209,11 @@ export class LocalFileAccountRepository implements AccountRepository {
         if (message.providerMessageId === `welcome-${message.accountId}`) {
           continue;
         }
-        const hydrated = { ...message, receivedAt: new Date(message.receivedAt) };
+        const hydrated: IncomingMessageSummary = {
+          ...message,
+          receivedAt: new Date(message.receivedAt),
+          arrivedAt: message.arrivedAt ? new Date(message.arrivedAt) : undefined
+        };
         this.messages.set(messageKey(hydrated), hydrated);
       }
     } catch (error) {
@@ -245,7 +250,8 @@ export class LocalFileAccountRepository implements AccountRepository {
         })),
         messages: [...this.messages.values()].map((message) => ({
           ...message,
-          receivedAt: message.receivedAt.toISOString()
+          receivedAt: message.receivedAt.toISOString(),
+          arrivedAt: message.arrivedAt?.toISOString()
         })),
         pushTargets: this.pushTargets,
         sentRecipients: [...this.sentRecipients.values()].map((item) => ({

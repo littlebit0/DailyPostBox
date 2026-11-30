@@ -457,6 +457,21 @@ class AppStrings {
       : 'Added to the end of new messages. Leave empty for no signature.';
   String get signatureSaved => _ko ? '서명을 저장했습니다.' : 'Signature saved.';
   String get save => _ko ? '저장' : 'Save';
+  String get linkCheckTitle => _ko ? '이 주소로 이동할까요?' : 'Open this address?';
+  String get linkMismatchTitle => _ko ? '링크 주소가 표시와 다릅니다' : 'This link goes somewhere else';
+  String linkMismatchBody(String label) => _ko
+      ? '"$label"(으)로 보이지만 실제로는 아래 주소로 이동합니다. 피싱일 수 있습니다.'
+      : 'It shows "$label" but opens the address below. This may be phishing.';
+  String get openLinkAnyway => _ko ? '열기' : 'Open';
+  String spoofWarning(String code) => switch (code) {
+        'display_name_address' => _ko
+            ? '보낸 사람 이름에 실제와 다른 메일 주소가 들어 있습니다. 사칭일 수 있습니다.'
+            : 'The sender name shows a different address than the real one. It may be impersonation.',
+        'brand_impersonation' => _ko
+            ? '처음 보는 주소가 잘 알려진 회사 이름을 쓰고 있습니다. 링크와 첨부를 조심하세요.'
+            : 'A first-time sender uses a well-known company name. Be careful with links and attachments.',
+        _ => code,
+      };
   String get outboxRemoveFailed => _ko
       ? '보낼 편지함을 저장하지 못해 메일을 그대로 두었습니다.'
       : 'Could not save the outbox, so the mail is still queued.';
