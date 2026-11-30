@@ -7,6 +7,7 @@ import type {
 import type { Pop3Receiver } from "../mail/Pop3Receiver.js";
 import type { PushNotifier } from "../notifications/PushNotifier.js";
 import type { AccountRepository, MessageChanges } from "./AccountRepository.js";
+import type { NotificationCenter } from "../notifications/NotificationCenter.js";
 import { supportsImapIdle } from "../providers/resolveConnectionSettings.js";
 import {
   applySyncFailure,
@@ -20,6 +21,8 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  /** Notification rules; without it every new message alerts at once. */
+  notifications?: NotificationCenter;
   /** Wait after an IDLE flag/expunge event before reconciling (default 2000). */
   reconcileDelayMs?: number;
 }
@@ -509,7 +512,18 @@ export class MailSyncWorker {
     notify = true
   ): Promise<void> {
     const isNew = await this.accounts.saveIncomingMessage(message);
-    if (!notify || !isNew || account.notificationsEnabled === false) return;
+    if (!notify || !isNew) return;
+    // Level, VIPs, quiet hours and grouping are applied by the center.
+    if (this.options.notifications) {
+      void this.options.notifications.incoming(account, message).catch((error: unknown) => {
+        console.warn("push:notify-failed", {
+          accountId: account.id,
+          error: error instanceof Error ? error.message : String(error)
+        });
+      });
+      return;
+    }
+    if (account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
     // Push delivery must never block or tear down the IMAP watcher.
     void this.push.notifyNewMessage(targets, message).catch((error: unknown) => {

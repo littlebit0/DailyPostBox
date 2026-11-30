@@ -462,16 +462,25 @@ class _AccountDetail extends ConsumerWidget {
           ],
         ),
         const SizedBox(height: 16),
-        SwitchListTile(
+        ListTile(
           contentPadding: EdgeInsets.zero,
           title: Text(strings.accountNotifications),
-          value: account.notificationsEnabled,
-          onChanged: (enabled) async {
-            await ref
-                .read(mailApiClientProvider)
-                .setAccountNotifications(account.id, enabled);
-            ref.invalidate(accountsProvider);
-          },
+          trailing: SegmentedButton<String>(
+            segments: [
+              for (final level in const ['all', 'vip', 'off'])
+                ButtonSegment(
+                  value: level,
+                  label: Text(strings.notificationLevel(level)),
+                ),
+            ],
+            selected: {account.notificationLevel},
+            onSelectionChanged: (value) async {
+              await ref
+                  .read(mailApiClientProvider)
+                  .setAccountNotificationLevel(account.id, value.first);
+              ref.invalidate(accountsProvider);
+            },
+          ),
         ),
         _InfoRow(
           label: strings.lastSynced,
