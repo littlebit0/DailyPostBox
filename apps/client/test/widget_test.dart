@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
+import 'package:daily_postbox/features/ai/ai_settings.dart';
 import 'package:daily_postbox/features/accounts/accounts_page.dart';
 import 'package:daily_postbox/features/message/compose_page.dart';
 import 'package:daily_postbox/features/message/linked_message_body.dart';
@@ -929,7 +930,45 @@ void main() {
     await tester.tap(find.text('계정관리').first);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('주기 확인'), findsOneWidget);
+    // Old servers report only the capability: polling with the default 1 minute.
+    expect(find.textContaining('1분마다 확인'), findsOneWidget);
+  });
+
+  testWidgets('a polled account shows its interval and can change it', (
+    WidgetTester tester,
+  ) async {
+    final account = MailAccountSummary.fromJson({
+      'id': 'a',
+      'providerId': 'daum',
+      'emailAddress': 'a@example.com',
+      'incomingProtocol': 'imap',
+      'receiveMode': 'poll',
+      'pollIntervalMinutes': 5,
+      'lastSyncedAt': '2026-01-01T00:00:00Z',
+    });
+    final api = _PollIntervalApi();
+    await tester.binding.setSurfaceSize(const Size(1200, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          mailApiClientProvider.overrideWithValue(api),
+          accountsProvider.overrideWith((ref) async => [account]),
+          providersProvider.overrideWith((ref) async => const []),
+        ],
+        child: const DailyPostBoxApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('계정관리').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('5분마다 확인 · 마지막 확인'), findsOneWidget);
+
+    await tester.tap(find.byType(DropdownButton<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('15분마다 확인').last);
+    await tester.pumpAndSettle();
+    expect(api.intervals, [15]);
   });
 
   testWidgets('keeps the syncing mailbox when an account refresh fails', (
@@ -1918,17 +1957,38 @@ void main() {
     expect(grouped.map((item) => item.id), ['1', '2', '4']);
   });
 
-  for (final enabled in [false, true]) {
-    testWidgets('summary card visible only when AI is enabled ($enabled)',
-        (WidgetTester tester) async {
+  for (final (enabled, consent, accountOff) in [
+    (false, true, false),
+    (true, true, false),
+    (true, false, false),
+    (true, true, true),
+  ]) {
+    final shown = enabled && consent && !accountOff;
+    testWidgets(
+        'summary card only with server, consent and account on '
+        '($enabled, $consent, $accountOff)', (WidgetTester tester) async {
       final api = _FakeSummaryApi();
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            accountsProvider.overrideWith((ref) async => const []),
+            accountsProvider.overrideWith((ref) async => [
+                  MailAccountSummary(
+                    id: 'a1',
+                    providerId: 'naver',
+                    emailAddress: 'me@example.test',
+                    incomingProtocol: 'imap',
+                    authMode: 'app-password',
+                    syncStatus: 'idle',
+                    syncError: null,
+                    initialSync: null,
+                    lastSyncedAtLabel: '',
+                    aiDisabled: accountOff,
+                  ),
+                ]),
             providersProvider.overrideWith((ref) async => const []),
             mailApiClientProvider.overrideWithValue(api),
             aiSummaryEnabledProvider.overrideWith((ref) async => enabled),
+            initialAiConsentProvider.overrideWithValue(consent),
             messageProvider.overrideWith(
               (ref, request) async => const MessageDetail(
                 id: 'm1',
@@ -1949,8 +2009,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('AI 요약'), enabled ? findsOneWidget : findsNothing);
-      if (enabled) {
+      expect(find.text('AI 요약'), shown ? findsOneWidget : findsNothing);
+      if (shown) {
         await tester.tap(find.text('요약'));
         await tester.pumpAndSettle();
         expect(find.text('가짜 요약'), findsOneWidget);
@@ -2260,6 +2320,7 @@ class _FlagApi extends MailApiClient {
     required String accountId,
     required String messageId,
     bool remoteImages = false,
+    String? mailbox,
   }) async {
     fetches++;
     return const MessageDetail(
@@ -2272,12 +2333,23 @@ class _FlagApi extends MailApiClient {
     );
   }
 
+  // No real server in tests: default rules, so no request stays pending.
+  @override
+  Future<NotificationSettings> fetchNotificationSettings() async =>
+      const NotificationSettings();
+
+  // No real server in tests; an account without folders shows no move buttons.
+  @override
+  Future<List<MailboxSummary>> fetchMailboxes(String accountId) async => const [];
+
   @override
   Future<void> setMessageFlags({
     required String accountId,
     required String messageId,
     bool? seen,
     bool? flagged,
+    String? mailbox,
+    String? uidValidity,
   }) {
     final c = Completer<void>();
     calls.add(c);
@@ -2344,6 +2416,8 @@ class _SlowSignatureApi extends MailApiClient {
   Future<void> updateAccountSignature({
     required String accountId,
     required String signature,
+    bool? useForNew,
+    bool? useForReplies,
   }) async {
     await release.future;
     saved.add((accountId, signature));
@@ -2445,8 +2519,20 @@ class _FakeSummaryApi extends MailApiClient {
   Future<String> summarizeMessage({
     required String accountId,
     required String messageId,
+    String? mailbox,
   }) async {
     calls++;
     return '가짜 요약';
+  }
+}
+
+class _PollIntervalApi extends MailApiClient {
+  _PollIntervalApi() : super(baseUrl: 'http://127.0.0.1:1');
+
+  final intervals = <int>[];
+
+  @override
+  Future<void> setPollInterval(String accountId, int minutes) async {
+    intervals.add(minutes);
   }
 }

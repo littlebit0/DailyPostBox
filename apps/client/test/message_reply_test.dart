@@ -49,9 +49,13 @@ class _ForwardApi extends MailApiClient {
     required String body,
     int delaySeconds = 5,
     List<String> cc = const [],
+    List<String> bcc = const [],
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    String? idempotencyKey,
+    int? followUpDays,
+    List<ComposeAttachment> attachments = const [],
   }) async {
     this.forwardOf = forwardOf;
     this.inReplyTo = inReplyTo;
@@ -205,8 +209,8 @@ void main() {
 
     container.read(appRouterProvider).go('/settings');
     await tester.pumpAndSettle();
-    // Only the working conversation-view toggle; the dead push switch is gone.
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    // Working toggles only (link cleaning, mark read on open, conversation view, AI); the dead push switch is gone.
+    expect(find.byType(SwitchListTile), findsNWidgets(4));
   });
 
   testWidgets('a rewritten failed forward keeps its attachment chips',
