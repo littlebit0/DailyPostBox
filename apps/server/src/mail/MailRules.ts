@@ -79,8 +79,8 @@ export function applyRules(
   // The sender decision wins over rules, as effectiveMessage shows it later.
   if (decision && decision !== "allow") result.category = decision;
 
-  // A move silences the alert only once it happened; the worker checks that.
-  const notify = !result.screening && !markRead &&
+  // A move or mark-read silences the alert only once it happened; the worker checks that.
+  const notify = !result.screening &&
     !(settings.muteNewsletters && result.category === "newsletter");
   return { message: result, notify, markRead, moveTo };
 }

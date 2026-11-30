@@ -66,7 +66,8 @@ test("rules classify, mark read and move; newsletters stay quiet", () => {
   const invoice = applyRules(settings, message("1", "bill@shop.example", { subject: "Your INVOICE" }), true);
   assert.equal(invoice.message.category, "notification");
   assert.equal(invoice.markRead, true);
-  assert.equal(invoice.notify, false);
+  // Mark-read silences the alert only once the worker did it.
+  assert.equal(invoice.notify, true);
   assert.equal(applyRules(settings, message("2", "a@news.example"), true).moveTo, "archive");
   assert.equal(applyRules(defaultMailRules, message("3", "x@y", { category: "newsletter" }), true).notify, false);
 });
@@ -93,7 +94,8 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
       { id: "", field: "from", contains: "@ads.example", moveTo: "trash" },
       { id: "", field: "from", contains: "@both.example", markRead: true, moveTo: "archive" },
       { id: "", field: "from", contains: "@shop.example", category: "newsletter" },
-      { id: "", field: "subject", contains: "to gone", moveTo: "Gone" }
+      { id: "", field: "subject", contains: "to gone", moveTo: "Gone" },
+      { id: "", field: "subject", contains: "read ", markRead: true }
     ]
   });
   const notified: string[] = [];
@@ -110,11 +112,16 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
           message("4", "pending@example.com"),
           message("5", "known@both.example"),
           message("r", "old@shop.example"),
-          message("6", "known@example.com", { subject: "to gone" })
+          message("6", "known@example.com", { subject: "to gone" }),
+          message("9", "known@example.com", { subject: "read fails" }),
+          message("11", "known@example.com", { subject: "read ok" })
         ]);
         return undefined;
       },
-      setFlags: async (_a: MailAccount, _m: string, id: string) => { seen.push(id); }
+      setFlags: async (_a: MailAccount, _m: string, id: string) => {
+        if (id === "9") throw new Error("flag refused");
+        seen.push(id);
+      }
     } as unknown as ImapReceiver,
     {} as Pop3Receiver,
     { notifyNewMessage: async (_t, item) => { notified.push(item.providerMessageId); } } as PushNotifier,
@@ -143,10 +150,10 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
   assert.equal(stored.find((item) => item.providerMessageId === "2")?.screening, true);
   assert.equal(stored.find((item) => item.providerMessageId === "4")?.screening, true);
   assert.deepEqual(moved, [["3", "trash"], ["5", "archive"]]);
-  assert.deepEqual(seen, ["5"]);
+  assert.deepEqual(seen, ["5", "11"]);
   assert.equal(stored.find((item) => item.providerMessageId === "r")?.category, "notification");
-  // Mail a rule could not move stays in INBOX, so it alerts.
-  assert.deepEqual(notified, ["1", "6"]);
+  // Mail a rule could not move or mark read stays unread in INBOX, so it alerts.
+  assert.deepEqual(notified, ["1", "6", "9"]);
 });
 
 test("routes save rules and sender decisions; blocked mail leaves the list", async () => {
@@ -361,4 +368,29 @@ test("a sender stays known after its mail is archived or deleted", async () => {
   assert.deepEqual(notified, ["1", "2"]);
   await store.removeAccount("a1");
   assert.equal(store.isKnownSender("a1", "friend@x.example"), false);
+});
+
+test("mail the user moved keeps its category and screening in the destination", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  await accounts.saveIncomingMessage(message("1", "new@x.example", { messageId: "<m1@x>", category: "notification", screening: true }));
+  const store = new MailRulesStore(undefined);
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    rules: store,
+    listMailboxes: async () => [{ path: "INBOX" }, { path: "Archive", role: "archive" }],
+    moveMessage: async () => undefined,
+    listMailboxMessages: async (_a: MailAccount, mailbox: string) => [
+      message("10", "new@x.example", { mailbox, messageId: "<m1@x>" })
+    ]
+  } as never);
+  const moved = await app.inject({ method: "POST", url: "/accounts/a1/messages/1/move", payload: { action: "archive" } });
+  assert.equal(moved.statusCode, 200);
+  const folder = (await app.inject({ url: "/accounts/a1/mailboxes/messages?mailbox=Archive", remoteAddress: "127.0.0.1" })).json();
+  assert.deepEqual(
+    folder.map((item: { id: string; category: string; screening?: boolean }) => [item.id, item.category, item.screening ?? false]),
+    [["10", "notification", true]]
+  );
 });

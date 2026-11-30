@@ -4,9 +4,21 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
 
-final mailRulesProvider = FutureProvider<MailRules>((ref) {
+// autoDispose: a failed load (server offline) is retried when settings reopen.
+final mailRulesProvider = FutureProvider.autoDispose<MailRules>((ref) {
   return ref.watch(mailApiClientProvider).fetchMailRules();
 });
+
+class _SavingController extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void set(bool value) => state = value;
+}
+
+// True while a save runs; rule-list buttons wait so one edit cannot undo another.
+final _rulesSavingProvider =
+    NotifierProvider<_SavingController, bool>(_SavingController.new);
 
 /// The address inside `Name <a@b.c>`, lowercased; the whole value otherwise.
 String senderAddressOf(String sender) {
@@ -23,11 +35,13 @@ Future<void> _save(
   final strings = ref.read(appStringsProvider);
   // The page may close before the request ends; the container outlives it.
   final container = ProviderScope.containerOf(context, listen: false);
+  container.read(_rulesSavingProvider.notifier).set(true);
   try {
     await action(container.read(mailApiClientProvider));
   } catch (_) {
     messenger.showSnackBar(SnackBar(content: Text(strings.rulesSaveFailed)));
   }
+  container.read(_rulesSavingProvider.notifier).set(false);
   container.invalidate(mailRulesProvider);
 }
 
@@ -45,6 +59,8 @@ class MailRulesSection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final strings = ref.watch(appStringsProvider);
     final rules = ref.watch(mailRulesProvider);
+    // Also while the list reloads after a save: until then it is stale.
+    final busy = ref.watch(_rulesSavingProvider) || rules.isLoading;
     return rules.when(
       loading: () => const SizedBox.shrink(),
       // Older or unreachable servers: hide the section.
@@ -75,32 +91,36 @@ class MailRulesSection extends ConsumerWidget {
                   rule.field, rule.contains, _actions(rule, strings))),
               trailing: IconButton(
                 tooltip: strings.deleteRule,
-                onPressed: () => _save(
-                  context,
-                  ref,
-                  (client) => client.saveMailRules(rules: [
-                    for (final item in value.rules)
-                      if (item.id != rule.id) item,
-                  ]),
-                ),
+                onPressed: busy
+                    ? null
+                    : () => _save(
+                          context,
+                          ref,
+                          (client) => client.saveMailRules(rules: [
+                            for (final item in value.rules)
+                              if (item.id != rule.id) item,
+                          ]),
+                        ),
                 icon: const Icon(Icons.delete_outline),
               ),
             ),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
-              onPressed: () async {
-                final rule = await showDialog<MailRule>(
-                  context: context,
-                  builder: (context) => const _RuleDialog(),
-                );
-                if (rule == null || !context.mounted) return;
-                await _save(
-                    context,
-                    ref,
-                    (client) =>
-                        client.saveMailRules(rules: [...value.rules, rule]));
-              },
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final rule = await showDialog<MailRule>(
+                        context: context,
+                        builder: (context) => const _RuleDialog(),
+                      );
+                      if (rule == null || !context.mounted) return;
+                      await _save(
+                          context,
+                          ref,
+                          (client) => client
+                              .saveMailRules(rules: [...value.rules, rule]));
+                    },
               icon: const Icon(Icons.add),
               label: Text(strings.addRule),
             ),
@@ -237,6 +257,7 @@ class SenderDecisionMenu extends ConsumerWidget {
       {super.key, required this.sender, required this.onDecided});
 
   final String sender;
+
   /// Gets the container: the page may close before the request ends.
   final void Function(ProviderContainer container) onDecided;
 

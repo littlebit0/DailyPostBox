@@ -833,6 +833,8 @@ export async function registerRoutes(
     }
 
     if (found.stored) {
+      // Other-folder lists read the category and screening from this record.
+      if (destination) await deps.rules?.rememberMoved(account.id, message);
       await deps.accounts.deleteMessage(account.id, message.providerMessageId);
       await deps.snoozes.cancel(account.id, message.providerMessageId);
     }
