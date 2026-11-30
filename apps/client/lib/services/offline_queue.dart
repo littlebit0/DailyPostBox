@@ -155,6 +155,9 @@ class OfflineQueue extends Notifier<OfflineState> {
   // Queued but not yet on disk: not sent until saved, so a save failure
   // (the composer stays open for a retry) never leaves a copy already out.
   final _unsaved = <String>{};
+  // Flag changes whose own save has not finished: other saves and the flush
+  // leave them out, so a change reported as failed never reaches disk or server.
+  final _unsavedFlags = Set<PendingFlagChange>.identity();
 
   @override
   OfflineState build() {
@@ -198,13 +201,13 @@ class OfflineQueue extends Notifier<OfflineState> {
   /// Mail still unconfirmed by its own queueMail save is left out of every
   /// write except that one ([including]): another save succeeding must not
   /// put on disk a mail whose own save then fails.
-  Future<bool> _save({String? including}) {
-    final next = _saving.then((_) => _write(including));
+  Future<bool> _save({String? including, PendingFlagChange? includingFlag}) {
+    final next = _saving.then((_) => _write(including, includingFlag));
     _saving = next.then((_) {});
     return next;
   }
 
-  Future<bool> _write(String? including) async {
+  Future<bool> _write(String? including, PendingFlagChange? includingFlag) async {
     try {
       final file = await _storage();
       await file.parent.create(recursive: true);
@@ -218,7 +221,11 @@ class OfflineQueue extends Notifier<OfflineState> {
               if (!_unsaved.contains(item.id) || item.id == including)
                 item.toJson(),
           ],
-          'flags': [for (final item in state.flags) item.toJson()],
+          'flags': [
+            for (final item in state.flags)
+              if (!_unsavedFlags.contains(item) || identical(item, includingFlag))
+                item.toJson(),
+          ],
         }),
         flush: true,
       );
@@ -258,8 +265,11 @@ class OfflineQueue extends Notifier<OfflineState> {
   /// saved: it would be lost on restart, so the caller must not show it.
   Future<void> queueFlags(PendingFlagChange change) async {
     await ensureLoaded();
+    _unsavedFlags.add(change);
     state = (outbox: state.outbox, flags: [...state.flags, change]);
-    if (!await _save()) {
+    final saved = await _save(includingFlag: change);
+    _unsavedFlags.remove(change);
+    if (!saved) {
       state = (
         outbox: state.outbox,
         flags: [for (final item in state.flags) if (!identical(item, change)) item],
@@ -355,7 +365,7 @@ class OfflineQueue extends Notifier<OfflineState> {
     final held = <String>{};
     for (final change in [...state.flags]) {
       // Superseded meanwhile by a newer direct change.
-      if (!state.flags.contains(change)) continue;
+      if (!state.flags.contains(change) || _unsavedFlags.contains(change)) continue;
       final key = '${change.accountId}/${change.messageId}';
       if (held.contains(key)) continue;
       try {

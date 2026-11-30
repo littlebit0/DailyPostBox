@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:io';
 
@@ -556,5 +557,38 @@ void main() {
     await flags;
     await expectLater(mail, throwsA(isA<OutboxSaveError>()));
     expect(file.readAsStringSync(), isNot(contains('"subject":"Hi"')));
+  });
+
+  test('another save never writes a flag change whose own save fails', () async {
+    final file = File('${dir.path}/other-flag-save.json');
+    final gate = Completer<void>();
+    var calls = 0;
+    // 1: load. 2: a mail's save, held until the flag change is queued.
+    // 3: the flag change's own save, which fails.
+    final container = ProviderContainer(overrides: [
+      offlineQueueProvider.overrideWith(() => OfflineQueue(() async {
+            calls++;
+            if (calls == 2) await gate.future;
+            if (calls == 3) throw const FileSystemException('disk full');
+            return file;
+          })),
+    ]);
+    addTearDown(container.dispose);
+    final queue = container.read(offlineQueueProvider.notifier);
+    await queue.ensureLoaded();
+    final mail = queue.queueMail(_draft);
+    await Future<void>.delayed(Duration.zero);
+    final flags = queue.queueFlags(
+        const PendingFlagChange(accountId: 'a1', messageId: '9', seen: true));
+    await Future<void>.delayed(Duration.zero);
+    final api = _Api()..online = true;
+    await queue.flush(api);
+    expect(api.flags, isEmpty);
+    gate.complete();
+    await mail;
+    await expectLater(flags, throwsA(isA<OutboxSaveError>()));
+    final saved = jsonDecode(file.readAsStringSync()) as Map;
+    expect(saved['flags'], isEmpty);
+    expect(container.read(offlineQueueProvider).flags, isEmpty);
   });
 }
