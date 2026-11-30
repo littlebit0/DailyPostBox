@@ -10,7 +10,7 @@ import type { AccountRepository, MessageChanges } from "./AccountRepository.js";
 import {
   applyRules,
   senderAddress,
-  type MailRulesSettings,
+  type MailRulesStore,
   type RuleOutcome
 } from "../mail/MailRules.js";
 import { supportsImapIdle } from "../providers/resolveConnectionSettings.js";
@@ -27,7 +27,7 @@ export interface MailSyncWorkerOptions {
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
   /** Screening, sender decisions and user rules for new mail. */
-  rules?: { get(): MailRulesSettings };
+  rules?: Pick<MailRulesStore, "get" | "rememberMoved">;
   /** Moves a stored message for a rule ("archive", "trash" or a folder path). */
   moveMessage?: (account: MailAccount, message: IncomingMessageSummary, target: string) => Promise<void>;
   /** Wait after an IDLE flag/expunge event before reconciling (default 2000). */
@@ -482,6 +482,8 @@ export class MailSyncWorker {
       }
       if (outcome.moveTo && this.options.moveMessage) {
         await this.options.moveMessage(account, message, outcome.moveTo);
+        // The stored copy goes with the move; other-folder lists read this instead.
+        await this.options.rules?.rememberMoved(account.id, message);
       }
     } catch (error) {
       console.warn("rules:action-failed", {
