@@ -532,6 +532,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
             subject: _subjectController.text,
             body: _bodyController.text,
             sendAt: sendAt,
+            followUpDays: _followUpDays,
             inReplyTo: widget.initialDraft?.inReplyTo ?? widget.reply?.inReplyTo,
             references: widget.initialDraft?.references ??
                 widget.reply?.references ??

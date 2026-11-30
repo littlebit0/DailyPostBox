@@ -42,6 +42,7 @@ class _ScheduleApi extends MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
   }) async {
     scheduled.add((to, sendAt));
     return ScheduledMail(

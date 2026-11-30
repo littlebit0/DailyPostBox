@@ -287,141 +287,152 @@ class _MessagePageState extends ConsumerState<MessagePage> {
           ),
           title: Text(strings.message),
           actions: [
-            if (detail?.canUnsubscribe ?? false)
-              TextButton(
-                onPressed: () => _unsubscribe(context, ref, strings, detail!),
-                child: Text(strings.unsubscribe),
-              ),
-            if (detail != null) ...[
-              IconButton(
-                tooltip: flagged ? strings.removeStar : strings.addStar,
-                onPressed: () => _setFlags(flagged: !flagged),
-                icon: Icon(
-                  flagged ? Icons.star : Icons.star_border,
-                  color: flagged ? Colors.amber : null,
-                ),
-              ),
-              IconButton(
-                tooltip: (_replyLater ?? detail.replyLater)
-                    ? strings.unmarkReplyLater
-                    : strings.replyLater,
-                onPressed: () => _toggleReplyLater(!(_replyLater ?? detail.replyLater)),
-                icon: Icon(
-                  (_replyLater ?? detail.replyLater)
-                      ? Icons.bookmark
-                      : Icons.bookmark_outline,
-                ),
-              ),
-              IconButton(
-                tooltip: seen ? strings.markUnread : strings.markRead,
-                onPressed: () => _setFlags(seen: !seen),
-                icon: Icon(
-                  seen
-                      ? Icons.mark_email_unread_outlined
-                      : Icons.drafts_outlined,
-                ),
-              ),
-              // Only IMAP accounts list folders; POP3 has nowhere to move mail.
-              if (folders != null) ...[
-                if (currentRole != 'archive' && currentRole != 'all')
-                  IconButton(
-                    tooltip: strings.archiveMessage,
-                    onPressed: () => _move('archive'),
-                    icon: const Icon(Icons.archive_outlined),
-                  ),
-                if (currentRole == 'trash')
-                  IconButton(
-                    tooltip: strings.deleteForever,
-                    onPressed: () => _move('delete'),
-                    icon: const Icon(Icons.delete_forever_outlined),
-                  )
-                else
-                  IconButton(
-                    tooltip: strings.trashMessage,
-                    onPressed: () => _move('trash'),
-                    icon: const Icon(Icons.delete_outline),
-                  ),
-                PopupMenuButton<String>(
-                  tooltip: strings.moveToFolder,
-                  icon: const Icon(Icons.drive_file_move_outlined),
-                  onSelected: (path) => _move('move', destination: path),
-                  itemBuilder: (context) => [
-                    for (final folder in folders)
-                      if (folder.path != (mailbox ?? 'INBOX'))
-                        PopupMenuItem(
-                          value: folder.path,
-                          child: Text(strings.mailboxLabel(folder)),
+            // Reply-later and VIP buttons made the row too wide: scroll instead of overflowing.
+            Flexible(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (detail?.canUnsubscribe ?? false)
+                      TextButton(
+                        onPressed: () => _unsubscribe(context, ref, strings, detail!),
+                        child: Text(strings.unsubscribe),
+                      ),
+                    if (detail != null) ...[
+                      IconButton(
+                        tooltip: flagged ? strings.removeStar : strings.addStar,
+                        onPressed: () => _setFlags(flagged: !flagged),
+                        icon: Icon(
+                          flagged ? Icons.star : Icons.star_border,
+                          color: flagged ? Colors.amber : null,
                         ),
+                      ),
+                      IconButton(
+                        tooltip: (_replyLater ?? detail.replyLater)
+                            ? strings.unmarkReplyLater
+                            : strings.replyLater,
+                        onPressed: () => _toggleReplyLater(!(_replyLater ?? detail.replyLater)),
+                        icon: Icon(
+                          (_replyLater ?? detail.replyLater)
+                              ? Icons.bookmark
+                              : Icons.bookmark_outline,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: seen ? strings.markUnread : strings.markRead,
+                        onPressed: () => _setFlags(seen: !seen),
+                        icon: Icon(
+                          seen
+                              ? Icons.mark_email_unread_outlined
+                              : Icons.drafts_outlined,
+                        ),
+                      ),
+                      // Only IMAP accounts list folders; POP3 has nowhere to move mail.
+                      if (folders != null) ...[
+                        if (currentRole != 'archive' && currentRole != 'all')
+                          IconButton(
+                            tooltip: strings.archiveMessage,
+                            onPressed: () => _move('archive'),
+                            icon: const Icon(Icons.archive_outlined),
+                          ),
+                        if (currentRole == 'trash')
+                          IconButton(
+                            tooltip: strings.deleteForever,
+                            onPressed: () => _move('delete'),
+                            icon: const Icon(Icons.delete_forever_outlined),
+                          )
+                        else
+                          IconButton(
+                            tooltip: strings.trashMessage,
+                            onPressed: () => _move('trash'),
+                            icon: const Icon(Icons.delete_outline),
+                          ),
+                        PopupMenuButton<String>(
+                          tooltip: strings.moveToFolder,
+                          icon: const Icon(Icons.drive_file_move_outlined),
+                          onSelected: (path) => _move('move', destination: path),
+                          itemBuilder: (context) => [
+                            for (final folder in folders)
+                              if (folder.path != (mailbox ?? 'INBOX'))
+                                PopupMenuItem(
+                                  value: folder.path,
+                                  child: Text(strings.mailboxLabel(folder)),
+                                ),
+                          ],
+                        ),
+                      ],
+                    ],
+                    if (message.value case final item?)
+                      if (ref.watch(notificationSettingsProvider).valueOrNull
+                          case final rules?)
+                        Builder(builder: (context) {
+                          final address = vipAddress(item.sender);
+                          final vip = rules.vips.contains(address);
+                          return IconButton(
+                            tooltip: vip ? strings.unmarkVip : strings.markVip,
+                            onPressed: () => saveNotificationSettings(
+                              ref,
+                              context,
+                              (client) => client.setVip(address, !vip),
+                            ),
+                            icon: Icon(vip ? Icons.person_remove_alt_1 : Icons.person_add_alt_1),
+                          );
+                        }),
+                    if (message.value case final item?) ...[
+                      IconButton(
+                        tooltip: strings.reply,
+                        onPressed: () => _reply(context, item, strings, all: false),
+                        icon: const Icon(Icons.reply),
+                      ),
+                      IconButton(
+                        tooltip: strings.replyAll,
+                        onPressed: () => _reply(context, item, strings, all: true),
+                        icon: const Icon(Icons.reply_all),
+                      ),
+                      IconButton(
+                        tooltip: strings.forward,
+                        onPressed: () => context.go(
+                          '/accounts/${item.accountId ?? accountId}/compose',
+                          extra: ReplyDraft.forward(item, strings),
+                        ),
+                        icon: const Icon(Icons.forward),
+                      ),
+                    ],
+                    // Snooze hides stored INBOX mail only.
+                    if (mailbox == null)
+                      PopupMenuButton<String>(
+                        tooltip: strings.snooze,
+                        icon: const Icon(Icons.snooze),
+                        onSelected: (choice) =>
+                            widget._snooze(context, ref, strings, choice, accountId),
+                        itemBuilder: (context) {
+                          final now = DateTime.now();
+                          return [
+                            if (snoozeTonight(now).isAfter(now))
+                              PopupMenuItem(
+                                value: 'tonight',
+                                child: Text(strings.snoozeTonight),
+                              ),
+                            PopupMenuItem(
+                              value: 'tomorrow',
+                              child: Text(strings.snoozeTomorrow),
+                            ),
+                            PopupMenuItem(
+                              value: 'nextWeek',
+                              child: Text(strings.snoozeNextWeek),
+                            ),
+                            PopupMenuItem(
+                              value: 'custom',
+                              child: Text(strings.snoozeCustom),
+                            ),
+                          ];
+                        },
+                      ),
                   ],
                 ),
-              ],
-            ],
-            if (message.value case final item?)
-              if (ref.watch(notificationSettingsProvider).valueOrNull
-                  case final rules?)
-                Builder(builder: (context) {
-                  final address = vipAddress(item.sender);
-                  final vip = rules.vips.contains(address);
-                  return IconButton(
-                    tooltip: vip ? strings.unmarkVip : strings.markVip,
-                    onPressed: () => saveNotificationSettings(
-                      ref,
-                      context,
-                      (client) => client.setVip(address, !vip),
-                    ),
-                    icon: Icon(vip ? Icons.person_remove_alt_1 : Icons.person_add_alt_1),
-                  );
-                }),
-            if (message.value case final item?) ...[
-              IconButton(
-                tooltip: strings.reply,
-                onPressed: () => _reply(context, item, strings, all: false),
-                icon: const Icon(Icons.reply),
               ),
-              IconButton(
-                tooltip: strings.replyAll,
-                onPressed: () => _reply(context, item, strings, all: true),
-                icon: const Icon(Icons.reply_all),
-              ),
-              IconButton(
-                tooltip: strings.forward,
-                onPressed: () => context.go(
-                  '/accounts/${item.accountId ?? accountId}/compose',
-                  extra: ReplyDraft.forward(item, strings),
-                ),
-                icon: const Icon(Icons.forward),
-              ),
-            ],
-            // Snooze hides stored INBOX mail only.
-            if (mailbox == null)
-              PopupMenuButton<String>(
-                tooltip: strings.snooze,
-                icon: const Icon(Icons.snooze),
-                onSelected: (choice) =>
-                    widget._snooze(context, ref, strings, choice, accountId),
-                itemBuilder: (context) {
-                  final now = DateTime.now();
-                  return [
-                    if (snoozeTonight(now).isAfter(now))
-                      PopupMenuItem(
-                        value: 'tonight',
-                        child: Text(strings.snoozeTonight),
-                      ),
-                    PopupMenuItem(
-                      value: 'tomorrow',
-                      child: Text(strings.snoozeTomorrow),
-                    ),
-                    PopupMenuItem(
-                      value: 'nextWeek',
-                      child: Text(strings.snoozeNextWeek),
-                    ),
-                    PopupMenuItem(
-                      value: 'custom',
-                      child: Text(strings.snoozeCustom),
-                    ),
-                  ];
-                },
-              ),
+            ),
           ],
         ),
         Expanded(

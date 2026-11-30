@@ -4,6 +4,7 @@ import Fastify from "fastify";
 import type { IncomingMessageSummary, MailAccount, OutgoingMessageDraft } from "../src/domain/types.js";
 import { registerRoutes } from "../src/api/routes.js";
 import { SendQueue } from "../src/mail/SendQueue.js";
+import { ScheduledSendStore } from "../src/mail/ScheduledSendStore.js";
 import { answeredInInbox, FollowUpStore, type FollowUp, type FollowUpClock } from "../src/workers/FollowUpStore.js";
 import { InMemoryAccountRepository } from "../src/workers/AccountRepository.js";
 import { SnoozeStore } from "../src/workers/SnoozeStore.js";
@@ -86,7 +87,7 @@ test("a reply that names the sent mail ends its follow-up", async () => {
   assert.equal(due.length, 0);
 });
 
-async function app() {
+async function app(scheduled?: ScheduledSendStore) {
   const accounts = new InMemoryAccountRepository();
   await accounts.addAccount({
     id: "a1", userId: "demo-user", providerId: "naver", emailAddress: "me@example.com",
@@ -107,6 +108,7 @@ async function app() {
     accounts,
     snoozes: new SnoozeStore(undefined, () => undefined),
     followUps,
+    scheduled,
     sender,
     sendQueue: new SendQueue(sender as never),
     // Mail on the server that was never imported (a search result).
@@ -133,6 +135,30 @@ test("reply later is marked, listed, and cleared by sending the reply", async ()
   assert.equal(sent.statusCode, 202);
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.deepEqual((await server.inject({ url: "/reply-later" })).json(), []);
+});
+
+test("a scheduled reply clears reply later and starts its follow-up when it is sent", async () => {
+  const scheduled = new ScheduledSendStore(undefined);
+  const { server, followUps } = await app(scheduled);
+  await server.inject({ method: "POST", url: "/accounts/a1/messages/9/reply-later" });
+  const created = await server.inject({
+    method: "POST",
+    url: "/mail/schedule",
+    payload: {
+      accountId: "a1", to: ["boss@example.com"], subject: "Re: Plan", inReplyTo: "<ask@x>",
+      followUpDays: 3, sendAt: new Date(Date.now() + 60 * 60_000).toISOString()
+    }
+  });
+  assert.equal(created.statusCode, 201);
+  // Nothing changes until the mail actually goes out.
+  assert.equal((await server.inject({ url: "/reply-later" })).json().length, 1);
+  assert.deepEqual(followUps.listFollowUps(new Set(["a1"])), []);
+
+  await scheduled.onDue(scheduled.get(created.json().id)!);
+  assert.deepEqual((await server.inject({ url: "/reply-later" })).json(), []);
+  assert.deepEqual(followUps.listFollowUps(new Set(["a1"])).map((item) => item.messageId), ["<sent-Re: Plan@x>"]);
+  scheduled.stop();
+  followUps.stop();
 });
 
 test("mail opened from a search can be marked for reply later and is listed", async () => {

@@ -801,6 +801,7 @@ class MailApiClient {
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
+    int? followUpDays,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/mail/schedule',
@@ -811,6 +812,7 @@ class MailApiClient {
         'subject': subject,
         'text': body,
         'sendAt': sendAt.toUtc().toIso8601String(),
+        if (followUpDays != null) 'followUpDays': followUpDays,
         if (inReplyTo != null) 'inReplyTo': inReplyTo,
         if (inReplyTo != null && references.isNotEmpty) 'references': references,
         if (forwardOf != null && !forwardOf.isEmpty)
