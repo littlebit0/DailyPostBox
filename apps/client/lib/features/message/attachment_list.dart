@@ -106,6 +106,7 @@ class AttachmentList extends ConsumerWidget {
             accountId: accountId,
             messageId: messageId,
             part: attachment.part,
+            mailbox: mailbox,
           );
       if (!navigator.mounted) return;
       await showDialog<void>(
@@ -164,6 +165,7 @@ class AttachmentList extends ConsumerWidget {
             accountId: accountId,
             messageId: messageId,
             part: attachment.part,
+            mailbox: mailbox,
             savePath: path,
           );
       if (!await openLocalFile(path)) throw StateError('no app');

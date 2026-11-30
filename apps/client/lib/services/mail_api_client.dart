@@ -392,9 +392,11 @@ class MailApiClient {
     required String accountId,
     required String messageId,
     required String part,
+    String? mailbox,
   }) async {
     final response = await _dio.get<List<int>>(
       '/accounts/$accountId/messages/$messageId/attachments/$part',
+      queryParameters: mailboxQuery(mailbox),
       options: Options(
         responseType: ResponseType.bytes,
         receiveTimeout: const Duration(minutes: 2),

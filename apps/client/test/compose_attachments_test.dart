@@ -126,6 +126,7 @@ class _Api extends MailApiClient {
     required String accountId,
     required String messageId,
     required String part,
+    String? mailbox,
   }) async =>
       _png;
 }
