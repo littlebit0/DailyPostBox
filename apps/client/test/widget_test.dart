@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
+import 'package:daily_postbox/features/ai/ai_settings.dart';
 import 'package:daily_postbox/features/accounts/accounts_page.dart';
 import 'package:daily_postbox/features/message/compose_page.dart';
 import 'package:daily_postbox/features/message/linked_message_body.dart';
@@ -1956,17 +1957,38 @@ void main() {
     expect(grouped.map((item) => item.id), ['1', '2', '4']);
   });
 
-  for (final enabled in [false, true]) {
-    testWidgets('summary card visible only when AI is enabled ($enabled)',
-        (WidgetTester tester) async {
+  for (final (enabled, consent, accountOff) in [
+    (false, true, false),
+    (true, true, false),
+    (true, false, false),
+    (true, true, true),
+  ]) {
+    final shown = enabled && consent && !accountOff;
+    testWidgets(
+        'summary card only with server, consent and account on '
+        '($enabled, $consent, $accountOff)', (WidgetTester tester) async {
       final api = _FakeSummaryApi();
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            accountsProvider.overrideWith((ref) async => const []),
+            accountsProvider.overrideWith((ref) async => [
+                  MailAccountSummary(
+                    id: 'a1',
+                    providerId: 'naver',
+                    emailAddress: 'me@example.test',
+                    incomingProtocol: 'imap',
+                    authMode: 'app-password',
+                    syncStatus: 'idle',
+                    syncError: null,
+                    initialSync: null,
+                    lastSyncedAtLabel: '',
+                    aiDisabled: accountOff,
+                  ),
+                ]),
             providersProvider.overrideWith((ref) async => const []),
             mailApiClientProvider.overrideWithValue(api),
             aiSummaryEnabledProvider.overrideWith((ref) async => enabled),
+            initialAiConsentProvider.overrideWithValue(consent),
             messageProvider.overrideWith(
               (ref, request) async => const MessageDetail(
                 id: 'm1',
@@ -1987,8 +2009,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('AI 요약'), enabled ? findsOneWidget : findsNothing);
-      if (enabled) {
+      expect(find.text('AI 요약'), shown ? findsOneWidget : findsNothing);
+      if (shown) {
         await tester.tap(find.text('요약'));
         await tester.pumpAndSettle();
         expect(find.text('가짜 요약'), findsOneWidget);

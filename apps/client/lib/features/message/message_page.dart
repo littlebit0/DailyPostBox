@@ -13,6 +13,7 @@ import '../../services/browser_launcher.dart';
 import '../../services/mail_api_client.dart';
 import '../../services/offline_queue.dart';
 import '../accounts/account_providers.dart';
+import '../ai/ai_settings.dart';
 import '../accounts/folder_page.dart';
 import '../../widgets/app_shell.dart';
 import '../settings/mail_rules_section.dart';
@@ -31,14 +32,9 @@ typedef MessageRequest = ({
   String? mailbox,
 });
 
-// autoDispose: a failed /features check is retried the next time a message opens.
-final aiSummaryEnabledProvider = FutureProvider.autoDispose<bool>((ref) async {
-  try {
-    return await ref.watch(mailApiClientProvider).fetchAiSummaryEnabled();
-  } catch (_) {
-    return false;
-  }
-});
+/// Whether the server offers AI features (see [aiAvailableProvider] for the
+/// user's choices on top).
+final aiSummaryEnabledProvider = aiServerEnabledProvider;
 
 // Messages are looked up per account: IMAP UIDs repeat across accounts.
 final messageProvider = FutureProvider.family<MessageDetail, MessageRequest>((
@@ -334,7 +330,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
     final seen = _seen ?? pending.seen ?? detail?.seen ?? false;
     final flagged = _flagged ?? pending.flagged ?? detail?.flagged ?? false;
     final strings = ref.watch(appStringsProvider);
-    final summaryEnabled = ref.watch(aiSummaryEnabledProvider).value == true;
+    final summaryEnabled = ref.watch(aiAvailableProvider(accountId));
     final mailboxPath = _listLocation;
 
     final content = Column(

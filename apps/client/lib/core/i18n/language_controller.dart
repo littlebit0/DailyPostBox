@@ -513,8 +513,8 @@ class AppStrings {
       ? '답장 기다리는 보낸 메일 $count통: 받는 사람·제목'
       : '$count sent mails awaiting a reply: recipients and subject';
   String get aiSummaryData => _ko
-      ? 'AI 요약: 요약을 누를 때만 그 메일 본문을 AI 제공자로 보냅니다'
-      : 'AI summary: a body goes to the AI provider only when you ask for its summary';
+      ? 'AI 요약·답장 초안: 요청할 때만 그 메일 본문을 AI 제공자로 보냅니다'
+      : 'AI summary and reply drafts: a body goes to the AI provider only when you ask';
   String get keptUntilDeleted =>
       _ko ? '보관 기간: 계정을 삭제할 때까지' : 'Kept until the account is deleted';
   String get signature => _ko ? '서명' : 'Signature';
@@ -657,6 +657,29 @@ class AppStrings {
   String get cancelScheduled => _ko ? '예약 취소' : 'Cancel schedule';
   String get noSubject => _ko ? '(제목 없음)' : '(no subject)';
   String get cancel => _ko ? '취소' : 'Cancel';
+  String get aiFeatures => _ko ? 'AI 요약·답장 초안' : 'AI summary and reply drafts';
+  String get aiFeaturesDescription => _ko
+      ? '누를 때만 그 메일을 AI 서비스로 보내 요약하거나 답장 초안을 씁니다'
+      : 'Sends a message to the AI service only when you ask for its summary or a reply draft';
+  String get aiServerOff => _ko
+      ? '이 서버에서 AI 기능이 꺼져 있습니다'
+      : 'AI features are off on this server';
+  String get aiConsentTitle => _ko ? 'AI 기능을 켤까요?' : 'Turn on AI features?';
+  String get aiConsentBody => _ko
+      ? '요약이나 답장 초안을 누르면 그 메일의 제목, 보낸 사람, 본문(최대 2만 자)과 입력한 답장 의도가 Anthropic의 Claude API로 전송됩니다. 누르지 않은 메일은 보내지 않습니다. DailyPostBox는 보낸 내용과 결과를 저장하지 않고 광고나 AI 학습에 쓰지 않습니다. 계정별로 끌 수 있습니다.'
+      : 'When you ask for a summary or a reply draft, that message\'s subject, sender, body (up to 20,000 characters) and your reply intent are sent to Anthropic\'s Claude API. Other mail is never sent. DailyPostBox does not keep what is sent or returned, and never uses it for ads or AI training. You can turn it off per account.';
+  String get aiConsentAccept => _ko ? '켜기' : 'Turn on';
+  String get aiAccountToggleFailed => _ko
+      ? '계정의 AI 설정을 바꾸지 못했습니다.'
+      : 'Could not change the AI setting for the account.';
+  String get aiReplyDraft => _ko ? 'AI 답장 초안' : 'AI reply draft';
+  String get aiReplyIntentHint => _ko
+      ? '하고 싶은 말을 짧게 적으세요 (예: 목요일에 참석한다고)'
+      : 'Say briefly what you want to reply (e.g. I can join on Thursday)';
+  String get aiReplyWrite => _ko ? '초안 쓰기' : 'Write draft';
+  String get aiReplyFailed => _ko
+      ? '답장 초안을 만들지 못했습니다. 잠시 후 다시 시도하세요.'
+      : 'Could not write a reply draft. Try again shortly.';
   String get statusIdle => _ko ? '대기' : 'Idle';
   String get statusValidating => _ko ? '검증 중' : 'Validating';
   String get statusSyncing => _ko ? '동기화 중' : 'Syncing';

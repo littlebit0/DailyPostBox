@@ -68,6 +68,8 @@ export interface MailAccount {
   pollIntervalMinutes?: 1 | 5 | 15;
   // Missing means on, so accounts stored before this field keep notifying.
   notificationsEnabled?: boolean;
+  /** The user turned AI summary and reply drafts off for this account. */
+  aiDisabled?: boolean;
   /** "vip": only senders on the VIP list. Missing: derived from notificationsEnabled. */
   notificationLevel?: "all" | "vip" | "off";
   // Every message up to this UID was checked by a completed sync, in the

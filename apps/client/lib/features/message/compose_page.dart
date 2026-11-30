@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../ai/ai_settings.dart';
 import '../../core/i18n/language_controller.dart';
 import '../../services/mail_api_client.dart';
 import '../../services/offline_queue.dart';
@@ -208,6 +209,21 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           ),
           title: Text(strings.compose),
           actions: [
+            // The replied-to message belongs to the account the reply started
+            // from, whatever account is picked to send from.
+            if (widget.reply?.sourceMessageId case final source?
+                when widget.initialAccountId != null &&
+                    ref.watch(aiAvailableProvider(widget.initialAccountId!)))
+              IconButton(
+                tooltip: strings.aiReplyDraft,
+                onPressed: _drafting ? null : () => _aiDraft(source),
+                icon: _drafting
+                    ? const SizedBox.square(
+                        dimension: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.auto_awesome_outlined),
+              ),
             PopupMenuButton<Object>(
               tooltip: strings.templates,
               icon: const Icon(Icons.text_snippet_outlined),
@@ -534,6 +550,53 @@ class _ComposePageState extends ConsumerState<ComposePage> {
           : TextSelection.collapsed(offset: bodyEnd),
     );
     _signature = next;
+  }
+
+  bool _drafting = false;
+  // The AI draft last put at the top of the body.
+  String? _lastAiDraft;
+
+  /// Asks what to say, then puts the AI's reply above the quoted original.
+  Future<void> _aiDraft(String sourceMessageId) async {
+    final accountId = widget.initialAccountId;
+    if (accountId == null) return;
+    final strings = ref.read(appStringsProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    final intent = await showDialog<String>(
+      context: context,
+      builder: (context) => _IntentDialog(strings: strings),
+    );
+    if (intent == null || intent.trim().isEmpty || !mounted) return;
+    setState(() => _drafting = true);
+    try {
+      final draft = await ref.read(mailApiClientProvider).draftReply(
+            accountId: accountId,
+            messageId: sourceMessageId,
+            mailbox: widget.reply?.sourceMailbox,
+            intent: intent.trim(),
+          );
+      if (!mounted) return;
+      final text = draft.trim();
+      final body = _bodyController.text;
+      // A new draft replaces the previous one still at the top; anything the
+      // user typed stays below it, separated by a blank line.
+      final previous = _lastAiDraft;
+      final rest = previous != null && body.startsWith(previous)
+          ? body.substring(previous.length)
+          : body;
+      final separator = rest.startsWith('\n\n')
+          ? ''
+          : rest.startsWith('\n')
+              ? '\n'
+              : '\n\n';
+      _bodyController.text = '$text$separator$rest';
+      _bodyController.selection = TextSelection.collapsed(offset: text.length);
+      _lastAiDraft = text;
+    } catch (_) {
+      messenger.showSnackBar(SnackBar(content: Text(strings.aiReplyFailed)));
+    } finally {
+      if (mounted) setState(() => _drafting = false);
+    }
   }
 
   /// Picks a time and hands the mail to the server, which sends it then
@@ -883,6 +946,52 @@ Future<SendOutcome?> awaitSendOutcome(
     delay = delay * 2 > maxInterval ? maxInterval : delay * 2;
   }
   return null;
+}
+
+/// Asks what the AI reply should say. Owns its controller: the dialog is
+/// still animating out after it returns.
+class _IntentDialog extends StatefulWidget {
+  const _IntentDialog({required this.strings});
+
+  final AppStrings strings;
+
+  @override
+  State<_IntentDialog> createState() => _IntentDialogState();
+}
+
+class _IntentDialogState extends State<_IntentDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = widget.strings;
+    return AlertDialog(
+      title: Text(strings.aiReplyDraft),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        maxLength: 500,
+        maxLines: 3,
+        decoration: InputDecoration(hintText: strings.aiReplyIntentHint),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(strings.cancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_controller.text),
+          child: Text(strings.aiReplyWrite),
+        ),
+      ],
+    );
+  }
 }
 
 /// What a template keeps from a draft: the user's own text, without the

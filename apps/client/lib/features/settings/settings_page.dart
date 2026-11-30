@@ -8,6 +8,7 @@ import '../../services/push_service.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 import '../../widgets/app_shell.dart';
+import '../ai/ai_settings.dart';
 import 'my_data_page.dart';
 import '../accounts/mail_actions.dart';
 import 'mail_rules_section.dart';
@@ -139,6 +140,7 @@ class SettingsPage extends ConsumerWidget {
                     },
                   ),
                 ),
+                const AiSettingsSection(),
                 const MailRulesSection(),
                 ExpansionTile(
                   leading: const Icon(Icons.text_snippet_outlined),

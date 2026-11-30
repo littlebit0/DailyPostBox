@@ -1,3 +1,4 @@
+import 'features/ai/ai_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +23,7 @@ Future<void> main() async {
   final pushService = PushService();
   await pushService.initialize();
   final language = await loadSavedLanguage();
+  final aiConsent = await loadAiConsent();
   final templates = await loadTemplates();
   final privacy = await loadPrivacyPreferences();
   final recentSearches = await loadRecentSearches();
@@ -34,6 +36,7 @@ Future<void> main() async {
       overrides: [
         pushServiceProvider.overrideWithValue(pushService),
         initialLanguageProvider.overrideWithValue(language),
+        initialAiConsentProvider.overrideWithValue(aiConsent),
         initialTemplatesProvider.overrideWithValue(templates),
         initialPrivacyPreferencesProvider.overrideWithValue(privacy),
         initialRecentSearchesProvider.overrideWithValue(recentSearches),

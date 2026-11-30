@@ -11,6 +11,8 @@ class ReplyDraft {
     this.inReplyTo,
     this.references = const [],
     this.forwardOf,
+    this.sourceMessageId,
+    this.sourceMailbox,
   });
 
   final List<String> to;
@@ -20,6 +22,13 @@ class ReplyDraft {
   final String? inReplyTo;
   final List<String> references;
   final ForwardOf? forwardOf;
+
+  /// The message replied to, for an AI reply draft. Null for forwards.
+  final String? sourceMessageId;
+
+  /// Its folder when not INBOX: UIDs are per folder, so the AI must read
+  /// this one and not the INBOX mail with the same UID.
+  final String? sourceMailbox;
 
   factory ReplyDraft.from(
     MessageDetail message,
@@ -38,6 +47,8 @@ class ReplyDraft {
           '\n$quoted',
       inReplyTo: message.messageId,
       references: message.references,
+      sourceMessageId: message.id,
+      sourceMailbox: isOtherMailbox(message.mailbox) ? message.mailbox : null,
     );
   }
 
