@@ -773,7 +773,11 @@ Future<void> _unsubscribe(
   final container = ProviderScope.containerOf(context, listen: false);
   final client = ref.read(mailApiClientProvider);
   final url = item.unsubscribeUrl;
-  final oneClick = item.unsubscribeOneClick && url != null && item.accountId != null;
+  // One-click is HTTPS only (RFC 8058); an http link opens in the browser.
+  final oneClick = item.unsubscribeOneClick &&
+      url != null &&
+      url.toLowerCase().startsWith('https://') &&
+      item.accountId != null;
   final byMail = !oneClick && url == null;
   var autoArchive = false;
   final confirmed = await showDialog<bool>(
