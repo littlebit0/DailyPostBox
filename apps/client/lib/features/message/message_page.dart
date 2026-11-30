@@ -769,16 +769,39 @@ Future<void> _unsubscribe(
   MessageDetail item,
 ) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
+  // The page may close before the request ends; the container outlives it.
+  final container = ProviderScope.containerOf(context, listen: false);
+  final client = ref.read(mailApiClientProvider);
   final url = item.unsubscribeUrl;
-  var ok = true;
-  if (url != null) {
-    ok = await openExternalBrowser(url);
-  } else {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
+  // One-click is HTTPS only (RFC 8058); an http link opens in the browser.
+  final oneClick = item.unsubscribeOneClick &&
+      url != null &&
+      url.toLowerCase().startsWith('https://') &&
+      item.accountId != null;
+  final byMail = !oneClick && url == null;
+  var autoArchive = false;
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setState) => AlertDialog(
         title: Text(strings.unsubscribeConfirmTitle),
-        content: Text(strings.unsubscribeConfirmBody(item.unsubscribeMailto!)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(oneClick
+                ? strings.unsubscribeOneClickBody
+                : byMail
+                    ? strings.unsubscribeConfirmBody(item.unsubscribeMailto!)
+                    : strings.unsubscribeBrowserBody),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: autoArchive,
+              onChanged: (value) => setState(() => autoArchive = value ?? false),
+              title: Text(strings.autoArchiveLater),
+            ),
+          ],
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -790,23 +813,40 @@ Future<void> _unsubscribe(
           ),
         ],
       ),
-    );
-    if (confirmed != true) return;
-    try {
-      await ref
-          .read(mailApiClientProvider)
-          .unsubscribeByMail(
-            accountId: item.accountId!,
-            messageId: item.id,
-            mailbox: item.mailbox,
-          );
-      messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeSent)));
-      return;
-    } catch (_) {
-      ok = false;
+    ),
+  );
+  if (confirmed != true) return;
+  try {
+    if (oneClick) {
+      await client.unsubscribeOneClick(
+        accountId: item.accountId!,
+        messageId: item.id,
+        mailbox: item.mailbox,
+        autoArchive: autoArchive,
+      );
+    } else if (byMail) {
+      await client.unsubscribeByMail(
+        accountId: item.accountId!,
+        messageId: item.id,
+        mailbox: item.mailbox,
+        autoArchive: autoArchive,
+      );
+    } else {
+      if (!await openExternalBrowser(url)) throw StateError('browser');
+      // The page finishes it; the app only remembers the choice.
+      try {
+        await client.markUnsubscribed(senderAddressOf(item.sender), autoArchive);
+      } catch (_) {
+        // The page still finishes it; only the remembered choice was lost.
+        messenger?.showSnackBar(
+            SnackBar(content: Text(strings.unsubscribeRecordFailed)));
+        return;
+      }
     }
-  }
-  if (!ok) {
+    // The server recorded the sender; settings must show it.
+    container.invalidate(mailRulesProvider);
+    messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeSent)));
+  } catch (_) {
     messenger?.showSnackBar(SnackBar(content: Text(strings.unsubscribeFailed)));
   }
 }

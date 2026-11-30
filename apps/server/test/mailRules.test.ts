@@ -191,6 +191,12 @@ test("routes save rules and sender decisions; blocked mail leaves the list", asy
   assert.deepEqual(list.map((item: { id: string; screening?: boolean }) => [item.id, item.screening ?? false]), [["2", false]]);
 });
 
+test("an unsubscribe recorded with a display name is keyed by the address applyRules looks up", async () => {
+  const store = new MailRulesStore(undefined);
+  const settings = await store.unsubscribed("News <News@Shop.example>", true);
+  assert.deepEqual(Object.keys(settings.unsubscribed), ["news@shop.example"]);
+});
+
 test("a sender decision outranks rules for category and alerts", () => {
   const settings = {
     ...defaultMailRules,

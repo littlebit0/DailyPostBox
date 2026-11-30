@@ -25,13 +25,16 @@ export interface MailRulesSettings {
   rules: MailRule[];
   /** Lowercased address -> the user's decision. */
   senders: Record<string, SenderDecision>;
+  /** Senders the user unsubscribed from; autoArchive files their later mail away. */
+  unsubscribed: Record<string, { at: string; autoArchive: boolean }>;
 }
 
 export const defaultMailRules: MailRulesSettings = {
   screening: false,
   muteNewsletters: true,
   rules: [],
-  senders: {}
+  senders: {},
+  unsubscribed: {}
 };
 
 export interface RuleOutcome {
@@ -78,6 +81,9 @@ export function applyRules(
   }
   // The sender decision wins over rules, as effectiveMessage shows it later.
   if (decision && decision !== "allow") result.category = decision;
+
+  // Mail that still comes after unsubscribing goes straight to the archive.
+  if (!moveTo && settings.unsubscribed?.[address]?.autoArchive) moveTo = "archive";
 
   // A move or mark-read silences the alert only once it happened; the worker checks that.
   const notify = !result.screening &&
@@ -149,6 +155,18 @@ export class MailRulesStore {
       ...change,
       rules: (change.rules ?? this.settings.rules).map((rule) => ({ ...rule, id: rule.id || randomUUID() }))
     };
+    await this.persist();
+    return this.get();
+  }
+
+  /** Records an unsubscribe; null forgets the sender. */
+  async unsubscribed(address: string, autoArchive: boolean | null): Promise<MailRulesSettings> {
+    const unsubscribed = { ...this.settings.unsubscribed };
+    // Same key applyRules looks up, whatever form the caller sent.
+    const key = senderAddress(address);
+    if (autoArchive === null) delete unsubscribed[key];
+    else unsubscribed[key] = { at: unsubscribed[key]?.at ?? new Date().toISOString(), autoArchive };
+    this.settings = { ...this.settings, unsubscribed };
     await this.persist();
     return this.get();
   }

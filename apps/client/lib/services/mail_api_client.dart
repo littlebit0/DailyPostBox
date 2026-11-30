@@ -753,11 +753,33 @@ class MailApiClient {
     required String accountId,
     required String messageId,
     String? mailbox,
+    bool autoArchive = false,
   }) async {
     await _dio.post(
       '/accounts/$accountId/messages/$messageId/unsubscribe',
       queryParameters: mailboxQuery(mailbox),
+      data: {'autoArchive': autoArchive},
     );
+  }
+
+  /// RFC 8058: the server sends the one-click request itself.
+  Future<void> unsubscribeOneClick({
+    required String accountId,
+    required String messageId,
+    String? mailbox,
+    bool autoArchive = false,
+  }) async {
+    await _dio.post(
+      '/accounts/$accountId/messages/$messageId/unsubscribe/one-click',
+      queryParameters: mailboxQuery(mailbox),
+      data: {'autoArchive': autoArchive},
+      options: Options(receiveTimeout: const Duration(seconds: 30)),
+    );
+  }
+
+  /// Remembers an unsubscribed sender (null forgets it).
+  Future<void> markUnsubscribed(String address, bool? autoArchive) async {
+    await _dio.put('/unsubscribed', data: {'address': address, 'autoArchive': autoArchive});
   }
 
   /// Queues the mail on the server; the receipt carries the id and the server's send deadline.
@@ -975,7 +997,11 @@ class MailRules {
     this.muteNewsletters = true,
     this.rules = const [],
     this.senders = const {},
+    this.unsubscribed = const {},
   });
+
+  /// Unsubscribed sender -> whether their later mail is archived.
+  final Map<String, bool> unsubscribed;
 
   final bool screening;
   final bool muteNewsletters;
@@ -992,6 +1018,10 @@ class MailRules {
         senders: {
           for (final entry in (json['senders'] as Map? ?? const {}).entries)
             entry.key as String: entry.value as String,
+        },
+        unsubscribed: {
+          for (final entry in (json['unsubscribed'] as Map? ?? const {}).entries)
+            entry.key as String: (entry.value as Map?)?['autoArchive'] == true,
         },
       );
 }
@@ -1283,6 +1313,7 @@ class MessageDetail {
     this.authenticationFailures = const [],
     this.unsubscribeUrl,
     this.unsubscribeMailto,
+    this.unsubscribeOneClick = false,
     this.html = '',
     this.remoteImageCount = 0,
     this.trackerCount = 0,
@@ -1342,6 +1373,9 @@ class MessageDetail {
   final String? unsubscribeUrl;
   final String? unsubscribeMailto;
 
+  /// The list supports RFC 8058 one-click (the server can do it directly).
+  final bool unsubscribeOneClick;
+
   bool get canUnsubscribe =>
       unsubscribeUrl != null ||
       (unsubscribeMailto != null && accountId != null);
@@ -1354,6 +1388,7 @@ class MessageDetail {
     return MessageDetail(
       unsubscribeUrl: unsubscribe?['url'] as String?,
       unsubscribeMailto: mailto?['address'] as String?,
+      unsubscribeOneClick: unsubscribe?['oneClick'] == true,
       id: json['id'] as String? ?? '',
       mailbox: json['mailbox'] as String?,
       sender: json['from'] as String? ?? '',

@@ -104,6 +104,22 @@ class MailRulesSection extends ConsumerWidget {
                 icon: const Icon(Icons.delete_outline),
               ),
             ),
+          if (value.unsubscribed.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(strings.unsubscribedSenders, style: Theme.of(context).textTheme.labelLarge),
+            for (final entry in value.unsubscribed.entries)
+              SwitchListTile(
+                value: entry.value,
+                onChanged: (on) => _save(context, ref, (client) => client.markUnsubscribed(entry.key, on)),
+                title: Text(entry.key),
+                subtitle: Text(strings.autoArchiveLater),
+                secondary: IconButton(
+                  tooltip: strings.forgetUnsubscribed,
+                  onPressed: () => _save(context, ref, (client) => client.markUnsubscribed(entry.key, null)),
+                  icon: const Icon(Icons.close),
+                ),
+              ),
+          ],
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
