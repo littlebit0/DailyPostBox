@@ -92,7 +92,8 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
     rules: [
       { id: "", field: "from", contains: "@ads.example", moveTo: "trash" },
       { id: "", field: "from", contains: "@both.example", markRead: true, moveTo: "archive" },
-      { id: "", field: "from", contains: "@shop.example", category: "newsletter" }
+      { id: "", field: "from", contains: "@shop.example", category: "newsletter" },
+      { id: "", field: "subject", contains: "to gone", moveTo: "Gone" }
     ]
   });
   const notified: string[] = [];
@@ -108,7 +109,8 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
           message("3", "deal@ads.example"),
           message("4", "pending@example.com"),
           message("5", "known@both.example"),
-          message("r", "old@shop.example")
+          message("r", "old@shop.example"),
+          message("6", "known@example.com", { subject: "to gone" })
         ]);
         return undefined;
       },
@@ -123,8 +125,11 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
       imapReconnectMaxDelayMs: 1,
       backfillYieldMs: 0,
       rules: store,
+      // "Gone" is a folder the server does not have.
       moveMessage: async (_account, item, target) => {
+        if (target === "Gone") return false;
         moved.push([item.providerMessageId, target]);
+        return true;
       }
     }
   );
@@ -140,7 +145,8 @@ test("the worker screens, runs rule actions and notifies only what is left", asy
   assert.deepEqual(moved, [["3", "trash"], ["5", "archive"]]);
   assert.deepEqual(seen, ["5"]);
   assert.equal(stored.find((item) => item.providerMessageId === "r")?.category, "notification");
-  assert.deepEqual(notified, ["1"]);
+  // Mail a rule could not move stays in INBOX, so it alerts.
+  assert.deepEqual(notified, ["1", "6"]);
 });
 
 test("routes save rules and sender decisions; blocked mail leaves the list", async () => {
@@ -283,7 +289,7 @@ test("mail a rule moved keeps its category and screening in other folders", asyn
       imapReconnectMaxDelayMs: 1,
       backfillYieldMs: 0,
       rules: store,
-      moveMessage: async () => undefined
+      moveMessage: async () => true
     }
   );
   const polledAccount = { ...account(), providerId: "custom" as const, lastSyncedAt: created };
@@ -320,4 +326,39 @@ test("the moved-mail record is bounded", async () => {
   for (let i = 0; i <= 1000; i++) await store.rememberMoved("a1", message(String(i), "x@y", { messageId: `<${i}@x>` }));
   assert.equal(store.movedState("a1", "<0@x>"), undefined);
   assert.equal(store.movedState("a1", "<1000@x>")?.category, "person");
+});
+
+test("a sender stays known after its mail is archived or deleted", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  const store = new MailRulesStore(undefined);
+  let batch = [message("1", "friend@x.example")];
+  const notified: string[] = [];
+  const worker = new MailSyncWorker(
+    accounts,
+    {
+      fetchLatestBatches: async (_a: MailAccount, _m: string, _l: unknown, onBatch: (items: IncomingMessageSummary[]) => Promise<void>) => {
+        await onBatch(batch);
+        return undefined;
+      }
+    } as unknown as ImapReceiver,
+    {} as Pop3Receiver,
+    { notifyNewMessage: async (_t, item) => { notified.push(item.providerMessageId); } } as PushNotifier,
+    { mailbox: "INBOX", pop3PollIntervalMs: 60_000, imapReconnectBaseDelayMs: 1, imapReconnectMaxDelayMs: 1, backfillYieldMs: 0, rules: store }
+  );
+  const polledAccount = { ...account(), providerId: "custom" as const, lastSyncedAt: created };
+  await accounts.updateAccount(polledAccount);
+  await worker.syncAccount(polledAccount);
+  await accounts.deleteMessage("a1", "1");
+  await store.update({ screening: true });
+  batch = [message("2", "friend@x.example"), message("3", "stranger@x.example")];
+  await worker.syncAccount(polledAccount);
+  await worker.stop();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const stored = await accounts.listInbox("demo-user");
+  assert.equal(stored.find((item) => item.providerMessageId === "2")?.screening, undefined);
+  assert.equal(stored.find((item) => item.providerMessageId === "3")?.screening, true);
+  assert.deepEqual(notified, ["1", "2"]);
+  await store.removeAccount("a1");
+  assert.equal(store.isKnownSender("a1", "friend@x.example"), false);
 });

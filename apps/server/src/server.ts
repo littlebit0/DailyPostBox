@@ -63,9 +63,11 @@ const worker = new MailSyncWorker(accounts, imap, pop3, push, {
     const destination = target === "archive" || target === "trash"
       ? targetMailbox(mailboxes, target)
       : mailboxes.find((item) => item.path === target);
-    if (!destination || destination.path === message.mailbox) return;
+    // No such folder (e.g. no archive role): the caller alerts as for unmoved mail.
+    if (!destination || destination.path === message.mailbox) return false;
     await imap.moveMessage(account, message.mailbox, message.providerMessageId, destination.path);
     await accounts.deleteMessage(account.id, message.providerMessageId);
+    return true;
   },
   mailbox: "INBOX",
   pop3PollIntervalMs: 60_000,
