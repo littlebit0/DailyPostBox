@@ -84,9 +84,22 @@ export function applyRules(
   return { message: result, notify, markRead, moveTo };
 }
 
+/** What arrival decided for a message a rule moved out of INBOX. */
+export interface MovedState {
+  accountId: string;
+  messageId: string;
+  category?: IncomingMessageSummary["category"];
+  screening?: boolean;
+}
+
+// Bounds the record of moved mail; the oldest entries go first.
+const maxMoved = 1000;
+
 /** Saved screening decisions and rules (`mail-rules.json`). */
 export class MailRulesStore {
   private settings: MailRulesSettings = structuredClone(defaultMailRules);
+  // Keyed by Message-ID: the destination UID is not always reported.
+  private moved: MovedState[] = [];
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly filePath: string | undefined) {}
@@ -94,8 +107,10 @@ export class MailRulesStore {
   async load(): Promise<void> {
     if (!this.filePath) return;
     try {
-      const saved = JSON.parse(await readFile(this.filePath, "utf8")) as Partial<MailRulesSettings>;
+      const { moved, ...saved } = JSON.parse(await readFile(this.filePath, "utf8")) as
+        Partial<MailRulesSettings> & { moved?: MovedState[] };
       this.settings = { ...structuredClone(defaultMailRules), ...saved };
+      this.moved = moved ?? [];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -125,10 +140,32 @@ export class MailRulesStore {
     return this.get();
   }
 
+  /** Keeps a moved message's category and screening for other-folder lists. */
+  async rememberMoved(accountId: string, message: IncomingMessageSummary): Promise<void> {
+    const messageId = message.messageId;
+    if (!messageId) return;
+    this.moved = [
+      ...this.moved.filter((item) => item.accountId !== accountId || item.messageId !== messageId),
+      { accountId, messageId, category: message.category, screening: message.screening }
+    ].slice(-maxMoved);
+    await this.persist();
+  }
+
+  movedState(accountId: string, messageId: string | undefined): MovedState | undefined {
+    return messageId === undefined
+      ? undefined
+      : this.moved.find((item) => item.accountId === accountId && item.messageId === messageId);
+  }
+
+  async removeAccount(accountId: string): Promise<void> {
+    this.moved = this.moved.filter((item) => item.accountId !== accountId);
+    await this.persist();
+  }
+
   private persist(): Promise<void> {
     const filePath = this.filePath;
     if (!filePath) return Promise.resolve();
-    const snapshot = JSON.stringify(this.settings, null, 2);
+    const snapshot = JSON.stringify({ ...this.settings, moved: this.moved }, null, 2);
     this.writeChain = this.writeChain.catch(() => undefined).then(async () => {
       await mkdir(dirname(filePath), { recursive: true });
       const temp = `${filePath}.tmp`;

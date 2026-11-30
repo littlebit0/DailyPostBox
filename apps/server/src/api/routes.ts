@@ -249,6 +249,17 @@ export async function registerRoutes(
       deps.snoozes.sortTime(b.accountId, b.providerMessageId, b.receivedAt) -
       deps.snoozes.sortTime(a.accountId, a.providerMessageId, a.receivedAt)
     );
+  // IMAP results lack what arrival decided (screening, rule category): the
+  // stored copy has it, or for mail a rule moved away, the record by Message-ID.
+  async function withArrivalState(account: MailAccount, messages: IncomingMessageSummary[]) {
+    const stored = await deps.accounts.listInbox(demoUserId);
+    return messages.map((message) => {
+      const copy = stored.find((item) => item.accountId === account.id &&
+        item.mailbox === message.mailbox && item.providerMessageId === message.providerMessageId) ??
+        deps.rules?.movedState(account.id, message.messageId);
+      return copy ? { ...message, category: copy.category, screening: copy.screening } : message;
+    });
+  }
   // Stored INBOX mail first; other mailboxes and search results are read live
   // from IMAP behind the search gate and never imported.
   async function findMessage(
@@ -358,6 +369,7 @@ export async function registerRoutes(
       : "skipped";
     await deps.accounts.deleteAccount(params.id);
     await deps.snoozes.removeAccount(params.id);
+    await deps.rules?.removeAccount(params.id);
     return { revoke };
   });
 
@@ -560,7 +572,7 @@ export async function registerRoutes(
     if (!(await deps.listMailboxes(account)).some((item) => item.path === mailbox)) {
       return reply.code(404).send({ error: "Mailbox not found" });
     }
-    const messages = await deps.listMailboxMessages(account, mailbox);
+    const messages = await withArrivalState(account, await deps.listMailboxMessages(account, mailbox));
     return applyDecisions(messages).map((message) => ({
       ...message,
       id: message.providerMessageId,
@@ -665,14 +677,7 @@ export async function registerRoutes(
       throw error;
     }
 
-    // IMAP results lack what arrival decided (screening, rule category);
-    // the stored copy of the same message has it.
-    const stored = await deps.accounts.listInbox(demoUserId);
-    const messages = (await deps.searchMessages(account, query)).map((message) => {
-      const copy = stored.find((item) => item.accountId === message.accountId &&
-        item.mailbox === message.mailbox && item.providerMessageId === message.providerMessageId);
-      return copy ? { ...message, category: copy.category, screening: copy.screening } : message;
-    });
+    const messages = await withArrivalState(account, await deps.searchMessages(account, query));
     return applyDecisions(messages)
       .filter((message) => !deps.snoozes.isHidden(message.accountId, message.providerMessageId))
       .map((message) => ({

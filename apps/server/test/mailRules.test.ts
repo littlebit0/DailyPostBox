@@ -250,3 +250,74 @@ test("screening mail stays out of normal conversations and their counts", async 
   assert.deepEqual(await ids(""), ["1"]);
   assert.deepEqual(await ids("?screening=true"), ["1", "2"]);
 });
+
+test("mail a rule moved keeps its category and screening in other folders", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  const store = new MailRulesStore(undefined);
+  await store.update({
+    screening: true,
+    rules: [
+      { id: "", field: "from", contains: "@shop.example", category: "notification", moveTo: "archive" },
+      { id: "", field: "from", contains: "new@", moveTo: "archive" }
+    ]
+  });
+  await store.decide("a@shop.example", "allow");
+  const worker = new MailSyncWorker(
+    accounts,
+    {
+      fetchLatestBatches: async (_a: MailAccount, _m: string, _l: unknown, onBatch: (items: IncomingMessageSummary[]) => Promise<void>) => {
+        await onBatch([
+          message("7", "a@shop.example", { messageId: "<m7@x>" }),
+          message("8", "new@x.example", { messageId: "<m8@x>" })
+        ]);
+        return undefined;
+      }
+    } as unknown as ImapReceiver,
+    {} as Pop3Receiver,
+    { notifyNewMessage: async () => undefined } as unknown as PushNotifier,
+    {
+      mailbox: "INBOX",
+      pop3PollIntervalMs: 60_000,
+      imapReconnectBaseDelayMs: 1,
+      imapReconnectMaxDelayMs: 1,
+      backfillYieldMs: 0,
+      rules: store,
+      moveMessage: async () => undefined
+    }
+  );
+  const polledAccount = { ...account(), providerId: "custom" as const, lastSyncedAt: created };
+  await accounts.updateAccount(polledAccount);
+  await worker.syncAccount(polledAccount);
+  await worker.stop();
+  // Like server.ts: the stored copy goes once the server moved it.
+  for (const id of ["7", "8"]) await accounts.deleteMessage("a1", id);
+
+  const app = Fastify();
+  await registerRoutes(app, {
+    accounts,
+    snoozes: new SnoozeStore(undefined, () => undefined),
+    rules: store,
+    listMailboxes: async () => [{ path: "Archive" }],
+    // The destination reports new UIDs and a header-only category.
+    listMailboxMessages: async (_a: MailAccount, mailbox: string) => [
+      message("70", "a@shop.example", { mailbox, messageId: "<m7@x>" }),
+      message("80", "new@x.example", { mailbox, messageId: "<m8@x>" })
+    ],
+    stopAccountSync: async () => undefined
+  } as never);
+  const folder = (await app.inject({ url: "/accounts/a1/mailboxes/messages?mailbox=Archive", remoteAddress: "127.0.0.1" })).json();
+  assert.deepEqual(
+    folder.map((item: { id: string; category: string; screening?: boolean }) => [item.id, item.category, item.screening ?? false]),
+    [["70", "notification", false], ["80", "person", true]]
+  );
+  await app.inject({ method: "DELETE", url: "/accounts/a1" });
+  assert.equal(store.movedState("a1", "<m7@x>"), undefined);
+});
+
+test("the moved-mail record is bounded", async () => {
+  const store = new MailRulesStore(undefined);
+  for (let i = 0; i <= 1000; i++) await store.rememberMoved("a1", message(String(i), "x@y", { messageId: `<${i}@x>` }));
+  assert.equal(store.movedState("a1", "<0@x>"), undefined);
+  assert.equal(store.movedState("a1", "<1000@x>")?.category, "person");
+});
