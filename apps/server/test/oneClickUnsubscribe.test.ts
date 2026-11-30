@@ -88,7 +88,7 @@ test("one-click unsubscribes through the server and files later mail away", asyn
   assert.equal(rules.get().unsubscribed["news@shop.example"].autoArchive, true);
   const later = applyRules(rules.get(), message({ providerMessageId: "11" }), true);
   assert.equal(later.moveTo, "archive");
-  assert.equal(later.notify, false);
+  // Silenced by the worker once the move really happened (see mailRules tests).
 
   const noOneClick = await app.inject({ method: "POST", url: "/accounts/a1/messages/10/unsubscribe/one-click" });
   assert.equal(noOneClick.statusCode, 400);

@@ -85,7 +85,8 @@ export function applyRules(
   // Mail that still comes after unsubscribing goes straight to the archive.
   if (!moveTo && settings.unsubscribed?.[address]?.autoArchive) moveTo = "archive";
 
-  const notify = !result.screening && !markRead && !moveTo &&
+  // A move silences the alert only once it happened; the worker checks that.
+  const notify = !result.screening && !markRead &&
     !(settings.muteNewsletters && result.category === "newsletter");
   return { message: result, notify, markRead, moveTo };
 }
@@ -100,12 +101,17 @@ export interface MovedState {
 
 // Bounds the record of moved mail; the oldest entries go first.
 const maxMoved = 1000;
+// Same for senders whose mail passed screening.
+const maxKnownSenders = 5000;
 
 /** Saved screening decisions and rules (`mail-rules.json`). */
 export class MailRulesStore {
   private settings: MailRulesSettings = structuredClone(defaultMailRules);
   // Keyed by Message-ID: the destination UID is not always reported.
   private moved: MovedState[] = [];
+  // "accountId address" of senders whose mail was accepted, kept even after
+  // that mail is archived or deleted.
+  private knownSenders: string[] = [];
   private writeChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly filePath: string | undefined) {}
@@ -113,10 +119,11 @@ export class MailRulesStore {
   async load(): Promise<void> {
     if (!this.filePath) return;
     try {
-      const { moved, ...saved } = JSON.parse(await readFile(this.filePath, "utf8")) as
-        Partial<MailRulesSettings> & { moved?: MovedState[] };
+      const { moved, knownSenders, ...saved } = JSON.parse(await readFile(this.filePath, "utf8")) as
+        Partial<MailRulesSettings> & { moved?: MovedState[]; knownSenders?: string[] };
       this.settings = { ...structuredClone(defaultMailRules), ...saved };
       this.moved = moved ?? [];
+      this.knownSenders = knownSenders ?? [];
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -175,15 +182,27 @@ export class MailRulesStore {
       : this.moved.find((item) => item.accountId === accountId && item.messageId === messageId);
   }
 
+  isKnownSender(accountId: string, address: string): boolean {
+    return this.knownSenders.includes(`${accountId} ${address}`);
+  }
+
+  async rememberSender(accountId: string, address: string): Promise<void> {
+    if (this.isKnownSender(accountId, address)) return;
+    this.knownSenders = [...this.knownSenders, `${accountId} ${address}`].slice(-maxKnownSenders);
+    await this.persist();
+  }
+
   async removeAccount(accountId: string): Promise<void> {
     this.moved = this.moved.filter((item) => item.accountId !== accountId);
+    this.knownSenders = this.knownSenders.filter((key) => !key.startsWith(`${accountId} `));
     await this.persist();
   }
 
   private persist(): Promise<void> {
     const filePath = this.filePath;
     if (!filePath) return Promise.resolve();
-    const snapshot = JSON.stringify({ ...this.settings, moved: this.moved }, null, 2);
+    const snapshot = JSON.stringify(
+      { ...this.settings, moved: this.moved, knownSenders: this.knownSenders }, null, 2);
     this.writeChain = this.writeChain.catch(() => undefined).then(async () => {
       await mkdir(dirname(filePath), { recursive: true });
       const temp = `${filePath}.tmp`;

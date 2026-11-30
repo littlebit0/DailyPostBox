@@ -27,9 +27,9 @@ export interface MailSyncWorkerOptions {
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
   /** Screening, sender decisions and user rules for new mail. */
-  rules?: Pick<MailRulesStore, "get" | "rememberMoved">;
-  /** Moves a stored message for a rule ("archive", "trash" or a folder path). */
-  moveMessage?: (account: MailAccount, message: IncomingMessageSummary, target: string) => Promise<void>;
+  rules?: Pick<MailRulesStore, "get" | "rememberMoved" | "isKnownSender" | "rememberSender">;
+  /** Moves a stored message for a rule ("archive", "trash" or a folder path); false: not moved. */
+  moveMessage?: (account: MailAccount, message: IncomingMessageSummary, target: string) => Promise<boolean>;
   /** Wait after an IDLE flag/expunge event before reconciling (default 2000). */
   reconcileDelayMs?: number;
 }
@@ -444,7 +444,7 @@ export class MailSyncWorker {
       if (stored) {
         message = { ...arrived, category: stored.category, screening: stored.screening };
       } else {
-        const knownSender = inbox.some(
+        const knownSender = this.options.rules!.isKnownSender(account.id, address) || inbox.some(
           (item) => item.accountId === account.id &&
             // Mail still waiting in screening is not history the user accepted.
             !item.screening &&
@@ -455,8 +455,12 @@ export class MailSyncWorker {
       }
     }
     const isNew = await this.accounts.saveIncomingMessage(message);
-    if (isNew && outcome) await this.runRuleActions(account, message, outcome);
-    if (outcome && !outcome.notify) return;
+    // Accepted senders stay known after their mail is archived or deleted.
+    if (isNew && outcome && !message.screening) {
+      await this.options.rules!.rememberSender(account.id, senderAddress(message.from));
+    }
+    const moved = isNew && outcome ? await this.runRuleActions(account, message, outcome) : false;
+    if (outcome && (!outcome.notify || moved)) return;
     if (!notify || !isNew || account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
     // Push delivery must never block or tear down the IMAP watcher.
@@ -469,11 +473,13 @@ export class MailSyncWorker {
   }
 
   // Rule actions run on the mail server; a failure leaves the message as is.
+  // Resolves to whether the message was moved away.
   private async runRuleActions(
     account: MailAccount,
     message: IncomingMessageSummary,
     outcome: RuleOutcome
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let moved = false;
     try {
       // Mark read first: the moved copy keeps the flag.
       if (outcome.markRead && typeof this.imap.setFlags === "function") {
@@ -481,9 +487,9 @@ export class MailSyncWorker {
         await this.accounts.updateMessageFlags(account.id, message.providerMessageId, { seen: true });
       }
       if (outcome.moveTo && this.options.moveMessage) {
-        await this.options.moveMessage(account, message, outcome.moveTo);
+        moved = await this.options.moveMessage(account, message, outcome.moveTo);
         // The stored copy goes with the move; other-folder lists read this instead.
-        await this.options.rules?.rememberMoved(account.id, message);
+        if (moved) await this.options.rules?.rememberMoved(account.id, message);
       }
     } catch (error) {
       console.warn("rules:action-failed", {
@@ -491,6 +497,7 @@ export class MailSyncWorker {
         error: error instanceof Error ? error.message : String(error)
       });
     }
+    return moved;
   }
 
   /** Resolves when the account's background backfill (if any) has ended. */
