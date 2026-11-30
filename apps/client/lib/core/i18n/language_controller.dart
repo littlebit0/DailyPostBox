@@ -326,6 +326,23 @@ class AppStrings {
   String remoteImagesBlocked(int count) =>
       _ko ? '원격 이미지 $count개 차단됨' : '$count remote images blocked';
   String get showImagesOnce => _ko ? '이번만 보기' : 'Show this time';
+  String get alwaysShowImagesFromSender =>
+      _ko ? '이 보낸 사람은 항상' : 'Always from this sender';
+  String imagesAlwaysShown(String sender) => _ko
+      ? '$sender의 이미지는 항상 표시합니다'
+      : 'Images from $sender always show';
+  String get stopAlwaysShowingImages => _ko ? '해제' : 'Stop';
+  String trackersBlocked(int count) => _ko
+      ? '추적 픽셀 $count개를 막았습니다'
+      : '$count tracking pixels blocked';
+  String get cleanTrackingLinks => _ko ? '링크 추적 정보 지우기' : 'Remove link tracking';
+  String get cleanTrackingLinksDescription => _ko
+      ? '메일 속 링크를 열 때 utm_ 같은 추적 파라미터를 지웁니다.'
+      : 'Strips tracking parameters such as utm_ when opening links in mail.';
+  String imageSendersSetting(int count) => _ko
+      ? '이미지를 항상 보는 보낸 사람 $count명'
+      : '$count senders with images always shown';
+  String get clearImageSenders => _ko ? '모두 지우기' : 'Clear all';
   String get attachments => _ko ? '첨부파일' : 'Attachments';
   String get saveAttachment => _ko ? '저장' : 'Save';
   String attachmentSaved(String path) =>

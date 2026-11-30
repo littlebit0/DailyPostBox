@@ -8,6 +8,7 @@ import '../../services/push_service.dart';
 import '../accounts/account_providers.dart';
 import '../accounts/accounts_page.dart' show friendlyError;
 import '../../widgets/app_shell.dart';
+import '../message/privacy_settings.dart';
 
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
@@ -47,6 +48,24 @@ class SettingsPage extends ConsumerWidget {
                     },
                   ),
                 ),
+                SwitchListTile(
+                  value: ref.watch(cleanLinksProvider),
+                  onChanged: ref.read(cleanLinksProvider.notifier).set,
+                  title: Text(strings.cleanTrackingLinks),
+                  subtitle: Text(strings.cleanTrackingLinksDescription),
+                ),
+                if (ref.watch(imageSendersProvider) case final senders
+                    when senders.isNotEmpty)
+                  ListTile(
+                    leading: const Icon(Icons.image_outlined),
+                    title: Text(strings.imageSendersSetting(senders.length)),
+                    subtitle: Text(senders.join(', '),
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    trailing: TextButton(
+                      onPressed: ref.read(imageSendersProvider.notifier).clear,
+                      child: Text(strings.clearImageSenders),
+                    ),
+                  ),
                 SwitchListTile(
                   value: ref.watch(markReadOnOpenProvider),
                   onChanged: ref.read(markReadOnOpenProvider.notifier).set,

@@ -1022,7 +1022,10 @@ export async function registerRoutes(
     }
     return reply
       .code(202)
-      .send({ id: queued.id, delaySeconds, sendAt: queued.sendAt.toISOString(), now: new Date().toISOString() });
+      .send({ id: queued.id, delaySeconds, sendAt: queued.sendAt.toISOString(),
+        // Same clock reading the queue used for sendAt, so sendAt - now is exactly the delay.
+        now: new Date(queued.sendAt.getTime() - delaySeconds * 1000).toISOString()
+      });
   });
 
   app.get("/mail/send/:id", async (request, reply) => {
@@ -1097,11 +1100,11 @@ export async function registerRoutes(
 // rejections apart; Naver also needs IMAP enabled and an app password.
 // Remote images stay blocked unless the client asks with ?remoteImages=allow.
 function safeHtmlFields(content: IncomingMessageContent, query: unknown) {
-  if (!content.html) return { html: "", remoteImageCount: 0 };
+  if (!content.html) return { html: "", remoteImageCount: 0, trackerCount: 0 };
   const allowRemoteImages =
     (query as { remoteImages?: unknown } | null)?.remoteImages === "allow";
-  const { html, remoteImageCount } = sanitizeHtml(content.html, { allowRemoteImages });
-  return { html: html.trim() ? html : "", remoteImageCount };
+  const { html, remoteImageCount, trackerCount } = sanitizeHtml(content.html, { allowRemoteImages });
+  return { html: html.trim() ? html : "", remoteImageCount, trackerCount };
 }
 
 function credentialFailureMessage(account: MailAccount, error: unknown): string {
