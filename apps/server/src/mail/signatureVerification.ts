@@ -4,6 +4,7 @@ import * as openpgp from "openpgp";
 import * as asn1js from "asn1js";
 import * as pkijs from "pkijs";
 import type { SignatureCheck } from "../domain/types.js";
+import { decodeTransferEncoding } from "./attachments.js";
 
 pkijs.setEngine("node", new pkijs.CryptoEngine({ name: "node", crypto: webcrypto as unknown as Crypto }));
 
@@ -71,11 +72,10 @@ export function splitSignedMessage(
   return { headers: top.headers, signed: parts[0], signature: splitPart(parts[1]), partCount: parts.length };
 }
 
+// base64 and quoted-printable, as for attachments.
 function decodeBody(part: MimePart): Buffer {
-  const encoding = part.headers.get("content-transfer-encoding")?.toLowerCase();
-  return encoding === "base64"
-    ? Buffer.from(part.body.toString("latin1").replace(/\s+/g, ""), "base64")
-    : part.body;
+  const encoding = part.headers.get("content-transfer-encoding")?.trim().toLowerCase();
+  return decodeTransferEncoding(part.body, encoding);
 }
 
 const addressOf = (from: string) =>
@@ -123,7 +123,12 @@ async function verifyOpenPgp(
 ): Promise<SignatureCheck> {
   const autocrypt = split.headers.get("autocrypt");
   const addr = param(autocrypt, "addr")?.toLowerCase();
-  const keydata = /keydata\s*=\s*([A-Za-z0-9+/=\s]+)$/i.exec(autocrypt ?? "")?.[1];
+  // Attributes are ";"-separated in any order (base64 has no ";").
+  const keydata = (autocrypt ?? "")
+    .split(";")
+    .map((item) => item.trim())
+    .find((item) => /^keydata\s*=/i.test(item))
+    ?.replace(/^keydata\s*=\s*/i, "");
   if (!autocrypt || !keydata || addr !== sender) return { status: "unknown_signer" };
   const key = await openpgp.readKey({ binaryKey: Buffer.from(keydata.replace(/\s+/g, ""), "base64") });
   // The armored text may itself be sent base64-encoded.

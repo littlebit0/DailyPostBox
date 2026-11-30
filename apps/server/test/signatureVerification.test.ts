@@ -32,7 +32,12 @@ test("not multipart/signed gives null", async () => {
   assert.equal(await verifySignedMessage(Buffer.from("Content-Type: text/plain\r\n\r\nhi"), "a@example.test"), null);
 });
 
-async function pgpMessage(options: { autocryptFor?: string; tamper?: boolean; base64Signature?: boolean }) {
+async function pgpMessage(options: {
+  autocryptFor?: string;
+  tamper?: boolean;
+  base64Signature?: boolean;
+  keydataInMiddle?: boolean;
+}) {
   const { privateKey, publicKey } = await openpgp.generateKey({
     type: "ecc",
     curve: "curve25519Legacy",
@@ -48,7 +53,11 @@ async function pgpMessage(options: { autocryptFor?: string; tamper?: boolean; ba
   const keydata = Buffer.from(publicKey.write()).toString("base64").replace(/(.{70})/g, "$1\r\n ");
   const headers = [
     "From: alice@example.test",
-    ...(options.autocryptFor ? [`Autocrypt: addr=${options.autocryptFor}; keydata=\r\n ${keydata}`] : []),
+    ...(options.autocryptFor
+      ? [options.keydataInMiddle
+          ? `Autocrypt: addr=${options.autocryptFor}; keydata=\r\n ${keydata};\r\n prefer-encrypt=mutual`
+          : `Autocrypt: addr=${options.autocryptFor}; keydata=\r\n ${keydata}`]
+      : []),
     'Content-Type: multipart/signed; micalg=pgp-sha256; protocol="application/pgp-signature"; boundary="b1"'
   ];
   const body = options.tamper ? part.replace("서명된", "바뀐") : part;
@@ -180,5 +189,47 @@ test("OpenPGP: a signature part sent base64-encoded is decoded first", async () 
       "alice@example.test"
     ),
     { status: "verified", signer: "alice@example.test", keySource: "autocrypt" }
+  );
+});
+
+test("OpenPGP: keydata is found whatever the Autocrypt attribute order", async () => {
+  assert.equal(
+    (await verifySignedMessage(
+      await pgpMessage({ autocryptFor: "alice@example.test", keydataInMiddle: true }),
+      "alice@example.test"
+    ))?.status,
+    "verified"
+  );
+});
+
+test("S/MIME: a quoted-printable signature part is decoded first", async () => {
+  const text = signed.toString("latin1");
+  const boundary = /boundary="([^"]+)"/.exec(text)![1];
+  const first = text.indexOf(`--${boundary}`);
+  const second = text.indexOf(`--${boundary}`, first + 1);
+  const headerEnd = /\r?\n\r?\n/.exec(text.slice(second))!;
+  const bodyStart = second + headerEnd.index + headerEnd[0].length;
+  const close = text.indexOf(`--${boundary}--`);
+  const der = Buffer.from(text.slice(bodyStart, close).replace(/\s+/g, ""), "base64");
+  // Quoted-printable with soft line breaks every 72 output characters.
+  let qp = "";
+  let line = 0;
+  for (const byte of der) {
+    const out = byte >= 33 && byte <= 126 && byte !== 61 ? String.fromCharCode(byte) : `=${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    if (line + out.length > 72) {
+      qp += "=\r\n";
+      line = 0;
+    }
+    qp += out;
+    line += out.length;
+  }
+  const asQp = text.slice(0, second) +
+    text.slice(second, bodyStart).replace(/Content-Transfer-Encoding: base64/i, "Content-Transfer-Encoding: quoted-printable") +
+    // The last line break belongs to the delimiter (RFC 2046), so none is added to the data.
+    qp + "\r\n" + text.slice(close);
+  assert.notEqual(asQp, text);
+  assert.equal(
+    (await verifySignedMessage(Buffer.from(asQp, "latin1"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
+    "verified"
   );
 });
