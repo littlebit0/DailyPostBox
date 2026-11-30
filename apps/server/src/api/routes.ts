@@ -1,3 +1,4 @@
+import type { ServerMetrics } from "../metrics/ServerMetrics.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { buildInviteReply, inviteAsPublish } from "../mail/calendarInvite.js";
 import { randomUUID } from "node:crypto";
@@ -257,6 +258,9 @@ export async function registerRoutes(
     /** Applies a changed poll interval to a running polling timer. */
     updatePolling?: (account: MailAccount) => Promise<void>;
     summarizer?: AiSummarizer;
+    metrics?: ServerMetrics;
+    /** Live IMAP watchers and polled accounts, from the sync worker. */
+    syncActivity?: () => { watching: number; polling: number };
   }
 ): Promise<void> {
   // Messages synced before unsubscribe parsing have no value yet; the UID
@@ -342,6 +346,30 @@ export async function registerRoutes(
     new SendQueue(deps.sender, (error) => app.log.error({ err: error }, "mail send failed"));
 
   app.get("/health", async () => ({ ok: true }));
+
+  // Cost estimate inputs (issue #49): counts and memory only, this device only.
+  app.get("/metrics", async (request, reply) => {
+    if (!isLocalMailRequest(request, "ALLOW_REMOTE_MAIL_ACCESS")) {
+      return reply.code(403).send({ error: "Metrics are only available locally." });
+    }
+    const accounts = (await deps.accounts.listActiveAccounts()).length;
+    const memory = process.memoryUsage();
+    const metrics = deps.metrics;
+    return {
+      uptimeSeconds: Math.round(process.uptime()),
+      memory: { rssBytes: memory.rss, heapUsedBytes: memory.heapUsed },
+      accounts,
+      imap: {
+        ...(deps.syncActivity?.() ?? { watching: 0, polling: 0 }),
+        connects: metrics?.imapConnects ?? 0,
+        reconnects: metrics?.imapReconnects ?? 0
+      },
+      newMailNotifications: metrics?.newMailNotifications ?? 0,
+      pushDeliveries: metrics?.pushDeliveries ?? 0,
+      aiCalls: metrics?.aiCalls ?? 0,
+      sends: metrics?.sends ?? 0
+    };
+  });
 
   app.get("/features", async () => ({ aiSummary: deps.summarizer?.enabled ?? false }));
 
@@ -1023,6 +1051,7 @@ export async function registerRoutes(
         calendarReply: answer.ics,
         ...(message.messageId ? { inReplyTo: message.messageId, references: message.references ?? [] } : {})
       });
+      if (deps.metrics) deps.metrics.sends += 1;
     } catch (error) {
       request.log.warn({ err: error }, "invite reply failed");
       return reply.code(502).send({ error: "The reply could not be sent" });
@@ -1202,6 +1231,7 @@ export async function registerRoutes(
     const found = await aiMessage(request, reply);
     if (!found) return reply;
     try {
+      if (deps.metrics) deps.metrics.aiCalls += 1;
       return { summary: await found.summarizer.summarize(found.input) };
     } catch {
       return reply.code(502).send({ error: "요약을 만들지 못했습니다. 잠시 후 다시 시도하세요." });
@@ -1216,6 +1246,7 @@ export async function registerRoutes(
     const found = await aiMessage(request, reply);
     if (!found) return reply;
     try {
+      if (deps.metrics) deps.metrics.aiCalls += 1;
       return { draft: await found.summarizer.draftReply({ ...found.input, intent: body.data.intent }) };
     } catch {
       return reply.code(502).send({ error: "답장 초안을 만들지 못했습니다. 잠시 후 다시 시도하세요." });
@@ -1473,6 +1504,9 @@ export async function registerRoutes(
     result: SendResult,
     log: FastifyRequest["log"] | undefined
   ) => {
+    // Counted when SMTP accepted it, now or at its scheduled time: not for
+    // cancelled, refused or failed sends.
+    if (deps.metrics) deps.metrics.sends += 1;
     try {
       await deps.followUps?.replied(account.id, draft.inReplyTo);
     } catch (error) {
@@ -1803,6 +1837,8 @@ export async function registerRoutes(
         subject: mailto.subject ?? "unsubscribe",
         text: mailto.body ?? "unsubscribe"
       });
+      // Not through afterSent (no follow-up or contacts), so counted here.
+      if (deps.metrics) deps.metrics.sends += 1;
       await recordUnsubscribe(message.from, unsubscribeOptions.parse(request.body ?? {}).autoArchive);
       return reply.code(202).send({ ok: true });
     }

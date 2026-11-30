@@ -1,3 +1,4 @@
+import { ServerMetrics } from "./metrics/ServerMetrics.js";
 import Fastify from "fastify";
 import { fileURLToPath } from "node:url";
 import { ZodError } from "zod";
@@ -52,6 +53,7 @@ const tokenRevoker = new OAuthTokenRevoker(secrets);
 const imap = new ImapReceiver(secrets, oauthTokens);
 const pop3 = new Pop3Receiver();
 const sender = new SmtpSender(secrets, oauthTokens);
+const metrics = new ServerMetrics();
 const events = new EventStreamNotifier();
 const push = new CompositePushNotifier([createPushNotifier(), createFcmNotifier(), events]);
 const rules = new MailRulesStore(
@@ -110,6 +112,7 @@ const worker = new MailSyncWorker(accounts, imap, pop3, push, {
     await accounts.deleteMessage(account.id, message.providerMessageId);
     return true;
   },
+  metrics,
   mailbox: "INBOX",
   pop3PollIntervalMs: 60_000,
   imapReconnectBaseDelayMs: 1_000,
@@ -136,6 +139,8 @@ const sendQueue = new SendQueue(sender, (error) =>
 app.addHook("onClose", async () => sendQueue.flush());
 
 await registerRoutes(app, {
+  metrics,
+  syncActivity: () => worker.activity(),
   summarizer: createAiSummarizer({
     enabled: env.AI_SUMMARY_ENABLED === "true",
     apiKey: env.ANTHROPIC_API_KEY,
@@ -272,7 +277,10 @@ function createFcmNotifier(): PushNotifier {
       undefined,
       undefined,
       undefined,
-      unreadForBadge
+      unreadForBadge,
+      () => {
+        metrics.pushDeliveries += 1;
+      }
     );
   } catch (error) {
     // Never log the key file's contents.
@@ -309,6 +317,9 @@ function createPushNotifier(): PushNotifier {
     (target) => accounts.deletePushTarget(target),
     undefined,
     undefined,
-    unreadForBadge
+    unreadForBadge,
+    () => {
+      metrics.pushDeliveries += 1;
+    }
   );
 }

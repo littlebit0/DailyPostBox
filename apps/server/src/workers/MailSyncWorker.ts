@@ -1,3 +1,4 @@
+import type { ServerMetrics } from "../metrics/ServerMetrics.js";
 import type { MailAccount, IncomingMessageSummary } from "../domain/types.js";
 import type {
   ImapReceiver,
@@ -27,6 +28,7 @@ export interface MailSyncWorkerOptions {
   imapReconnectMaxDelayMs: number;
   /** Pause between thread-metadata backfill batches (default 250). */
   backfillYieldMs?: number;
+  metrics?: ServerMetrics;
   /** Screening, sender decisions and user rules for new mail. */
   rules?: Pick<MailRulesStore, "get" | "rememberMoved" | "isKnownSender" | "rememberSender">;
   /** Moves a stored message for a rule ("archive", "trash" or a folder path); false: not moved. */
@@ -66,6 +68,13 @@ export class MailSyncWorker {
     private readonly push: PushNotifier,
     private readonly options: MailSyncWorkerOptions
   ) {}
+
+  /** Accounts with a connected IMAP watcher (not ones waiting to reconnect) and accounts polled on a timer. */
+  activity(): { watching: number; polling: number } {
+    return { watching: this.connectedWatchers.size, polling: this.pollingTimers.size };
+  }
+
+  private readonly connectedWatchers = new Set<string>();
 
   async start(): Promise<void> {
     const activeAccounts = await this.accounts.listActiveAccounts();
@@ -299,6 +308,8 @@ export class MailSyncWorker {
 
     const scheduleReconnect = (error: Error): void => {
       if (stopped || reconnectTimer) return;
+      // Both paths below close the connection.
+      this.connectedWatchers.delete(account.id);
 
       if (isAuthenticationFailure(error)) {
         // Repeated failed logins can lock the mailbox; wait for the user to
@@ -324,6 +335,7 @@ export class MailSyncWorker {
         this.options.imapReconnectMaxDelayMs
       );
 
+      if (this.options.metrics) this.options.metrics.imapReconnects += 1;
       console.warn("imap:watch-reconnect", {
         accountId: account.id,
         delayMs,
@@ -355,6 +367,8 @@ export class MailSyncWorker {
           () => this.scheduleReconcile(account)
         );
         reconnectDelay = this.options.imapReconnectBaseDelayMs;
+        if (this.options.metrics) this.options.metrics.imapConnects += 1;
+        if (!stopped) this.connectedWatchers.add(account.id);
         if (account.incomingCapabilities) {
           await this.accounts.updateAccount(account).catch(() => undefined);
         }
@@ -384,6 +398,7 @@ export class MailSyncWorker {
 
     const stopWatching = async (): Promise<void> => {
       stopped = true;
+      this.connectedWatchers.delete(account.id);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
       await activeStop?.().catch(() => undefined);
@@ -567,6 +582,8 @@ export class MailSyncWorker {
     if (!notify || !isNew) return;
     // Level, VIPs, quiet hours and grouping are applied by the center.
     if (this.options.notifications) {
+      // Handed to the notifier; the center may still group or hold it.
+      if (this.options.metrics) this.options.metrics.newMailNotifications += 1;
       void this.options.notifications.incoming(account, message).catch((error: unknown) => {
         console.warn("push:notify-failed", {
           accountId: account.id,
@@ -577,6 +594,7 @@ export class MailSyncWorker {
     }
     if (account.notificationsEnabled === false) return;
     const targets = await this.accounts.listPushTargets(account.userId);
+    if (this.options.metrics && targets.length > 0) this.options.metrics.newMailNotifications += 1;
     // Push delivery must never block or tear down the IMAP watcher.
     void this.push.notifyNewMessage(targets, message).catch((error: unknown) => {
       console.warn("push:notify-failed", {

@@ -33,7 +33,9 @@ export class FcmPushNotifier implements PushNotifier {
     private readonly wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
     private readonly now: () => number = Date.now,
     /** Unread mail for the home screen widget; omitted, the widget is left as it is. */
-    private readonly unreadCount?: (userId: string) => Promise<number>
+    private readonly unreadCount?: (userId: string) => Promise<number>,
+    /** Called once per device a push is sent to (cost measurement). */
+    private readonly onDelivery?: () => void
   ) {
     this.key = createPrivateKey(account.private_key);
   }
@@ -71,6 +73,7 @@ export class FcmPushNotifier implements PushNotifier {
 
   // Never rejects: errors are logged and retried a bounded number of times.
   private async deliver(target: PushTarget, payload: object): Promise<void> {
+    this.onDelivery?.();
     for (let attempt = 0; ; attempt += 1) {
       let status = 0;
       let reason: string | undefined;
