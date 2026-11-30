@@ -28,6 +28,16 @@ OpenMessageRequest? openRequestFrom(Map<Object?, Object?> data) {
   return (accountId: accountId, messageId: messageId);
 }
 
+/// Account and message of a foreground alert. A summary of several messages
+/// has no `providerMessageId`: it is still shown, with an empty id, and a tap
+/// on it opens nothing ([openRequestFrom] rejects the empty id).
+OpenMessageRequest? foregroundAlertTarget(Map<Object?, Object?> data) {
+  final accountId = data['accountId'];
+  if (accountId is! String || accountId.isEmpty) return null;
+  final messageId = data['providerMessageId'];
+  return (accountId: accountId, messageId: messageId is String ? messageId : '');
+}
+
 /// One `new-mail` event from the server's /events stream (Windows alerts).
 class MailEvent {
   const MailEvent({
@@ -258,10 +268,10 @@ class PushService {
     if (initial != null) _addOpen(openRequestFrom(initial.data));
     // Android shows no notification for a message arriving in the foreground.
     FirebaseMessaging.onMessage.listen((message) {
-      final request = openRequestFrom(message.data);
       final notification = message.notification;
-      if (request == null || notification == null) return;
-      unawaited(_show(request.accountId, request.messageId,
+      final target = foregroundAlertTarget(message.data);
+      if (target == null || notification == null) return;
+      unawaited(_show(target.accountId, target.messageId,
           notification.title ?? '', notification.body ?? ''));
     });
   }

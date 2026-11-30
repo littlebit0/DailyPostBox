@@ -16,6 +16,17 @@ void main() {
     expect(openRequestFrom({'accountId': '', 'providerMessageId': '1'}), isNull);
   });
 
+  test('foreground summaries without a message id are still shown', () {
+    expect(foregroundAlertTarget({'accountId': 'a1'}), (accountId: 'a1', messageId: ''));
+    expect(
+      foregroundAlertTarget({'accountId': 'a1', 'providerMessageId': '42'}),
+      (accountId: 'a1', messageId: '42'),
+    );
+    expect(foregroundAlertTarget({'providerMessageId': '42'}), isNull);
+    // Tapping a summary opens no message.
+    expect(openRequestFrom({'accountId': 'a1', 'providerMessageId': ''}), isNull);
+  });
+
   test('SSE stream yields new-mail events and skips pings and bad data', () async {
     final controller = StreamController<List<int>>();
     final events = parseMailEvents(controller.stream).toList();
