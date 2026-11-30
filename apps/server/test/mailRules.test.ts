@@ -242,9 +242,9 @@ test("a woken snooze from a sender blocked meanwhile stays silent", async () => 
   const rules = new MailRulesStore(undefined);
   await rules.decide("spam@x.example", "block");
   const pushed: string[] = [];
-  const push = { notifyNewMessage: async (_t: unknown, item: IncomingMessageSummary) => { pushed.push(item.providerMessageId); } } as unknown as PushNotifier;
+  const notifications = { notifyOne: async (_u: string, item: IncomingMessageSummary) => { pushed.push(item.providerMessageId); } };
   for (const id of ["1", "2"]) {
-    await notifyWokenMessage({ accounts, push, rules }, { accountId: "a1", messageKey: id, wakeAt: later.toISOString() });
+    await notifyWokenMessage({ accounts, notifications, rules }, { accountId: "a1", messageKey: id, wakeAt: later.toISOString() });
   }
   assert.deepEqual(pushed, ["2"]);
 });
@@ -424,4 +424,46 @@ test("mail moved back to INBOX gets its category and screening again", async () 
   const stored = (await accounts.listInbox("demo-user")).find((item) => item.providerMessageId === "42");
   assert.equal(stored?.category, "notification");
   assert.equal(stored?.screening, true);
+});
+
+test("screened and muted mail skips the notification center but still ends follow-ups", async () => {
+  const accounts = new InMemoryAccountRepository();
+  await accounts.addAccount(account());
+  const store = new MailRulesStore(undefined);
+  await store.update({ screening: true });
+  await store.decide("known@example.com", "allow");
+  const centered: string[] = [];
+  const stored: string[] = [];
+  const worker = new MailSyncWorker(
+    accounts,
+    {
+      fetchLatestBatches: async (_a: MailAccount, _m: string, _l: unknown, onBatch: (items: IncomingMessageSummary[]) => Promise<void>) => {
+        await onBatch([
+          message("1", "known@example.com"),
+          message("2", "stranger@example.com", { inReplyTo: "<sent@x>" }),
+          message("3", "known@example.com", { category: "newsletter" })
+        ]);
+        return undefined;
+      }
+    } as unknown as ImapReceiver,
+    {} as Pop3Receiver,
+    { notifyNewMessage: async () => undefined } as unknown as PushNotifier,
+    {
+      mailbox: "INBOX",
+      pop3PollIntervalMs: 60_000,
+      imapReconnectBaseDelayMs: 1,
+      imapReconnectMaxDelayMs: 1,
+      backfillYieldMs: 0,
+      rules: store,
+      onStored: (item) => { stored.push(item.providerMessageId); },
+      notifications: { incoming: async (_a: MailAccount, item: IncomingMessageSummary) => { centered.push(item.providerMessageId); } } as never
+    }
+  );
+  const polledAccount = { ...account(), providerId: "custom" as const, lastSyncedAt: created };
+  await accounts.updateAccount(polledAccount);
+  await worker.syncAccount(polledAccount);
+  await worker.stop();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(centered, ["1"]);
+  assert.deepEqual(stored.sort(), ["1", "2", "3"]);
 });
