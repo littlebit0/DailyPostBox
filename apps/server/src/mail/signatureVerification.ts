@@ -48,18 +48,24 @@ export function splitSignedMessage(
   const boundary = param(type, "boundary");
   if (!boundary) return null;
   const body = top.body.toString("latin1");
-  const delimiter = `--${boundary}`;
+  // RFC 2046: a delimiter is a whole line, `--boundary` or `--boundary--` plus
+  // optional trailing blanks. A prefix match would let `--boundary--x` end
+  // the parse early and hide a part that mail readers still show.
+  const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const line = new RegExp(`(?:^|\\r?\\n)--${escaped}(--)?[ \\t]*(?=\\r?\\n|$)`, "g");
+  const marks: Array<{ start: number; end: number; close: boolean }> = [];
+  for (let match = line.exec(body); match; match = line.exec(body)) {
+    marks.push({ start: match.index, end: match.index + match[0].length, close: match[1] !== undefined });
+    if (match[1] !== undefined) break;
+  }
+  // Without the closing delimiter the message is cut off or forged.
+  if (!marks.at(-1)?.close) return null;
   const parts: Buffer[] = [];
-  let index = body.indexOf(delimiter);
-  while (index >= 0) {
-    const start = body.indexOf("\n", index) + 1;
-    if (start <= 0 || body.startsWith(`${delimiter}--`, index)) break;
-    const next = body.indexOf(`\n${delimiter}`, start);
-    if (next < 0) break;
-    // The line break before a delimiter belongs to the delimiter (RFC 2046).
-    const end = body[next - 1] === "\r" ? next - 1 : next;
-    parts.push(top.body.subarray(start, end));
-    index = next + 1;
+  for (let i = 0; i + 1 < marks.length; i += 1) {
+    const breakAfter = /^\r?\n/.exec(body.slice(marks[i].end))?.[0].length ?? 0;
+    // The line break before a delimiter belongs to the delimiter, so the
+    // next mark (which starts with it) ends this part.
+    parts.push(top.body.subarray(marks[i].end + breakAfter, marks[i + 1].start));
   }
   if (parts.length < 2) return null;
   return { headers: top.headers, signed: parts[0], signature: splitPart(parts[1]), partCount: parts.length };

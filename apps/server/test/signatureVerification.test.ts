@@ -154,3 +154,18 @@ test("S/MIME: a second part that is not the signature type, or extra bytes after
     "invalid"
   );
 });
+
+test("a fake closing delimiter cannot hide a third part", async () => {
+  const text = signed.toString("latin1");
+  const boundary = /boundary="([^"]+)"/.exec(text)![1];
+  const close = `--${boundary}--`;
+  const forged = text.replace(
+    close,
+    `${close}not-a-delimiter\r\n--${boundary}\r\nContent-Type: text/html\r\n\r\n<p>Pay the attacker now.</p>\r\n${close}`
+  );
+  assert.notEqual(forged, text);
+  assert.equal(
+    (await verifySignedMessage(Buffer.from(forged, "latin1"), "alice@example.test", { trustedRoots: [ca], now }))?.status,
+    "invalid"
+  );
+});
