@@ -230,6 +230,61 @@ void main() {
     // Let the post-send outcome poll finish so no timer is left pending.
     await tester.pump(const Duration(seconds: 3));
   });
+  testWidgets('Cc and Bcc take chips, block a bad address and are sent',
+      (tester) async {
+    final api = _SendRecordingApi();
+    tester.view.physicalSize = const Size(900, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final router = GoRouter(routes: [
+      GoRoute(path: '/', builder: (context, state) => const ComposePage()),
+      GoRoute(
+        path: '/accounts/:id/mail',
+        builder: (context, state) => const Text('sent'),
+      ),
+    ]);
+    addTearDown(router.dispose);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        mailApiClientProvider.overrideWithValue(api),
+        composeAccountsProvider.overrideWith((ref) async => const [_account]),
+      ],
+      child: MaterialApp.router(routerConfig: router),
+    ));
+    await tester.pumpAndSettle();
+
+    Finder field(int index) => find
+        .descendant(
+            of: find.byType(RecipientField), matching: find.byType(TextField))
+        .at(index);
+    expect(find.byType(RecipientField), findsOneWidget);
+    await tester.tap(find.text('참조·숨은 참조 추가'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RecipientField), findsNWidgets(3));
+
+    await tester.enterText(field(0), 'bob@example.test,');
+    await tester.enterText(field(1), 'broken,');
+    await tester.enterText(field(2), 'boss@example.test');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_outlined));
+    await tester.pumpAndSettle();
+    expect(api.sent, isEmpty, reason: 'a bad Cc address blocks the send');
+
+    await tester.tap(find.descendant(
+        of: find.widgetWithText(InputChip, 'broken'),
+        matching: find.byType(Icon)));
+    await tester.enterText(field(1), 'carol@example.test');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.send_outlined));
+    await tester.pumpAndSettle();
+    expect(api.sent, [
+      ['bob@example.test']
+    ]);
+    expect(api.copies, [
+      ['carol@example.test', '|', 'boss@example.test']
+    ]);
+    await tester.pump(const Duration(seconds: 3));
+  });
 }
 
 const _account = MailAccountSummary(
@@ -248,6 +303,7 @@ class _SendRecordingApi extends MailApiClient {
   _SendRecordingApi() : super(baseUrl: 'http://127.0.0.1:1');
 
   final sent = <List<String>>[];
+  final copies = <List<String>>[];
 
   @override
   Future<List<String>> suggestContacts(String query) async => const [];
@@ -259,6 +315,7 @@ class _SendRecordingApi extends MailApiClient {
     required String subject,
     required String body,
     List<String> cc = const [],
+    List<String> bcc = const [],
     int delaySeconds = 0,
     String? inReplyTo,
     List<String> references = const [],
@@ -268,6 +325,7 @@ class _SendRecordingApi extends MailApiClient {
     List<ComposeAttachment> attachments = const [],
   }) async {
     sent.add(to);
+    copies.add([...cc, '|', ...bcc]);
     return const SendReceipt('send-1', Duration.zero);
   }
 

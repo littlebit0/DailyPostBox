@@ -59,6 +59,7 @@ class OutboxItem {
           'accountId': draft.accountId,
           'to': draft.to,
           'cc': draft.cc,
+          if (draft.bcc.isNotEmpty) 'bcc': draft.bcc,
           'subject': draft.subject,
           'body': draft.body,
           if (draft.inReplyTo != null) 'inReplyTo': draft.inReplyTo,
@@ -82,6 +83,7 @@ class OutboxItem {
         accountId: draft['accountId'] as String,
         to: draft['to'] as String? ?? '',
         cc: draft['cc'] as String? ?? '',
+        bcc: draft['bcc'] as String? ?? '',
         subject: draft['subject'] as String? ?? '',
         body: draft['body'] as String? ?? '',
         inReplyTo: draft['inReplyTo'] as String?,
@@ -415,6 +417,10 @@ class OfflineQueue extends Notifier<OfflineState> {
           ],
           cc: [
             for (final address in item.draft.cc.split(','))
+              if (address.trim().isNotEmpty) address.trim(),
+          ],
+          bcc: [
+            for (final address in item.draft.bcc.split(','))
               if (address.trim().isNotEmpty) address.trim(),
           ],
           subject: item.draft.subject,

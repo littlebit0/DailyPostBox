@@ -39,6 +39,7 @@ class _ScheduleApi extends MailApiClient {
     required String body,
     required DateTime sendAt,
     List<String> cc = const [],
+    List<String> bcc = const [],
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,

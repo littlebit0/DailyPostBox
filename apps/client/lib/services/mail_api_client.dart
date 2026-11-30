@@ -34,6 +34,7 @@ class ComposeDraft {
     required this.subject,
     required this.body,
     this.cc = '',
+    this.bcc = '',
     this.inReplyTo,
     this.references = const [],
     this.forwardOf,
@@ -44,6 +45,7 @@ class ComposeDraft {
   final String accountId;
   final String to;
   final String cc;
+  final String bcc;
   final String subject;
   final String body;
   final String? inReplyTo;
@@ -65,6 +67,7 @@ class ComposeDraft {
         subject: subject,
         body: body,
         cc: cc,
+        bcc: bcc,
         inReplyTo: inReplyTo,
         references: references,
         forwardOf: forwardOf,
@@ -806,6 +809,7 @@ class MailApiClient {
     required String body,
     int delaySeconds = 5,
     List<String> cc = const [],
+    List<String> bcc = const [],
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
@@ -820,6 +824,7 @@ class MailApiClient {
         'accountId': accountId,
         'to': to,
         if (cc.isNotEmpty) 'cc': cc,
+        if (bcc.isNotEmpty) 'bcc': bcc,
         'subject': subject,
         'text': body,
         'delaySeconds': delaySeconds,
@@ -868,6 +873,7 @@ class MailApiClient {
     required String body,
     required DateTime sendAt,
     List<String> cc = const [],
+    List<String> bcc = const [],
     String? inReplyTo,
     List<String> references = const [],
     ForwardOf? forwardOf,
@@ -879,6 +885,7 @@ class MailApiClient {
         'accountId': accountId,
         'to': to,
         if (cc.isNotEmpty) 'cc': cc,
+        if (bcc.isNotEmpty) 'bcc': bcc,
         'subject': subject,
         'text': body,
         'sendAt': sendAt.toUtc().toIso8601String(),
@@ -949,6 +956,9 @@ class MailApiClient {
               accountId: draft['accountId'] as String,
               to: (draft['to'] as List).cast<String>().join(', '),
               cc: ((draft['cc'] as List?) ?? const []).cast<String>().join(
+                ', ',
+              ),
+              bcc: ((draft['bcc'] as List?) ?? const []).cast<String>().join(
                 ', ',
               ),
               subject: draft['subject'] as String? ?? '',
