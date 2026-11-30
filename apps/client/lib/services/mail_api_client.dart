@@ -349,9 +349,11 @@ class MailApiClient {
     required String accountId,
     required String messageId,
     required String intent,
+    String? mailbox,
   }) async {
     final response = await _dio.post<Map<String, dynamic>>(
       '/accounts/$accountId/messages/${Uri.encodeComponent(messageId)}/reply-draft',
+      queryParameters: mailboxQuery(mailbox),
       data: {'intent': intent},
       options: Options(receiveTimeout: const Duration(seconds: 60)),
     );

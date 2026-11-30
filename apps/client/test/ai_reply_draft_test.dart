@@ -40,6 +40,7 @@ class _Api extends MailApiClient {
   _Api() : super(baseUrl: 'http://127.0.0.1:1');
 
   final drafts = <String>[];
+  final mailboxes = <String?>[];
   var answers = ['네, 목요일에 참석하겠습니다.', '아쉽지만 불참하겠습니다.'];
   final toggles = <bool>[];
 
@@ -51,8 +52,10 @@ class _Api extends MailApiClient {
     required String accountId,
     required String messageId,
     required String intent,
+    String? mailbox,
   }) async {
     drafts.add('$accountId/$messageId/$intent');
+    mailboxes.add(mailbox);
     return answers[(drafts.length - 1) % answers.length];
   }
 
@@ -122,6 +125,7 @@ void main() {
           subject: 'Re: 회의',
           body: '\n\n> 목요일 회의 참석 가능하세요?',
           sourceMessageId: 'm9',
+          sourceMailbox: 'Archive',
         ));
     await tester.pumpAndSettle();
     expect(find.byType(ComposePage), findsOneWidget);
@@ -142,6 +146,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(api.drafts, ['a1/m9/목요일에 간다고']);
+    // The original's folder goes along: its UID means nothing in INBOX.
+    expect(api.mailboxes, ['Archive']);
     final body = tester
         .widgetList<TextField>(find.byType(TextField))
         .map((field) => field.controller?.text ?? '')

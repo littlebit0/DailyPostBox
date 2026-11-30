@@ -572,6 +572,7 @@ class _ComposePageState extends ConsumerState<ComposePage> {
       final draft = await ref.read(mailApiClientProvider).draftReply(
             accountId: accountId,
             messageId: sourceMessageId,
+            mailbox: widget.reply?.sourceMailbox,
             intent: intent.trim(),
           );
       if (!mounted) return;
