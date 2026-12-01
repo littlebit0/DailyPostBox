@@ -156,6 +156,10 @@ GitHub Actions는 `main` 브랜치의 Flutter 분석/테스트와 TypeScript 타
 [apps/client/README.md](apps/client/README.md)와
 [apps/server/README.md](apps/server/README.md)에서 확인할 수 있습니다.
 
+## 요금·운영 원칙
+
+무료로 계정 3개, 실시간 수신, 예약 발송·스누즈, S/MIME·OpenPGP를 제공하고, Plus(월 3,900원·연 39,000원)는 계정 10개와 AI 요약·답장 초안을 더합니다. 광고와 데이터 판매는 하지 않으며 자체 호스팅을 허용합니다. 실계정 측정값과 근거는 [docs/pricing-and-operating-model.md](docs/pricing-and-operating-model.md)에 있습니다.
+
 ## 보안
 
 OAuth 클라이언트 보안 비밀, 메일 비밀번호, 애플리케이션 비밀번호, 갱신 토큰 및
