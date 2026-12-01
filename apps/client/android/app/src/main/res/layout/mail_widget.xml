@@ -16,12 +16,39 @@
         android:textStyle="bold" />
 
     <TextView
-        android:id="@+id/widget_recent"
+        android:id="@+id/widget_recent_0"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:ellipsize="end"
-        android:maxLines="3"
+        android:maxLines="1"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
         android:textColor="#5f6368"
-        android:textSize="13sp" />
+        android:textSize="13sp"
+        android:visibility="gone" />
+    <TextView
+        android:id="@+id/widget_recent_1"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
+        android:textColor="#5f6368"
+        android:textSize="13sp"
+        android:visibility="gone" />
+    <TextView
+        android:id="@+id/widget_recent_2"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingTop="2dp"
+        android:paddingBottom="2dp"
+        android:textColor="#5f6368"
+        android:textSize="13sp"
+        android:visibility="gone" />
 </LinearLayout>

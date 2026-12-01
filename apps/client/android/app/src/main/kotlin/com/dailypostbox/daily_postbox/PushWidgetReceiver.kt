@@ -17,7 +17,15 @@ class PushWidgetReceiver : BroadcastReceiver() {
         val line = if (extras.getString("preview") == "1" && MailWidgetProvider.showsMail(context)) {
             val from = extras.getString("gcm.notification.title") ?: extras.getString("gcm.n.title")
             val subject = extras.getString("gcm.notification.body") ?: extras.getString("gcm.n.body")
-            if (from != null && subject != null) "$from: $subject" else null
+            if (from != null && subject != null) {
+                WidgetMail(
+                    "$from: $subject",
+                    extras.getString("accountId").orEmpty(),
+                    extras.getString("providerMessageId").orEmpty()
+                )
+            } else {
+                null
+            }
         } else {
             null
         }

@@ -74,5 +74,20 @@
 	     swizzle the app delegate and take the device token. -->
 	<key>FirebaseAppDelegateProxyEnabled</key>
 	<false/>
+	<!-- Widget rows open a message through dailypostbox://open?… (AppDelegate). -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.dailypostbox.app.widget</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>dailypostbox</string>
+			</array>
+		</dict>
+	</array>
+	<!-- Shared with the MailWidget extension: unread count and recent mail. -->
+	<key>AppGroupIdentifier</key>
+	<string>group.com.dailypostbox.app</string>
 </dict>
 </plist>

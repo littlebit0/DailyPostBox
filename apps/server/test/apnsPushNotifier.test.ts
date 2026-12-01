@@ -5,7 +5,7 @@ import test from "node:test";
 import type { ClientHttp2Session } from "node:http2";
 import {
   ApnsPushNotifier,
-  apnsPayload, unreadBadgeCount,
+  apnsPayload, apnsSummaryPayload, unreadBadgeCount,
   apnsProviderToken
 } from "../src/notifications/ApnsPushNotifier.js";
 import type { PushTarget } from "../src/notifications/PushNotifier.js";
@@ -198,4 +198,24 @@ test("snoozed and read mail stay out of the badge count", () => {
     unreadBadgeCount([mail("1"), mail("2", true), mail("3"), mail("4", false)], (item) => item.providerMessageId === "3"),
     2
   );
+});
+
+test("pushes wake the widget extension; only a preview alert offers a widget row", () => {
+  const withPreview = apnsPayload(message, {}, 3);
+  assert.equal(withPreview.aps["mutable-content"], 1);
+  assert.equal(withPreview.preview, "1");
+  assert.equal(withPreview.providerMessageId, "42");
+
+  const hidden = apnsPayload(message, { preview: false }, 3);
+  assert.equal(hidden.aps["mutable-content"], 1);
+  assert.equal("preview" in hidden, false);
+  assert.equal(hidden.aps.alert.title, "새 메일");
+
+  const summary = apnsSummaryPayload(
+    { accountId: "a1", emailAddress: "me@example.com", count: 3, afterQuiet: false },
+    5
+  );
+  assert.equal(summary.aps["mutable-content"], 1);
+  assert.equal(summary.aps.badge, 5);
+  assert.equal("preview" in summary, false);
 });

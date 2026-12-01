@@ -217,7 +217,9 @@ export function apnsSummaryPayload(summary: PushSummary, badge?: number) {
         body: `${summary.emailAddress}에 새 메일 ${summary.count}통`
       },
       sound: summary.afterQuiet ? undefined : "default",
-      "thread-id": summary.accountId
+      "thread-id": summary.accountId,
+      // Lets the notification service extension refresh the widget's count.
+      "mutable-content": 1
     },
     accountId: summary.accountId
   };
@@ -238,10 +240,15 @@ export function apnsPayload(
         body: preview ? message.subject || "(제목 없음)" : "새 메일이 도착했습니다"
       },
       sound: "default",
-      "thread-id": message.accountId
+      "thread-id": message.accountId,
+      // Lets the notification service extension refresh the widget.
+      "mutable-content": 1
     },
     accountId: message.accountId,
-    providerMessageId: message.providerMessageId
+    providerMessageId: message.providerMessageId,
+    // Same flag as FCM's widget data: the alert carries sender and subject,
+    // so the widget may show them as its row (if the user allowed that).
+    ...(preview ? { preview: "1" } : {})
   };
   // Shorten the body first, then the title, until the payload fits.
   const alert = payload.aps.alert;

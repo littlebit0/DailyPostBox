@@ -279,7 +279,8 @@ void main() {
     api.rules = const MailRules(senders: {'spam@x.example': 'block'});
     container.read(appRouterProvider).go('/settings');
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('spam@x.example'));
+    await tester.ensureVisible(find.byTooltip('처리 지우기', skipOffstage: false));
+    await tester.pumpAndSettle();
     expect(find.text('차단(목록·알림에서 숨김)'), findsOneWidget);
     await tester.tap(find.byTooltip('처리 지우기'));
     await tester.pumpAndSettle();

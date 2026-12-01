@@ -144,7 +144,7 @@ class SettingsPage extends ConsumerWidget {
                     },
                   ),
                 ),
-                if (Platform.isAndroid)
+                if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS)
                   SwitchListTile(
                     secondary: const Icon(Icons.widgets_outlined),
                     value: ref.watch(widgetShowsMailProvider),

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -209,8 +211,10 @@ void main() {
 
     container.read(appRouterProvider).go('/settings');
     await tester.pumpAndSettle();
-    // Working toggles only (link cleaning, mark read on open, conversation view, AI); the dead push switch is gone.
-    expect(find.byType(SwitchListTile), findsNWidgets(4));
+    // Working toggles only (link cleaning, mark read on open, conversation view, AI,
+    // plus the widget's recent-mail switch on widget platforms); the dead push switch is gone.
+    final widgetSwitch = Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
+    expect(find.byType(SwitchListTile), findsNWidgets(widgetSwitch ? 5 : 4));
   });
 
   testWidgets('a rewritten failed forward keeps its attachment chips',
