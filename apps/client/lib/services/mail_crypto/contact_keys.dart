@@ -4,7 +4,19 @@ import 'dart:typed_data';
 import 'package:dart_pg/dart_pg.dart';
 // dart_pg exports OpenPGP but not the key type its methods return.
 // ignore: implementation_imports
+import 'package:dart_pg/src/common/armor.dart' show Armor;
+// ignore: implementation_imports
+import 'package:dart_pg/src/enum/signature_type.dart' show SignatureType;
+// ignore: implementation_imports
 import 'package:dart_pg/src/type/key.dart' show KeyInterface;
+// ignore: implementation_imports
+import 'package:dart_pg/src/type/key_packet.dart' show KeyPacketInterface;
+// ignore: implementation_imports
+import 'package:dart_pg/src/type/packet.dart' show PacketInterface;
+// ignore: implementation_imports
+import 'package:dart_pg/src/type/signature_packet.dart' show SignaturePacketInterface;
+// ignore: implementation_imports
+import 'package:dart_pg/src/type/subkey_packet.dart' show SubkeyPacketInterface;
 import 'package:enough_mail/mime.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -108,6 +120,8 @@ List<ContactKey> contactKeysFromFile(Uint8List bytes) {
       throw const MailCryptoException(MailCryptoError.damaged);
     }
     for (final key in found) {
+      // The saved copy (key.armor()) would no longer carry the revocation.
+      if (openPgpKeyRevoked(key, match.group(0)!)) throw const MailCryptoException(MailCryptoError.revokedKey);
       keys.add(_fromKey(key, keys.length));
     }
   }
@@ -157,8 +171,9 @@ List<ContactKey> contactKeysFromSignedMail(
     return const [];
   }
   if (keySource != 'autocrypt') return const [];
-  final key = autocryptKey(message, address);
-  if (key == null || _hex(key.fingerprint) != wanted) return const [];
+  final armored = autocryptArmored(message, address);
+  final key = armored == null ? null : autocryptKey(message, address);
+  if (key == null || _hex(key.fingerprint) != wanted || openPgpKeyRevoked(key, armored!)) return const [];
   try {
     return [_fromKey(key, 0)];
   } on MailCryptoException {
@@ -193,6 +208,37 @@ String? autocryptArmored(MimeMessage message, String address) {
   // Autocrypt carries the binary key; dart_pg reads armored text only.
   return '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n'
       '${keydata.replaceAll(RegExp(r'\s'), '')}\n-----END PGP PUBLIC KEY BLOCK-----\n';
+}
+
+/// Whether [key], as written in [armored], carries a valid key revocation
+/// (type 0x20) right after its primary key packet. dart_pg only keeps
+/// certification revocations (0x30) and drops this one when it reads a key,
+/// so the original packets are read again.
+bool openPgpKeyRevoked(KeyInterface key, String armored) {
+  final List<PacketInterface> packets;
+  try {
+    packets = PacketList.decode(Armor.decode(armored).data).toList();
+  } catch (_) {
+    return false;
+  }
+  final primary = key.publicKey.keyPacket;
+  final at = packets.indexWhere((packet) =>
+      packet is KeyPacketInterface &&
+      packet is! SubkeyPacketInterface &&
+      _hex(packet.fingerprint) == _hex(primary.fingerprint));
+  if (at < 0) return false;
+  return packets
+      .skip(at + 1)
+      .takeWhile((packet) => packet is SignaturePacketInterface)
+      .whereType<SignaturePacketInterface>()
+      .any((signature) {
+    if (signature.signatureType != SignatureType.keyRevocation) return false;
+    try {
+      return signature.verify(primary, primary.signBytes);
+    } catch (_) {
+      return false;
+    }
+  });
 }
 
 /// Contact keys live in the same device-only secure store as private keys.

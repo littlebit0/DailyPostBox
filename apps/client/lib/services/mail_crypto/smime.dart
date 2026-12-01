@@ -237,7 +237,7 @@ RSAPrivateKey _rsaKey(Ber privateKeyInfo) {
 /// The parts of an X.509 certificate that S/MIME signing and encryption use.
 class SmimeCertificate {
   SmimeCertificate._(this.der, this.serial, this.serialEncoded, this.issuer, this.modulus,
-      this.exponent, this.emails, this.name, this.notAfter, this.subjectKeyId);
+      this.exponent, this.emails, this.name, this.notAfter, this.subjectKeyId, this.allowsEmailSigning);
 
   /// Throws [FormatException] (or a range error) for anything but a certificate.
   factory SmimeCertificate.parse(Uint8List der) {
@@ -266,6 +266,7 @@ class SmimeCertificate {
     }
     // subjectAltName rfc822Name entries ([3] extensions, then [1] IA5String).
     Uint8List? subjectKeyId;
+    var allowsEmailSigning = true;
     for (final field in tbs.children.skip(at + 6)) {
       if (field.tag != 0xa3) continue;
       for (final extension in field[0].children) {
@@ -276,6 +277,17 @@ class SmimeCertificate {
             }
           case '2.5.29.14':
             subjectKeyId = Uint8List.fromList(Ber.parse(extension.children.last.octets).value);
+          // RFC 8550 4.4.2-4.4.4, as the server's allowsEmailSigning:
+          // digitalSignature (0x80) or nonRepudiation (0x40) ...
+          case '2.5.29.15':
+            final bits = Ber.parse(extension.children.last.octets).value;
+            if (bits.length < 2 || bits[1] & 0xc0 == 0) allowsEmailSigning = false;
+          // ... and emailProtection or anyExtendedKeyUsage.
+          case '2.5.29.37':
+            final purposes = [for (final item in Ber.parse(extension.children.last.octets).children) item.oid];
+            if (!purposes.contains('1.3.6.1.5.5.7.3.4') && !purposes.contains('2.5.29.37.0')) {
+              allowsEmailSigning = false;
+            }
         }
       }
     }
@@ -290,6 +302,7 @@ class SmimeCertificate {
       name,
       _asn1Time(tbs[at + 3][1]),
       subjectKeyId,
+      allowsEmailSigning,
     );
   }
 
@@ -313,6 +326,9 @@ class SmimeCertificate {
 
   /// The subjectKeyIdentifier extension, which a signer may be named by.
   final Uint8List? subjectKeyId;
+
+  /// Key Usage and Extended Key Usage, when present, allow signing mail.
+  final bool allowsEmailSigning;
 
   /// Lower-case hex SHA-256 of the certificate, as the server names a
   /// verified signer (SignatureCheck.signerKey).

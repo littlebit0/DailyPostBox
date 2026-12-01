@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:daily_postbox/services/mail_crypto/contact_keys.dart';
 import 'package:daily_postbox/services/mail_crypto/mail_composer.dart';
+import 'package:daily_postbox/services/mail_crypto/mail_crypto_error.dart';
 import 'package:daily_postbox/services/mail_crypto/mail_decryptor.dart';
 import 'package:daily_postbox/services/mail_crypto/mail_keys.dart';
 import 'package:daily_postbox/services/mail_crypto/smime.dart';
@@ -16,7 +17,9 @@ import 'package:flutter_test/flutter_test.dart';
 // LibreSSL and encrypted to her: -pss (opaque signed-data, RSA-PSS SHA-384,
 // signer named by subjectKeyIdentifier, alice-ca.p12), -sha1 (multipart/signed,
 // PKCS#1 v1.5, no signed attributes), -tampered (multipart/signed SHA-512,
-// text changed after signing). The test-only-pgp-subkey* files were made
+// text changed after signing), -carol-ku / -carol-eku (signed by a saved
+// certificate whose Key Usage allows encryption only, or whose Extended Key
+// Usage is TLS client authentication). The test-only-pgp-subkey* files were made
 // with OpenPGP.js: a certify-only primary key with a signing subkey and an
 // encryption subkey, mail signed by that subkey and encrypted to Bob, and the
 // same key with its signing subkey or itself revoked; -expired has a signing
@@ -134,6 +137,15 @@ void main() {
       expect(_check(_fixture('smime-signed-tampered.eml'), _alice, contacts: _certOf(_alice))?.status,
           'invalid');
     });
+
+    test('a saved certificate not allowed for signing mail: untrusted, as on the server', () {
+      for (final usage in ['ku', 'eku']) {
+        final saved = contactKeysFromFile(_fixture('carol-$usage.pem'));
+        expect(_check(_fixture('smime-signed-carol-$usage.eml'), _alice, contacts: saved),
+            (status: 'untrusted', signer: 'carol@example.test', keySource: 'certificate'),
+            reason: usage);
+      }
+    });
   });
 
   group('OpenPGP signed and encrypted (composer round trip)', () {
@@ -147,6 +159,26 @@ void main() {
     test('only the Autocrypt key in the mail: untrusted', () {
       expect(_check(raw, _pgpBob),
           (status: 'untrusted', signer: 'alice@example.test', keySource: 'autocrypt'));
+    });
+
+    test('only a key attached inside the encryption: untrusted', () {
+      final public = unlockOpenPgpKey(_pgpAlice.data, _pgpAlice.secret).publicKey.armor();
+      final raw = buildSecureMail(SecureMailRequest(
+        from: 'alice@example.test',
+        to: ['bob@example.test'],
+        subject: '첨부 키 테스트',
+        body: _body,
+        ownKey: _pgpAlice,
+        sign: true,
+        encrypt: true,
+        contactKeys: _publicOf(_pgpBob),
+        attachments: [
+          (filename: 'alice.asc', contentType: 'application/pgp-keys', bytes: Uint8List.fromList(utf8.encode(public))),
+        ],
+      ));
+      final withoutHeader = _replace(raw, RegExp(r'Autocrypt:[^\r]*(\r\n [^\r]*)*\r\n'), '');
+      expect(_check(withoutHeader, _pgpBob),
+          (status: 'untrusted', signer: 'alice@example.test', keySource: 'attachment'));
     });
 
     test('no key to check with: unknown signer', () {
@@ -205,6 +237,23 @@ void main() {
     test('PGP/MIME signed then encrypted: verified, and invalid when changed', () {
       expect(_check(_fixture('pgp-subkey-signed.eml'), _pgpBob, contacts: key)?.status, 'verified');
       expect(_check(_fixture('pgp-subkey-tampered.eml'), _pgpBob, contacts: key)?.status, 'invalid');
+    });
+
+    test('a revoked key is refused when saved from a file', () {
+      MailCryptoError? errorOf(String name) {
+        try {
+          contactKeysFromFile(_fixture(name));
+        } on MailCryptoException catch (error) {
+          return error.error;
+        }
+        return null;
+      }
+
+      expect(errorOf('pgp-subkey-revoked-key.pub.asc'), MailCryptoError.revokedKey);
+      expect(errorOf('pgp-subkey.pub.asc'), isNull);
+      // Saved through the import path, the key still checks the mail.
+      expect(_check(_fixture('pgp-subkey.eml'), _pgpBob, contacts: contactKeysFromFile(_fixture('pgp-subkey.pub.asc')))
+          ?.status, 'verified');
     });
 
     test('a revoked signing subkey or key: invalid', () {

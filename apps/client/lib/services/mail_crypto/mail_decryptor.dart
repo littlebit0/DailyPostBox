@@ -6,8 +6,6 @@ import 'package:dart_pg/dart_pg.dart';
 // ignore: implementation_imports
 import 'package:dart_pg/src/type/key.dart' show KeyInterface;
 // ignore: implementation_imports
-import 'package:dart_pg/src/common/armor.dart' show Armor;
-// ignore: implementation_imports
 import 'package:dart_pg/src/enum/signature_type.dart' show SignatureType;
 // ignore: implementation_imports
 import 'package:dart_pg/src/type/key_packet.dart' show KeyPacketInterface;
@@ -78,8 +76,11 @@ DecryptedMail decryptMailSource(
       final literal = _decryptOpenPgp(armored, keys);
       // RFC 3156 6.2: signed and encrypted as one OpenPGP message.
       final signed = literal is SignedMessageInterface ? (literal as SignedMessageInterface).signature : null;
-      final signature =
-          signed == null || signed.packets.isEmpty ? null : check.openPgp(signed, literal.literalData, null);
+      // The entity may carry the sender's key as an application/pgp-keys part.
+      final signature = signed == null || signed.packets.isEmpty
+          ? null
+          : check.openPgp(signed, literal.literalData,
+              _tryOrNull(() => MimeMessage.parseFromData(literal.literalData.binary)));
       return _readEntity(literal.literalData.binary, check, signature);
     }
   }
@@ -214,6 +215,8 @@ class _SignatureCheck {
     if (result.valid == false) return _result('invalid');
     if (result.valid == null || signer == null) return _result('unknown_signer');
     if (!signer.emails.contains(sender)) return _result('mismatch', signer.label);
+    // A certificate for another purpose (say encryption only) vouches for no signature, as on the server.
+    if (!signer.allowsEmailSigning) return _result('untrusted', sender, 'certificate');
     final signingTime = result.signingTime;
     if (signer.notAfter.isBefore(now) || (signingTime != null && signer.notAfter.isBefore(signingTime))) {
       return _result('expired', sender, 'certificate');
@@ -248,7 +251,7 @@ class _SignatureCheck {
     ];
     var failed = false;
     for (final (key, armored, source, emails) in candidates) {
-      final revoked = _keyRevoked(key, armored);
+      final revoked = openPgpKeyRevoked(key, armored);
       final outcomes = [
         for (final packet in signature.packets)
           if (_openPgpOutcome(key, revoked, packet, data, now) case final outcome?) outcome,
@@ -279,21 +282,6 @@ bool _verifies(SignaturePacketInterface signature, KeyPacketInterface by, List<i
 
 final _pgpPublicKeyBlock =
     RegExp(r'-----BEGIN PGP PUBLIC KEY BLOCK-----[\s\S]*?-----END PGP PUBLIC KEY BLOCK-----');
-
-/// Whether the primary key in [armored] carries a valid key revocation
-/// (type 0x20). dart_pg only keeps certification revocations (0x30) there
-/// and drops this one when it reads the key.
-bool _keyRevoked(KeyInterface key, String armored) {
-  final packets = _tryOrNull(() => PacketList.decode(Armor.decode(armored).data)) ?? PacketList(const []);
-  final primary = key.publicKey.keyPacket;
-  return packets
-      .skip(1)
-      .takeWhile((packet) => packet is SignaturePacketInterface)
-      .whereType<SignaturePacketInterface>()
-      .any((signature) =>
-          signature.signatureType == SignatureType.keyRevocation &&
-          _verifies(signature, primary, primary.signBytes));
-}
 
 /// What [key] says about one OpenPGP signature [packet] over [data]: null
 /// when neither its primary key nor one of its subkeys issued it; otherwise

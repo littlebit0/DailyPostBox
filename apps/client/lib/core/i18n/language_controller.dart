@@ -426,6 +426,9 @@ class AppStrings {
         MailCryptoError.notPublicKey => _ko
             ? '개인 키는 받는 사람 공개 키로 저장하지 않습니다. 상대의 공개 키(.asc)나 인증서(.cer/.pem)를 골라 주세요.'
             : 'A private key is not saved as someone\'s public key. Choose their public key (.asc) or certificate (.cer/.pem).',
+        MailCryptoError.revokedKey => _ko
+            ? '키 주인이 폐기한 공개 키라 저장하지 않습니다. 상대에게 새 공개 키를 받아 주세요.'
+            : 'This public key was revoked by its owner, so it is not saved. Ask them for their new public key.',
       };
   String get mailKeys => _ko ? '암호화 메일 키' : 'Encrypted mail keys';
   String get mailKeysDescription => _ko
