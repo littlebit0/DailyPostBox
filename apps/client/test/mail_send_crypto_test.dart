@@ -132,15 +132,15 @@ void main() {
       final raw = _build(_alice, encrypt: true, contacts: _bobCert);
       expect(_headers(raw), contains('application/pkcs7-mime; smime-type=enveloped-data'));
       expect(latin1.decode(raw), isNot(contains(base64Encode(utf8.encode('테스트')))));
-      expect(decryptMailSource(raw, [_alice]), _body.replaceAll('\n', '\r\n'));
-      expect(decryptMailSource(raw, [_bob]), _body.replaceAll('\n', '\r\n'));
+      expect(decryptMailSource(raw, [_alice]).text, _body.replaceAll('\n', '\r\n'));
+      expect(decryptMailSource(raw, [_bob]).text, _body.replaceAll('\n', '\r\n'));
     });
 
     test('signs and encrypts together, with files inside the encryption', () {
       final raw = _build(_alice, sign: true, encrypt: true, contacts: _bobCert, files: [
         (filename: '보고서.pdf', contentType: 'application/pdf', bytes: Uint8List.fromList([1, 2, 3])),
       ]);
-      expect(decryptMailSource(raw, [_bob]), _body.replaceAll('\n', '\r\n'));
+      expect(decryptMailSource(raw, [_bob]).text, _body.replaceAll('\n', '\r\n'));
       final message = MimeMessage.parseFromData(raw);
       final identity = readPkcs12(base64Decode(_bob.data), _bob.secret);
       final inner = MimeMessage.parseFromData(decryptCms(message.decodeContentBinary()!, [identity]));
@@ -226,8 +226,8 @@ void main() {
       for (final sign in [false, true]) {
         final raw = _build(_pgpAlice, sign: sign, encrypt: true, contacts: _pgpBobPublic);
         expect(_headers(raw), contains('multipart/encrypted; protocol="application/pgp-encrypted"'));
-        expect(decryptMailSource(raw, [_pgpAlice]), _body.replaceAll('\n', '\r\n'));
-        expect(decryptMailSource(raw, [_pgpBob]), _body.replaceAll('\n', '\r\n'));
+        expect(decryptMailSource(raw, [_pgpAlice]).text, _body.replaceAll('\n', '\r\n'));
+        expect(decryptMailSource(raw, [_pgpBob]).text, _body.replaceAll('\n', '\r\n'));
       }
     });
 

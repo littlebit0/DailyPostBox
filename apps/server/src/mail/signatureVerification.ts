@@ -134,13 +134,46 @@ async function verifyOpenPgp(
   // The armored text may itself be sent base64-encoded.
   const signature = await openpgp.readSignature({ armoredSignature: decodeBody(split.signature).toString("utf8") });
   const message = await openpgp.createMessage({ binary: split.signed });
+  // OpenPGP.js finds the issuing key among the primary key and its signing
+  // subkeys, and checks the subkey binding (with its back-signature),
+  // revocations and expiry as of the signing time.
   const result = await openpgp.verify({ message, signature, verificationKeys: key, date: now });
+  const first = result.signatures[0];
+  if (!first) return { status: "invalid" };
+  const signing = key.getKeys(first.keyID)[0];
   try {
-    await result.signatures[0]?.verified;
-  } catch {
-    return { status: "invalid" };
+    await first.verified;
+  } catch (error) {
+    // OpenPGP.js reports these only after the signature itself checked out:
+    // the signature expired, or the key or subkey had already expired when it signed.
+    if (!/Signature is expired|(Primary key|Subkey) is expired/.test(String((error as Error)?.message))) {
+      return { status: "invalid" };
+    }
+    const created = signature.packets[0]?.created;
+    if (!signing || !created) return { status: "invalid" };
+    // Revoked (checked before expiry) stays invalid.
+    const nowError = await key.getSigningKey(first.keyID, now).then(() => "", (reason: Error) => String(reason?.message));
+    if (/revoked/i.test(nowError)) return { status: "invalid" };
+    // Otherwise it must have been a valid signing key (binding, back-signature)
+    // while in force: at the signing time, or just before it expired.
+    const ends = [
+      await key.getExpirationTime(),
+      signing !== key ? await (signing as openpgp.Subkey).getExpirationTime() : null
+    ].filter((end): end is Date => end instanceof Date);
+    const inForce = new Date(Math.min(created.getTime(), ...ends.map((end) => end.getTime() - 1000)));
+    try {
+      await key.getSigningKey(first.keyID, inForce);
+    } catch {
+      return { status: "invalid" };
+    }
+    return { status: "expired", signer: sender };
   }
-  if (!result.signatures[0]) return { status: "invalid" };
+  // Expired since then, like an S/MIME certificate expired now.
+  const expiries = [
+    await key.getExpirationTime(),
+    signing && signing !== key ? await (signing as openpgp.Subkey).getExpirationTime() : null
+  ];
+  if (expiries.some((expiry) => expiry instanceof Date && expiry < now)) return { status: "expired", signer: sender };
   return { status: "verified", signer: sender, keySource: "autocrypt", signerKey: key.getFingerprint().toLowerCase() };
 }
 
@@ -286,6 +319,9 @@ async function verifySmime(
   const chainDate = !expired ? now : signingTime && signingTime <= notAfter ? signingTime : notAfter;
   const chained = await verify(chainDate);
   if (!chained.signatureVerified) return { status: "untrusted", signer: sender };
+  // Signed, by its own claim, before the certificate was valid (the chain is
+  // only checked at the time above).
+  if (signingTime && signingTime < certificate.notBefore.value) return { status: "untrusted", signer: sender };
   if (!allowsEmailSigning(certificate)) return { status: "untrusted", signer: sender };
   if (expired) return { status: "expired", signer: sender };
   const der = Buffer.from(certificate.toSchema(true).toBER(false));

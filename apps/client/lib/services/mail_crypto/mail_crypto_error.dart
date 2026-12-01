@@ -23,6 +23,9 @@ enum MailCryptoError {
 
   /// A private key was given where someone's public key or certificate belongs.
   notPublicKey,
+
+  /// The OpenPGP public key has been revoked by its owner.
+  revokedKey,
 }
 
 class MailCryptoException implements Exception {

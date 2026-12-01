@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:daily_postbox/features/message/encrypted_message_body.dart';
 import 'package:daily_postbox/features/message/message_page.dart';
 import 'package:daily_postbox/services/mail_crypto/mail_crypto_error.dart';
+import 'package:daily_postbox/services/mail_crypto/mail_decryptor.dart';
 import 'package:daily_postbox/services/mail_api_client.dart';
 
 void main() {
@@ -36,7 +37,9 @@ void main() {
           'signature': {
             'status': status == 'autocrypt' ? 'verified' : status,
             'signer': 'alice@example.test',
-            'keySource': status == 'autocrypt' ? 'autocrypt' : 'certificate',
+            // The server names the key source only for a verified signature.
+            if (status == 'verified' || status == 'autocrypt')
+              'keySource': status == 'autocrypt' ? 'autocrypt' : 'certificate',
           },
         },
       });
@@ -54,7 +57,7 @@ void main() {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    Future<void> show(String body, Future<String> Function() decrypt) async {
+    Future<void> show(String body, Future<DecryptedMail> Function() decrypt) async {
       final detail = MessageDetail.fromJson({
         'id': '1',
         'from': 'alice@example.test',
@@ -79,9 +82,22 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await show('', () async => '기기에서 연 본문');
+    await show('', () async => (text: '기기에서 연 본문', signature: null));
     expect(find.textContaining('암호화된 메일 · 이 기기에 가져온 개인 키로 엽니다'), findsOneWidget);
     expect(find.text('기기에서 연 본문'), findsOneWidget);
+
+    // The signature inside the encryption, checked on the device.
+    for (final (signature, text) in [
+      ((status: 'verified', signer: 'alice@example.test', keySource: 'contact'), '서명 확인됨 · 저장한 키와 일치'),
+      ((status: 'untrusted', signer: 'alice@example.test', keySource: 'certificate'), '저장한 인증서가 아니어서'),
+      ((status: 'untrusted', signer: 'alice@example.test', keySource: 'autocrypt'), '메일에 함께 온 키로만'),
+      ((status: 'invalid', signer: null, keySource: null), '서명이 맞지 않습니다'),
+      ((status: 'expired', signer: 'alice@example.test', keySource: 'certificate'), '인증서가 만료되었습니다'),
+    ]) {
+      await show('', () async => (text: '서명된 본문', signature: signature));
+      expect(find.textContaining(text), findsOneWidget);
+      expect(find.text('서명된 본문'), findsOneWidget);
+    }
 
     await show('', () async => throw const MailCryptoException(MailCryptoError.noKeys));
     expect(find.textContaining('이 메일을 열 개인 키가 이 기기에 없습니다'), findsOneWidget);

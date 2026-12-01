@@ -523,13 +523,8 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                 Text('${strings.from}: ${item.sender}'),
                 Text(item.receivedAtLabel),
                 if (item.signed)
-                  _SecurityStatus(
-                    switch (item.signatureStatus) {
-                      'verified' => Icons.verified,
-                      'invalid' || 'mismatch' => Icons.gpp_bad_outlined,
-                      'expired' => Icons.gpp_maybe_outlined,
-                      _ => Icons.verified_outlined,
-                    },
+                  SecurityStatus(
+                    signatureIcon(item.signatureStatus),
                     strings.signatureStatus(item.signatureStatus,
                         item.signatureSigner, item.signatureKeySource),
                   ),
@@ -561,7 +556,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                     ),
                   ),
                 if (item.encrypted)
-                  _SecurityStatus(
+                  SecurityStatus(
                     Icons.lock_outline,
                     strings.encryptedMailStatus,
                   ),
@@ -1121,27 +1116,6 @@ class _InviteCardState extends ConsumerState<_InviteCard> {
                 ],
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SecurityStatus extends StatelessWidget {
-  const _SecurityStatus(this.icon, this.label);
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Row(
-        children: [
-          Icon(icon, size: 18),
-          const SizedBox(width: 8),
-          Expanded(child: Text(label)),
         ],
       ),
     );

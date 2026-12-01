@@ -1,0 +1,37 @@
+From: alice@example.test
+To: bob@example.test
+Subject: test only
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="enc"
+
+--enc
+Content-Type: application/pgp-encrypted
+
+Version: 1
+--enc
+Content-Type: application/octet-stream
+
+-----BEGIN PGP MESSAGE-----
+
+wV4D//TiPhyb1pcSAQdAn0rCzGFdnMqMM2CWjh/+KQfibO/9E80LzU6YeIg3
+EAow2e8DvCHKF+wO69bqN9WpBDSGcjHVJE0x5sH+bEvRs1nWLvzeunkU+ElI
+c0N91j6a0sICASDtHckzTFjShAeFwI+hsDKWhkNfX0G6exotb7EfIaijcmuf
+Y4MkAr3C030r5MVHwjNr+y6aEISYwF+a6nORIEdJrmgN1Ah4KS0VuOj+dA4J
+NEXHWqtidanbuUzxFeo1Q5ILyKZ5jQ2+2vkCCb1fgNWEA5JEM0hs6SIrBMwd
+waRNpXaGq4gAKSl1dceEryJ2OAPcV8A9FNqbOFiHCfg/e62FYZ6HnNLwpCDR
+UYoYDgc+7CjvGjAfoN/WOKvbkEC/CCYQs2EUpjiu6lp7ffm6qAkADHvTr8E2
+vFsjQNrrBZpjOmtx4CWiYPuzNUDvZs1ZeOmgsgDHyp6jKjelzvBM0TouxFAn
+1rxdw9GOtiX0Iz6kRi+jLUcgtGIld8epghMVCkk2bgUn65MvqdGu+p9YCzTm
+8R3Wk5UGXSBPUcx785LSBTLF3Oh3uVJDleV6esfZRTJyu440IfN62tfe84Vc
+jXHAQzdfmKAK6tKG/wKTA0YaEbFIBn1OQ4vuooXnapb+yfvs2ap7xHJCxivD
+Gs7DhGpy/ThFB4J2vAwB/WtJqbUQpRqMBCQneyunMHk2hbDr4sM4KTSkxX5/
+9UbVeMV6OQmOmp+cWr+LA9Fjp6uk80soi21TfeYlfu6vJefjPQGcTJa2fClb
+n4j1aa/O1aCMI2AttptgypNNFKdyFDn1obliqbuHgwBPRV0875zsb77J8wld
+UN5OwiyqwkP93xYXLiwuKf8sBMBK2AkHhPvxmaLSPD+HyqBnUMcRHJ8Dt1Vu
+2HrkZ/OplKG+z5Sz7nOWUtLJlcj2aDQVWRWEmT6/l8YJfOSxuTsj3/wC+lwE
+jr9fIeVIo/km49Gx9/3p/QJ08c0wBroJKZp5kci5X5LpVA/tuBhoi5vzDQLn
+0epBDyY7+MPZw9/o4IwDXe4f0cRFtO1iDaKZxohHNuNjqgq84RU31A==
+=C5FD
+-----END PGP MESSAGE-----
+
+--enc--
