@@ -134,6 +134,9 @@ async function verifyOpenPgp(
   // The armored text may itself be sent base64-encoded.
   const signature = await openpgp.readSignature({ armoredSignature: decodeBody(split.signature).toString("utf8") });
   const message = await openpgp.createMessage({ binary: split.signed });
+  // OpenPGP.js finds the issuing key among the primary key and its signing
+  // subkeys, and checks the subkey binding (with its back-signature),
+  // revocations and expiry as of the signing time.
   const result = await openpgp.verify({ message, signature, verificationKeys: key, date: now });
   try {
     await result.signatures[0]?.verified;
@@ -141,6 +144,13 @@ async function verifyOpenPgp(
     return { status: "invalid" };
   }
   if (!result.signatures[0]) return { status: "invalid" };
+  // Expired since then, like an S/MIME certificate expired now.
+  const signing = key.getKeys(result.signatures[0].keyID)[0];
+  const expiries = [
+    await key.getExpirationTime(),
+    signing && signing !== key ? await (signing as openpgp.Subkey).getExpirationTime() : null
+  ];
+  if (expiries.some((expiry) => expiry instanceof Date && expiry < now)) return { status: "expired", signer: sender };
   return { status: "verified", signer: sender, keySource: "autocrypt", signerKey: key.getFingerprint().toLowerCase() };
 }
 

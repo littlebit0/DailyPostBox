@@ -16,7 +16,11 @@ import 'package:flutter_test/flutter_test.dart';
 // LibreSSL and encrypted to her: -pss (opaque signed-data, RSA-PSS SHA-384,
 // signer named by subjectKeyIdentifier, alice-ca.p12), -sha1 (multipart/signed,
 // PKCS#1 v1.5, no signed attributes), -tampered (multipart/signed SHA-512,
-// text changed after signing).
+// text changed after signing). The test-only-pgp-subkey* files were made
+// with OpenPGP.js: a certify-only primary key with a signing subkey and an
+// encryption subkey, mail signed by that subkey and encrypted to Bob, and the
+// same key with its signing subkey or itself revoked; -expired has a signing
+// subkey valid for one hour from 2026-01-01, used ten minutes in.
 const _password = 'test-only-pass';
 const _body = '테스트 전용 서명·암호화 메일입니다.\n두 번째 줄.';
 
@@ -176,6 +180,66 @@ void main() {
     test('text changed after signing: invalid', () {
       final raw = _pgpSignedThenEncrypted(shown: '바뀐 본문입니다.\n두 번째 줄.');
       expect(_check(raw, _pgpBob, contacts: _publicOf(_pgpAlice))?.status, 'invalid');
+    });
+  });
+
+  group('OpenPGP signed by a signing subkey', () {
+    List<ContactKey> saved(String name) => [
+          ContactKey(
+              id: name,
+              kind: MailKeyKind.openpgp,
+              emails: const ['alice@example.test'],
+              label: name,
+              data: _text(name)),
+        ];
+    final key = saved('pgp-subkey.pub.asc');
+
+    test('signed and encrypted together, a saved key: verified', () {
+      expect(_check(_fixture('pgp-subkey.eml'), _pgpBob, contacts: key),
+          (status: 'verified', signer: 'alice@example.test', keySource: 'contact'));
+      // Without the key the subkey is not anyone's.
+      expect(_check(_fixture('pgp-subkey.eml'), _pgpBob)?.status, 'unknown_signer');
+    });
+
+    test('PGP/MIME signed then encrypted: verified, and invalid when changed', () {
+      expect(_check(_fixture('pgp-subkey-signed.eml'), _pgpBob, contacts: key)?.status, 'verified');
+      expect(_check(_fixture('pgp-subkey-tampered.eml'), _pgpBob, contacts: key)?.status, 'invalid');
+    });
+
+    test('a revoked signing subkey or key: invalid', () {
+      for (final name in ['pgp-subkey-revoked-subkey.pub.asc', 'pgp-subkey-revoked-key.pub.asc']) {
+        expect(_check(_fixture('pgp-subkey.eml'), _pgpBob, contacts: saved(name))?.status, 'invalid',
+            reason: name);
+      }
+    });
+
+    test('an expired signing subkey: expired', () {
+      expect(
+          _check(_fixture('pgp-subkey-expired.eml'), _pgpBob, contacts: saved('pgp-subkey-expired.pub.asc'))
+              ?.status,
+          'expired');
+    });
+
+    test('a signing subkey claimed by another key without its back-signature: invalid', () {
+      // Bob's primary key binds Alice's signing subkey for signing; only
+      // Alice's subkey could add the back-signature, so the binding lacks it.
+      final alice = OpenPGP.readPublicKey(_text('pgp-subkey.pub.asc'));
+      final bob = unlockOpenPgpKey(_pgpBob.data, _pgpBob.secret);
+      final subkey = alice.subkeys.first.keyPacket;
+      final binding = SignaturePacket.createSubkeyBinding(bob.secretKeyPacket, subkey, forSigning: true);
+      final forged = PacketList([...bob.publicKey.packetList, subkey, binding]);
+      final contact = [
+        ContactKey(
+            id: 'forged',
+            kind: MailKeyKind.openpgp,
+            emails: const ['alice@example.test'],
+            label: 'forged',
+            data: OpenPGP.readPublicKey(
+                    '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n${base64Encode(forged.encode())}\n'
+                    '-----END PGP PUBLIC KEY BLOCK-----\n')
+                .armor()),
+      ];
+      expect(_check(_fixture('pgp-subkey.eml'), _pgpBob, contacts: contact)?.status, 'invalid');
     });
   });
 }

@@ -170,6 +170,17 @@ List<ContactKey> contactKeysFromSignedMail(
 /// The OpenPGP key in the [message]'s Autocrypt header when the header names
 /// [address] (lower-cased), or null.
 KeyInterface? autocryptKey(MimeMessage message, String address) {
+  final armored = autocryptArmored(message, address);
+  if (armored == null) return null;
+  try {
+    return OpenPGP.readPublicKey(armored);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// The Autocrypt header's key data as an armored public key block, or null.
+String? autocryptArmored(MimeMessage message, String address) {
   final autocrypt = message.getHeaderValue('autocrypt');
   if (autocrypt == null) return null;
   final fields = {
@@ -180,13 +191,8 @@ KeyInterface? autocryptKey(MimeMessage message, String address) {
   final keydata = fields['keydata'];
   if (fields['addr']?.toLowerCase() != address || keydata == null) return null;
   // Autocrypt carries the binary key; dart_pg reads armored text only.
-  final armored = '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n'
+  return '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n'
       '${keydata.replaceAll(RegExp(r'\s'), '')}\n-----END PGP PUBLIC KEY BLOCK-----\n';
-  try {
-    return OpenPGP.readPublicKey(armored);
-  } catch (_) {
-    return null;
-  }
 }
 
 /// Contact keys live in the same device-only secure store as private keys.

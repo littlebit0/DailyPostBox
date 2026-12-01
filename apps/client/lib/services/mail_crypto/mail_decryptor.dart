@@ -6,6 +6,14 @@ import 'package:dart_pg/dart_pg.dart';
 // ignore: implementation_imports
 import 'package:dart_pg/src/type/key.dart' show KeyInterface;
 // ignore: implementation_imports
+import 'package:dart_pg/src/common/armor.dart' show Armor;
+// ignore: implementation_imports
+import 'package:dart_pg/src/enum/signature_type.dart' show SignatureType;
+// ignore: implementation_imports
+import 'package:dart_pg/src/type/key_packet.dart' show KeyPacketInterface;
+// ignore: implementation_imports
+import 'package:dart_pg/src/type/signature_packet.dart' show SignaturePacketInterface;
+// ignore: implementation_imports
 import 'package:dart_pg/src/type/literal_data.dart' show LiteralDataInterface;
 // ignore: implementation_imports
 import 'package:dart_pg/src/type/literal_message.dart' show LiteralMessageInterface, SignatureInterface, SignedMessageInterface;
@@ -219,48 +227,112 @@ class _SignatureCheck {
   /// first, then the keys the message carries (Autocrypt header, or
   /// application/pgp-keys parts of the decrypted [entity]).
   InnerSignature openPgp(SignatureInterface signature, LiteralDataInterface data, MimeMessage? entity) {
-    final candidates = <(KeyInterface, String, List<String>)>[
+    // Each key with its armored text, read again for key revocations.
+    (KeyInterface, String, String, List<String>)? read(String armored, String source, List<String>? emails) {
+      final key = _tryOrNull(() => OpenPGP.readPublicKey(armored));
+      return key == null
+          ? null
+          : (key, armored, source, emails ?? [for (final user in key.users) ...emailsIn(user.userID)]);
+    }
+
+    final candidates = [
       for (final key in contactKeys)
         if (key.kind == MailKeyKind.openpgp)
-          if (_tryOrNull(() => OpenPGP.readPublicKey(key.data)) case final publicKey?)
-            (publicKey, 'contact', key.emails),
-      if (autocryptKey(outer, sender) case final publicKey?) (publicKey, 'autocrypt', [sender]),
+          if (read(key.data, 'contact', key.emails) case final candidate?) candidate,
+      if (autocryptArmored(outer, sender) case final armored?)
+        if (read(armored, 'autocrypt', [sender]) case final candidate?) candidate,
       for (final part in entity?.allPartsFlat ?? const <MimePart>[])
         if (part.mediaType.text.toLowerCase() == 'application/pgp-keys')
-          for (final publicKey in _tryOrNull(() => OpenPGP.readPublicKeys(
-                  (part.decodeContentText() ?? '').replaceAll('\r\n', '\n'))) ??
-              const <KeyInterface>[])
-            (publicKey, 'attachment', [for (final user in publicKey.users) ...emailsIn(user.userID)]),
+          for (final match in _pgpPublicKeyBlock.allMatches((part.decodeContentText() ?? '').replaceAll('\r\n', '\n')))
+            if (read(match.group(0)!, 'attachment', null) case final candidate?) candidate,
     ];
     var failed = false;
-    for (final (key, source, emails) in candidates) {
-      // shortcut: dart_pg matches the primary key only, so a signature made
-      // by a signing subkey reads as unknown_signer; match subkeys when one appears.
-      // Each packet is checked at its own signing time: dart_pg counts a
-      // signature without an expiry as expired at any later time it is given.
-      final good = [
+    for (final (key, armored, source, emails) in candidates) {
+      final revoked = _keyRevoked(key, armored);
+      final outcomes = [
         for (final packet in signature.packets)
-          ...?_tryOrNull(() => Signature([packet]).verify([key], data, packet.creationTime)),
+          if (_openPgpOutcome(key, revoked, packet, data, now) case final outcome?) outcome,
       ];
-      if (good.isEmpty) continue;
-      final verified = good.where((result) => result.isVerified).firstOrNull?.signaturePacket;
-      if (verified == null) {
+      if (outcomes.isEmpty) continue;
+      final outcome = outcomes.contains('good') ? 'good' : outcomes.contains('expired') ? 'expired' : null;
+      if (outcome == null) {
         failed = true;
         continue;
       }
       if (!emails.contains(sender)) return _result('mismatch', emails.firstOrNull);
-      final keyExpiry = key.expirationTime;
-      final signatureExpiry = verified.expirationTime;
-      if ((keyExpiry != null && (keyExpiry.isBefore(now) || keyExpiry.isBefore(verified.creationTime))) ||
-          (signatureExpiry != null && signatureExpiry.isBefore(now))) {
-        return _result('expired', sender, source);
-      }
+      if (outcome == 'expired') return _result('expired', sender, source);
       return source == 'contact'
           ? _result('verified', sender, source)
           : _result('untrusted', sender, source);
     }
     return _result(failed ? 'invalid' : 'unknown_signer');
   }
+}
+
+bool _verifies(SignaturePacketInterface signature, KeyPacketInterface by, List<int> bytes, [DateTime? at]) {
+  try {
+    return signature.verify(by, Uint8List.fromList(bytes), at);
+  } catch (_) {
+    return false;
+  }
+}
+
+final _pgpPublicKeyBlock =
+    RegExp(r'-----BEGIN PGP PUBLIC KEY BLOCK-----[\s\S]*?-----END PGP PUBLIC KEY BLOCK-----');
+
+/// Whether the primary key in [armored] carries a valid key revocation
+/// (type 0x20). dart_pg only keeps certification revocations (0x30) there
+/// and drops this one when it reads the key.
+bool _keyRevoked(KeyInterface key, String armored) {
+  final packets = _tryOrNull(() => PacketList.decode(Armor.decode(armored).data)) ?? PacketList(const []);
+  final primary = key.publicKey.keyPacket;
+  return packets
+      .skip(1)
+      .takeWhile((packet) => packet is SignaturePacketInterface)
+      .whereType<SignaturePacketInterface>()
+      .any((signature) =>
+          signature.signatureType == SignatureType.keyRevocation &&
+          _verifies(signature, primary, primary.signBytes));
+}
+
+/// What [key] says about one OpenPGP signature [packet] over [data]: null
+/// when neither its primary key nor one of its subkeys issued it; otherwise
+/// good, expired, or invalid (wrong signature, unbound or non-signing
+/// subkey, or a revoked key or subkey: the server's words have no "revoked").
+String? _openPgpOutcome(
+    KeyInterface key, bool keyRevoked, SignaturePacketInterface packet, LiteralDataInterface data, DateTime now) {
+  // Checked at the signing time: dart_pg counts a signature without an
+  // expiry as expired at any later time it is given.
+  final signedAt = packet.creationTime;
+  final primary = key.publicKey.keyPacket;
+  var revoked = keyRevoked;
+  final expiries = <DateTime?>[key.expirationTime, packet.expirationTime];
+  final KeyPacketInterface signer;
+  if (bytesEqual(packet.issuerKeyID, primary.keyID)) {
+    signer = primary;
+  } else {
+    final subkey = key.subkeys.where((item) => bytesEqual(item.keyID, packet.issuerKeyID)).firstOrNull;
+    if (subkey == null) return null;
+    final bound = [...primary.signBytes, ...subkey.keyPacket.signBytes];
+    // RFC 9580 5.2.1: bound by the primary key when it signed, flagged for
+    // signing, and with the subkey's own back-signature (0x19), so no key can
+    // claim someone else's signing subkey.
+    final binding = subkey.bindingSignatures.where((item) {
+      final back = item.getSubpacket<EmbeddedSignature>()?.data;
+      if (back == null || !_verifies(item, primary, bound, signedAt)) return false;
+      final backSignature = _tryOrNull(() => SignaturePacket.fromBytes(back));
+      return backSignature != null &&
+          backSignature.signatureType == SignatureType.keyBinding &&
+          _verifies(backSignature, subkey.keyPacket, bound, signedAt);
+    }).firstOrNull;
+    if (binding == null || !subkey.isSigningKey) return 'invalid';
+    revoked = revoked || subkey.revocationSignatures.any((item) => _verifies(item, primary, bound));
+    expiries.add(subkey.expirationTime);
+    signer = subkey.keyPacket;
+  }
+  if (!_verifies(packet, signer, data.signBytes, signedAt) || revoked) return 'invalid';
+  final expired = expiries.any((expiry) => expiry != null && (expiry.isBefore(now) || expiry.isBefore(signedAt)));
+  return expired ? 'expired' : 'good';
 }
 
 /// The first part of a multipart/signed entity exactly as sent: the bytes
