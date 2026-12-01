@@ -57,13 +57,13 @@ void main() {
       'smime-oaep-gcm.eml', // RSA-OAEP SHA-256, AES-256-GCM
     ]) {
       test('decrypts $name', () {
-        expect(decryptMailSource(_fixture(name), [smimeKey]), _expected);
+        expect(decryptMailSource(_fixture(name), [smimeKey]).text, _expected);
       });
     }
 
     test('the legacy PKCS#12 import decrypts too', () {
       final legacy = smimeKeyFromPkcs12(_fixture('alice-legacy.p12'), _password);
-      expect(decryptMailSource(_fixture('smime-aes256.eml'), [legacy]), _expected);
+      expect(decryptMailSource(_fixture('smime-aes256.eml'), [legacy]).text, _expected);
     });
 
     test('mail for someone else reports no matching key', () {
@@ -107,8 +107,8 @@ void main() {
     });
 
     test('decrypts PGP/MIME to an ECC and an RSA key', () {
-      expect(decryptMailSource(_fixture('pgp-ecc.eml'), [smimeKey, ecc]), _expected);
-      expect(decryptMailSource(_fixture('pgp-rsa.eml'), [rsa, ecc]), _expected);
+      expect(decryptMailSource(_fixture('pgp-ecc.eml'), [smimeKey, ecc]).text, _expected);
+      expect(decryptMailSource(_fixture('pgp-rsa.eml'), [rsa, ecc]).text, _expected);
     });
 
     test('mail for someone else reports no matching key', () {

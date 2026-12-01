@@ -237,7 +237,7 @@ RSAPrivateKey _rsaKey(Ber privateKeyInfo) {
 /// The parts of an X.509 certificate that S/MIME signing and encryption use.
 class SmimeCertificate {
   SmimeCertificate._(this.der, this.serial, this.serialEncoded, this.issuer, this.modulus,
-      this.exponent, this.emails, this.name);
+      this.exponent, this.emails, this.name, this.notAfter, this.subjectKeyId);
 
   /// Throws [FormatException] (or a range error) for anything but a certificate.
   factory SmimeCertificate.parse(Uint8List der) {
@@ -265,12 +265,17 @@ class SmimeCertificate {
       }
     }
     // subjectAltName rfc822Name entries ([3] extensions, then [1] IA5String).
+    Uint8List? subjectKeyId;
     for (final field in tbs.children.skip(at + 6)) {
       if (field.tag != 0xa3) continue;
       for (final extension in field[0].children) {
-        if (extension[0].oid != '2.5.29.17') continue;
-        for (final general in Ber.parse(extension.children.last.octets).children) {
-          if (general.tag == 0x81) emails.add(general.text);
+        switch (extension[0].oid) {
+          case '2.5.29.17':
+            for (final general in Ber.parse(extension.children.last.octets).children) {
+              if (general.tag == 0x81) emails.add(general.text);
+            }
+          case '2.5.29.14':
+            subjectKeyId = Uint8List.fromList(Ber.parse(extension.children.last.octets).value);
         }
       }
     }
@@ -283,6 +288,8 @@ class SmimeCertificate {
       exponent,
       {for (final email in emails) email.trim().toLowerCase()}.toList(),
       name,
+      _asn1Time(tbs[at + 3][1]),
+      subjectKeyId,
     );
   }
 
@@ -300,6 +307,12 @@ class SmimeCertificate {
   final String? name;
 
   String? get label => emails.firstOrNull ?? name;
+
+  /// End of the validity period.
+  final DateTime notAfter;
+
+  /// The subjectKeyIdentifier extension, which a signer may be named by.
+  final Uint8List? subjectKeyId;
 
   /// Lower-case hex SHA-256 of the certificate, as the server names a
   /// verified signer (SignatureCheck.signerKey).
@@ -564,5 +577,136 @@ List<SmimeCertificate> signedDataCertificates(Uint8List data) {
     ];
   } catch (_) {
     return const [];
+  }
+}
+
+// UTCTime (YYMMDDHHMMSSZ, years 1950-2049) or GeneralizedTime (YYYYMMDDHHMMSSZ).
+DateTime _asn1Time(Ber value) {
+  final text = ascii.decode(value.value);
+  final full = value.tag == 0x17 ? '${int.parse(text.substring(0, 2)) < 50 ? '20' : '19'}$text' : text;
+  return DateTime.parse('${full.substring(0, 8)}T${full.substring(8, 14)}Z');
+}
+
+/// An S/MIME signature checked on this device. [valid] is null when the
+/// signing certificate is in neither the message nor the saved keys.
+typedef SmimeSignature = ({bool? valid, SmimeCertificate? signer, DateTime? signingTime});
+
+/// Checks the first signer of a CMS SignedData [data] (RFC 5652 5.4-5.6):
+/// over [detached] content (multipart/signed) or over its own encapsulated
+/// content (opaque signed-data). The signing certificate comes from the
+/// message or from [known]. RSA PKCS#1 v1.5 or PSS with SHA-1/256/384/512.
+/// Throws for a structure it cannot read.
+SmimeSignature verifySignedData(
+  Uint8List data, {
+  Uint8List? detached,
+  List<SmimeCertificate> known = const [],
+}) {
+  final info = Ber.parse(data);
+  if (info[0].oid != _oidSignedData) throw const FormatException('Not SignedData');
+  final signedData = info[1][0];
+  final encapsulated = signedData[2];
+  final embedded = encapsulated.children.length > 1 ? encapsulated[1][0].octets : null;
+  // With both, a reader shows one content while the signature covers the other.
+  if (detached != null && embedded != null) throw const FormatException('Content twice');
+  final content = detached ?? embedded ?? (throw const FormatException('No content'));
+  final carried = signedData.children.where((item) => item.tag == 0xa0).firstOrNull;
+  final certificates = [
+    for (final item in carried?.children ?? const <Ber>[])
+      if (item.tag == 0x30)
+        if (_parseOrNull(item.encoded) case final certificate?) certificate,
+    ...known,
+  ];
+  final signerInfo = signedData.children.last[0];
+  final sid = signerInfo[1];
+  final signer = certificates.where((certificate) => sid.tag == 0x30
+      ? sid[1].integer == certificate.serial && bytesEqual(sid[0].encoded, certificate.issuer)
+      : sid.tag == 0x80 &&
+          certificate.subjectKeyId != null &&
+          bytesEqual(sid.value, certificate.subjectKeyId!)).firstOrNull;
+  final digestOid = signerInfo[2][0].oid;
+  var index = 3;
+  final attributes = signerInfo[index].tag == 0xa0 ? signerInfo[index++] : null;
+  final algorithm = signerInfo[index++];
+  final signature = signerInfo[index].octets;
+  DateTime? signingTime;
+  var signed = content;
+  if (attributes != null) {
+    Uint8List? messageDigest;
+    for (final attribute in attributes.children) {
+      switch (attribute[0].oid) {
+        case '1.2.840.113549.1.9.4':
+          messageDigest = attribute[1][0].octets;
+        case '1.2.840.113549.1.9.5':
+          signingTime = _asn1Time(attribute[1][0]);
+      }
+    }
+    if (messageDigest == null || !bytesEqual(_digest(digestOid).process(content), messageDigest)) {
+      return (valid: false, signer: signer, signingTime: signingTime);
+    }
+    // Signed as a DER SET, carried with the implicit [0] tag.
+    signed = Uint8List.fromList(attributes.encoded)..[0] = 0x31;
+  }
+  if (signer == null) return (valid: null, signer: null, signingTime: signingTime);
+  return (
+    valid: _rsaVerify(algorithm, digestOid, signer, signed, signature),
+    signer: signer,
+    signingTime: signingTime,
+  );
+}
+
+SmimeCertificate? _parseOrNull(Uint8List der) {
+  try {
+    return SmimeCertificate.parse(der);
+  } catch (_) {
+    return null;
+  }
+}
+
+const _oidPss = '1.2.840.113549.1.1.10';
+const _pkcs1SignatureOids = {
+  _oidRsa,
+  '1.2.840.113549.1.1.5', // sha1WithRSAEncryption
+  '1.2.840.113549.1.1.11', // sha256WithRSAEncryption
+  '1.2.840.113549.1.1.12', // sha384WithRSAEncryption
+  '1.2.840.113549.1.1.13', // sha512WithRSAEncryption
+};
+
+bool _rsaVerify(Ber algorithm, String digestOid, SmimeCertificate certificate, Uint8List data, Uint8List signature) {
+  final modulus = certificate.modulus;
+  final exponent = certificate.exponent;
+  if (modulus == null || exponent == null) throw const MailCryptoException(MailCryptoError.unsupported);
+  final key = PublicKeyParameter<RSAPublicKey>(RSAPublicKey(modulus, exponent));
+  final oid = algorithm[0].oid;
+  try {
+    if (oid == _oidPss) {
+      // RSASSA-PSS-params: [0] hash, [1] MGF1 with its hash, [2] salt length (defaults SHA-1, 20).
+      var hash = '1.3.14.3.2.26';
+      var mgfHash = hash;
+      var saltLength = 20;
+      if (algorithm.children.length > 1 && algorithm[1].tag == 0x30) {
+        for (final field in algorithm[1].children) {
+          switch (field.tag) {
+            case 0xa0:
+              hash = field[0][0].oid;
+            case 0xa1:
+              mgfHash = field[0][1][0].oid;
+            case 0xa2:
+              saltLength = field[0].integer.toInt();
+          }
+        }
+      }
+      final verifier = PSSSigner(RSAEngine(), _digest(hash), _digest(mgfHash))
+        ..init(false, ParametersWithSaltConfiguration(key, _secureRandom(), saltLength));
+      return verifier.verifySignature(data, PSSSignature(signature));
+    }
+    if (!_pkcs1SignatureOids.contains(oid)) throw const MailCryptoException(MailCryptoError.unsupported);
+    final hex = derOid(digestOid).map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+    final verifier = RSASigner(_digest(digestOid), hex)..init(false, key);
+    return verifier.verifySignature(data, RSASignature(signature));
+  } on MailCryptoException {
+    rethrow;
+  } on ArgumentError {
+    // A signature of the wrong size or a broken block.
+    return false;
   }
 }

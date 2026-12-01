@@ -157,30 +157,35 @@ List<ContactKey> contactKeysFromSignedMail(
     return const [];
   }
   if (keySource != 'autocrypt') return const [];
+  final key = autocryptKey(message, address);
+  if (key == null || _hex(key.fingerprint) != wanted) return const [];
+  try {
+    return [_fromKey(key, 0)];
+  } on MailCryptoException {
+    // A key that cannot encrypt is not worth saving.
+    return const [];
+  }
+}
+
+/// The OpenPGP key in the [message]'s Autocrypt header when the header names
+/// [address] (lower-cased), or null.
+KeyInterface? autocryptKey(MimeMessage message, String address) {
   final autocrypt = message.getHeaderValue('autocrypt');
-  if (autocrypt == null) return const [];
+  if (autocrypt == null) return null;
   final fields = {
     for (final item in autocrypt.split(';'))
       if (item.indexOf('=') case final at when at > 0)
         item.substring(0, at).trim().toLowerCase(): item.substring(at + 1).trim(),
   };
   final keydata = fields['keydata'];
-  if (fields['addr']?.toLowerCase() != address || keydata == null) return const [];
+  if (fields['addr']?.toLowerCase() != address || keydata == null) return null;
   // Autocrypt carries the binary key; dart_pg reads armored text only.
   final armored = '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n'
       '${keydata.replaceAll(RegExp(r'\s'), '')}\n-----END PGP PUBLIC KEY BLOCK-----\n';
-  final KeyInterface key;
   try {
-    key = OpenPGP.readPublicKey(armored);
+    return OpenPGP.readPublicKey(armored);
   } catch (_) {
-    return const [];
-  }
-  if (_hex(key.fingerprint) != wanted) return const [];
-  try {
-    return [_fromKey(key, 0)];
-  } on MailCryptoException {
-    // A key that cannot encrypt is not worth saving.
-    return const [];
+    return null;
   }
 }
 

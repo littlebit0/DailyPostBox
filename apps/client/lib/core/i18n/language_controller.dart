@@ -364,6 +364,9 @@ class AppStrings {
         'verified' when keySource == 'autocrypt' => _ko
             ? '서명 확인됨 · 메일에 함께 온 키로 확인해 내용이 바뀌지 않았다는 뜻이며, 키 주인은 확인하지 않았습니다'
             : 'Signature verified with the key sent in the message: unchanged, but the key owner is not confirmed',
+        'verified' when keySource == 'contact' => _ko
+            ? '서명 확인됨 · 저장한 키와 일치${signer == null ? '' : ' · $signer'}'
+            : 'Signature verified · matches the saved key${signer == null ? '' : ' · $signer'}',
         'verified' => _ko
             ? '서명 확인됨${signer == null ? '' : ' · $signer'}'
             : 'Signature verified${signer == null ? '' : ' · $signer'}',
@@ -373,6 +376,13 @@ class AppStrings {
         'mismatch' => _ko
             ? '서명한 사람이 보낸 사람과 다릅니다${signer == null ? '' : ' · $signer'}'
             : 'Signed by someone other than the sender${signer == null ? '' : ' · $signer'}',
+        // Checked on the device: there are no trusted roots there, only saved keys.
+        'untrusted' when keySource == 'certificate' => _ko
+            ? '서명은 맞지만 신뢰 확인 안 됨 · 저장한 인증서가 아니어서 보낸 사람은 확인하지 않았습니다'
+            : 'Signature is valid, but not trusted · not a saved certificate, so the sender is not confirmed',
+        'untrusted' when keySource == 'autocrypt' || keySource == 'attachment' => _ko
+            ? '서명은 맞지만 신뢰 확인 안 됨 · 메일에 함께 온 키로만 확인해 키 주인은 확인하지 않았습니다'
+            : 'Signature is valid, but not trusted · checked only with the key sent in the message',
         'untrusted' => _ko
             ? '서명은 맞지만 신뢰할 수 있는 인증서가 아닙니다'
             : 'Signature is valid, but the certificate is not trusted',
