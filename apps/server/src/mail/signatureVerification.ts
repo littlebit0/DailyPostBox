@@ -138,14 +138,37 @@ async function verifyOpenPgp(
   // subkeys, and checks the subkey binding (with its back-signature),
   // revocations and expiry as of the signing time.
   const result = await openpgp.verify({ message, signature, verificationKeys: key, date: now });
+  const first = result.signatures[0];
+  if (!first) return { status: "invalid" };
+  const signing = key.getKeys(first.keyID)[0];
   try {
-    await result.signatures[0]?.verified;
-  } catch {
-    return { status: "invalid" };
+    await first.verified;
+  } catch (error) {
+    // OpenPGP.js reports these only after the signature itself checked out:
+    // the signature expired, or the key or subkey had already expired when it signed.
+    if (!/Signature is expired|(Primary key|Subkey) is expired/.test(String((error as Error)?.message))) {
+      return { status: "invalid" };
+    }
+    const created = signature.packets[0]?.created;
+    if (!signing || !created) return { status: "invalid" };
+    // Revoked (checked before expiry) stays invalid.
+    const nowError = await key.getSigningKey(first.keyID, now).then(() => "", (reason: Error) => String(reason?.message));
+    if (/revoked/i.test(nowError)) return { status: "invalid" };
+    // Otherwise it must have been a valid signing key (binding, back-signature)
+    // while in force: at the signing time, or just before it expired.
+    const ends = [
+      await key.getExpirationTime(),
+      signing !== key ? await (signing as openpgp.Subkey).getExpirationTime() : null
+    ].filter((end): end is Date => end instanceof Date);
+    const inForce = new Date(Math.min(created.getTime(), ...ends.map((end) => end.getTime() - 1000)));
+    try {
+      await key.getSigningKey(first.keyID, inForce);
+    } catch {
+      return { status: "invalid" };
+    }
+    return { status: "expired", signer: sender };
   }
-  if (!result.signatures[0]) return { status: "invalid" };
   // Expired since then, like an S/MIME certificate expired now.
-  const signing = key.getKeys(result.signatures[0].keyID)[0];
   const expiries = [
     await key.getExpirationTime(),
     signing && signing !== key ? await (signing as openpgp.Subkey).getExpirationTime() : null

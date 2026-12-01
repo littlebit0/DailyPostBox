@@ -20,7 +20,8 @@ import 'package:flutter_test/flutter_test.dart';
 // with OpenPGP.js: a certify-only primary key with a signing subkey and an
 // encryption subkey, mail signed by that subkey and encrypted to Bob, and the
 // same key with its signing subkey or itself revoked; -expired has a signing
-// subkey valid for one hour from 2026-01-01, used ten minutes in.
+// subkey valid for one hour from 2026-01-01, used ten minutes in; -late has
+// one used at 02:00, after it expired.
 const _password = 'test-only-pass';
 const _body = '테스트 전용 서명·암호화 메일입니다.\n두 번째 줄.';
 
@@ -217,6 +218,11 @@ void main() {
       expect(
           _check(_fixture('pgp-subkey-expired.eml'), _pgpBob, contacts: saved('pgp-subkey-expired.pub.asc'))
               ?.status,
+          'expired');
+    });
+
+    test('a subkey that had already expired when it signed: expired, as on the server', () {
+      expect(_check(_fixture('pgp-subkey-late.eml'), _pgpBob, contacts: saved('pgp-subkey-late.pub.asc'))?.status,
           'expired');
     });
 
