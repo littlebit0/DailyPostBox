@@ -429,7 +429,7 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                         ),
                       ],
                     ],
-                    if (message.value case final item?)
+                    if (message.valueOrNull case final item?)
                       if (ref.watch(notificationSettingsProvider).valueOrNull
                           case final rules?)
                         Builder(builder: (context) {
@@ -445,13 +445,13 @@ class _MessagePageState extends ConsumerState<MessagePage> {
                             icon: Icon(vip ? Icons.person_remove_alt_1 : Icons.person_add_alt_1),
                           );
                         }),
-                    if (message.value case final item?)
+                    if (message.valueOrNull case final item?)
                       SenderDecisionMenu(
                         sender: item.sender,
                         onDecided: (container) =>
                             container.invalidate(accountMessagesProvider(accountId)),
                       ),
-                    if (message.value case final item?) ...[
+                    if (message.valueOrNull case final item?) ...[
                       IconButton(
                         tooltip: strings.reply,
                         onPressed: () => _reply(context, item, strings, all: false),
