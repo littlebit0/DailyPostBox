@@ -237,7 +237,7 @@ RSAPrivateKey _rsaKey(Ber privateKeyInfo) {
 /// The parts of an X.509 certificate that S/MIME signing and encryption use.
 class SmimeCertificate {
   SmimeCertificate._(this.der, this.serial, this.serialEncoded, this.issuer, this.modulus,
-      this.exponent, this.emails, this.name, this.notAfter, this.subjectKeyId, this.allowsEmailSigning);
+      this.exponent, this.emails, this.name, this.notBefore, this.notAfter, this.subjectKeyId, this.allowsEmailSigning);
 
   /// Throws [FormatException] (or a range error) for anything but a certificate.
   factory SmimeCertificate.parse(Uint8List der) {
@@ -300,6 +300,7 @@ class SmimeCertificate {
       exponent,
       {for (final email in emails) email.trim().toLowerCase()}.toList(),
       name,
+      _asn1Time(tbs[at + 3][0]),
       _asn1Time(tbs[at + 3][1]),
       subjectKeyId,
       allowsEmailSigning,
@@ -321,7 +322,8 @@ class SmimeCertificate {
 
   String? get label => emails.firstOrNull ?? name;
 
-  /// End of the validity period.
+  /// Start and end of the validity period.
+  final DateTime notBefore;
   final DateTime notAfter;
 
   /// The subjectKeyIdentifier extension, which a signer may be named by.

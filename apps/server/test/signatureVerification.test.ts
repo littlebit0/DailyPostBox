@@ -294,3 +294,14 @@ test("S/MIME: an expired certificate of a trusted sender is reported as expired"
   // Expired and not from a trusted root: untrusted, as before.
   assert.equal((await verifySignedMessage(signed, "alice@example.test", { trustedRoots: [], now: later }))?.status, "untrusted");
 });
+
+test("S/MIME: a certificate not yet valid when signed, or now, is not trusted", async () => {
+  const raw = fixture("not-yet-valid.eml");
+  const root = fixture("not-yet-valid.pem").toString();
+  for (const at of ["2026-12-01T00:00:00Z", "2031-01-01T00:00:00Z"]) {
+    assert.deepEqual(await verifySignedMessage(raw, "dave@example.test", { trustedRoots: [root], now: new Date(at) }), {
+      status: "untrusted",
+      signer: "dave@example.test"
+    });
+  }
+});

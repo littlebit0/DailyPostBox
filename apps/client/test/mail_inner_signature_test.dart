@@ -19,12 +19,14 @@ import 'package:flutter_test/flutter_test.dart';
 // PKCS#1 v1.5, no signed attributes), -tampered (multipart/signed SHA-512,
 // text changed after signing), -carol-ku / -carol-eku (signed by a saved
 // certificate whose Key Usage allows encryption only, or whose Extended Key
-// Usage is TLS client authentication). The test-only-pgp-subkey* files were made
+// Usage is TLS client authentication), -dave-not-yet (signed in 2026 by a
+// certificate valid from 2030). The test-only-pgp-subkey* files were made
 // with OpenPGP.js: a certify-only primary key with a signing subkey and an
 // encryption subkey, mail signed by that subkey and encrypted to Bob, and the
 // same key with its signing subkey or itself revoked; -expired has a signing
 // subkey valid for one hour from 2026-01-01, used ten minutes in; -late has
-// one used at 02:00, after it expired.
+// one used at 02:00, after it expired. -certify-only is a primary key whose
+// flags allow certifying only, with an encryption subkey, signing mail itself.
 const _password = 'test-only-pass';
 const _body = '테스트 전용 서명·암호화 메일입니다.\n두 번째 줄.';
 
@@ -136,6 +138,16 @@ void main() {
     test('text changed after signing: invalid', () {
       expect(_check(_fixture('smime-signed-tampered.eml'), _alice, contacts: _certOf(_alice))?.status,
           'invalid');
+    });
+
+    test('a saved certificate not valid yet, now or when it signed: untrusted, as on the server', () {
+      final saved = contactKeysFromFile(_fixture('dave-not-yet.pem'));
+      final raw = _fixture('smime-signed-dave-not-yet.eml');
+      for (final now in [null, DateTime.utc(2031)]) {
+        expect(_check(raw, _alice, contacts: saved, now: now),
+            (status: 'untrusted', signer: 'dave@example.test', keySource: 'certificate'),
+            reason: '$now');
+      }
     });
 
     test('a saved certificate not allowed for signing mail: untrusted, as on the server', () {
@@ -254,6 +266,12 @@ void main() {
       // Saved through the import path, the key still checks the mail.
       expect(_check(_fixture('pgp-subkey.eml'), _pgpBob, contacts: contactKeysFromFile(_fixture('pgp-subkey.pub.asc')))
           ?.status, 'verified');
+    });
+
+    test('a certify-only primary key cannot sign: invalid, as on the server', () {
+      // Saved through the import path (it has an encryption subkey).
+      final saved = contactKeysFromFile(_fixture('pgp-certify-only.pub.asc'));
+      expect(_check(_fixture('pgp-certify-only.eml'), _pgpBob, contacts: saved)?.status, 'invalid');
     });
 
     test('a revoked signing subkey or key: invalid', () {

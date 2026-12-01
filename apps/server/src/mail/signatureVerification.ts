@@ -319,6 +319,9 @@ async function verifySmime(
   const chainDate = !expired ? now : signingTime && signingTime <= notAfter ? signingTime : notAfter;
   const chained = await verify(chainDate);
   if (!chained.signatureVerified) return { status: "untrusted", signer: sender };
+  // Signed, by its own claim, before the certificate was valid (the chain is
+  // only checked at the time above).
+  if (signingTime && signingTime < certificate.notBefore.value) return { status: "untrusted", signer: sender };
   if (!allowsEmailSigning(certificate)) return { status: "untrusted", signer: sender };
   if (expired) return { status: "expired", signer: sender };
   const der = Buffer.from(certificate.toSchema(true).toBER(false));

@@ -218,6 +218,10 @@ class _SignatureCheck {
     // A certificate for another purpose (say encryption only) vouches for no signature, as on the server.
     if (!signer.allowsEmailSigning) return _result('untrusted', sender, 'certificate');
     final signingTime = result.signingTime;
+    // Not valid yet, now or when (by its own claim) it signed: untrusted, as on the server.
+    if (signer.notBefore.isAfter(now) || (signingTime != null && signer.notBefore.isAfter(signingTime))) {
+      return _result('untrusted', sender, 'certificate');
+    }
     if (signer.notAfter.isBefore(now) || (signingTime != null && signer.notAfter.isBefore(signingTime))) {
       return _result('expired', sender, 'certificate');
     }
@@ -297,6 +301,19 @@ String? _openPgpOutcome(
   final expiries = <DateTime?>[key.expirationTime, packet.expirationTime];
   final KeyPacketInterface signer;
   if (bytesEqual(packet.issuerKeyID, primary.keyID)) {
+    // As OpenPGP.js on the server: the newest self-signature (primary user's,
+    // else direct-key) that sets key flags must allow signing; old keys without flags may sign.
+    final users = key.users.where((user) => user.isPrimary).toList();
+    final selfSignatures = [
+      for (final user in users.isEmpty ? key.users.take(1) : users)
+        for (final item in user.selfSignatures) (item, [...primary.signBytes, ...user.userIDPacket.signBytes]),
+      for (final item in key.directSignatures) (item, primary.signBytes),
+    ]..sort((a, b) => b.$1.creationTime.compareTo(a.$1.creationTime));
+    final flags = [
+      for (final (item, bytes) in selfSignatures)
+        if (_verifies(item, primary, bytes)) item.getSubpacket<KeyFlags>(),
+    ].nonNulls.firstOrNull;
+    if (flags != null && !flags.isSignData) return 'invalid';
     signer = primary;
   } else {
     final subkey = key.subkeys.where((item) => bytesEqual(item.keyID, packet.issuerKeyID)).firstOrNull;
