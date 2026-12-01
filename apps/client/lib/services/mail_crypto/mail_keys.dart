@@ -140,8 +140,10 @@ final mailSecureStorage = FlutterSecureStorage(
   iOptions: const IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
   // The legacy keychain needs no keychain-access-groups entitlement or
   // provisioning profile, which ad-hoc signed macOS builds lack.
+  // No accessibility attribute either: the legacy keychain answers a lookup
+  // that carries one with -34018 instead of "not found" before the first save.
   mOptions: Platform.isMacOS
-      ? const MacOsOptions(usesDataProtectionKeychain: false)
+      ? const MacOsOptions(usesDataProtectionKeychain: false, accessibility: null)
       : MacOsOptions.defaultOptions,
 );
 
